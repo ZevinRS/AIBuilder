@@ -10,8 +10,8 @@ use image::RgbaImage;
 use rayon::prelude::*;
 use wgpu::util::DeviceExt;
 
-const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const MIPS: u32 = 5;
 
 #[repr(C)]
@@ -27,10 +27,10 @@ struct Frame {
     fullbright: [f32; 4],
 }
 
-struct Buffers {
-    origin: IVec3,
-    opaque: Option<(wgpu::Buffer, u32)>,
-    translucent: Option<(wgpu::Buffer, u32)>,
+pub(crate) struct Buffers {
+    pub(crate) origin: IVec3,
+    pub(crate) opaque: Option<(wgpu::Buffer, u32)>,
+    pub(crate) translucent: Option<(wgpu::Buffer, u32)>,
     /// Middle of each blended quad, for sorting.
     centers: Vec<Vec3>,
 }
@@ -49,14 +49,15 @@ pub struct Renderer {
     pub gpu: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
-    layout: wgpu::BindGroupLayout,
+    pub(crate) layout: wgpu::BindGroupLayout,
     opaque: wgpu::RenderPipeline,
     translucent: wgpu::RenderPipeline,
     frame: wgpu::Buffer,
-    sampler: wgpu::Sampler,
-    pages: Option<(wgpu::Texture, u32)>,
-    indices: (wgpu::Buffer, u32),
-    sections: Vec<Buffers>,
+    pub(crate) sampler: wgpu::Sampler,
+    pub(crate) pages: Option<(wgpu::Texture, u32)>,
+    pub(crate) indices: (wgpu::Buffer, u32),
+    pub(crate) sections: Vec<Buffers>,
+    pub(crate) shader: Option<crate::shade::Shader>,
     pub adapter: String,
 }
 
@@ -118,7 +119,7 @@ impl Renderer {
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, mipmap_filter: wgpu::MipmapFilterMode::Linear, ..Default::default() });
         let indices = index_buffer(&device, 4096);
         let info = adapter.get_info();
-        Ok(Renderer { layout, opaque, translucent, frame, sampler, pages: None, indices, sections: vec![], adapter: format!("{} ({:?})", info.name, info.backend), instance, gpu: adapter, device, queue })
+        Ok(Renderer { layout, opaque, translucent, frame, sampler, pages: None, indices, sections: vec![], shader: None, adapter: format!("{} ({:?})", info.name, info.backend), instance, gpu: adapter, device, queue })
     }
 
     /// Uploads changed texture pages with their mipmaps.
@@ -258,6 +259,22 @@ impl Renderer {
         let (w, h) = (width * 2, height * 2);
         let target = self.target(w, h);
         self.draw(camera, &target, background, false)?;
+        let (data, stride) = self.read(&target)?;
+        let mut img = RgbaImage::new(width, height);
+        img.par_chunks_mut(width as usize * 4).enumerate().for_each(|(y, row)| {
+            for x in 0..width as usize {
+                for c in 0..4 {
+                    let at = |dx: usize, dy: usize| data[(y * 2 + dy) * stride + (x * 2 + dx) * 4 + c] as u32;
+                    row[x * 4 + c] = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
+                }
+            }
+        });
+        Ok(img)
+    }
+
+    /// The pixels of a finished picture, and how many bytes each row takes.
+    pub(crate) fn read(&self, target: &Target) -> Result<(Vec<u8>, usize)> {
+        let (w, h) = (target.width, target.height);
         let stride = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let out = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: stride as u64 * h as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut enc = self.device.create_command_encoder(&Default::default());
@@ -272,17 +289,7 @@ impl Renderer {
         self.device.poll(wgpu::PollType::wait_indefinitely())?;
         rx.recv()??;
         let data = out.slice(..).get_mapped_range()?;
-        let data: &[u8] = &data;
-        let mut img = RgbaImage::new(width, height);
-        img.par_chunks_mut(width as usize * 4).enumerate().for_each(|(y, row)| {
-            for x in 0..width as usize {
-                for c in 0..4 {
-                    let at = |dx: usize, dy: usize| data[(y * 2 + dy) * stride as usize + (x * 2 + dx) * 4 + c] as u32;
-                    row[x * 4 + c] = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
-                }
-            }
-        });
-        Ok(img)
+        Ok((data.to_vec(), stride as usize))
     }
 }
 

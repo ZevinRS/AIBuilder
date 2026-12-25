@@ -298,7 +298,8 @@ impl Special {
                     pos: f.pos.map(|p| p + at),
                     uv: f.uv,
                     sprite,
-                    color: [[f.shade, f.shade, f.shade, 1.0]; 4],
+                    color: [[1.0; 4]; 4],
+                    shade: [f.shade; 4],
                     light: [if g.glow { [15.0, 15.0] } else { light }; 4],
                     layer: g.layer,
                 };

@@ -187,6 +187,7 @@ impl Mesher<'_> {
                     uv: [[u0, v0], [u0, v1], [u1, v1], [u1, v0]],
                     sprite: g.sprite,
                     color: [[color[0], color[1], color[2], 1.0]; 4],
+                    shade: [1.0; 4],
                     light: [light; 4],
                     layer: Layer::Cutout,
                 });

@@ -71,7 +71,8 @@ impl Mesher<'_> {
                 pos: pos.map(|v| v + base),
                 uv,
                 sprite,
-                color: [[tint[0] * shade, tint[1] * shade, tint[2] * shade, 1.0]; 4],
+                color: [[tint[0], tint[1], tint[2], 1.0]; 4],
+                shade: [shade; 4],
                 light: [light; 4],
                 layer,
             };

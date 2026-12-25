@@ -4,9 +4,13 @@ mod fluid;
 pub mod gpu;
 pub mod light;
 pub mod mesh;
+pub mod shade;
 pub mod special;
 mod text;
+pub mod voxels;
 
 pub use camera::Camera;
 pub use gpu::Renderer;
 pub use light::Light;
+pub use shade::Look;
+pub use voxels::Voxels;

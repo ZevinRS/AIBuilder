@@ -116,6 +116,9 @@ awning{x1=70,x2=76,z1=0,z2=3,y=5,facing="south"}
 tree{x=85,y=0,z=4,kind="palm",height=11}
 """)
 assert call.pictures, "parts build returned no picture"
+for style, sun in [("sunny", None), ("sunny", [-40, -30]), ("studio", [30, 40])]:
+    call("render", image="shaded", views=["iso"], style=style, width=600, height=500, **({"sun": sun} if sun else {}))
+    assert call.pictures == 1
 
 p.stdin.close()
 p.wait(10)

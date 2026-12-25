@@ -1,7 +1,7 @@
 //! Composes pictures: several views in one image, with coordinates drawn on.
 use crate::state::{App, raycast};
 use aib_core::{IVec3, StateId, World};
-use aib_render::Camera;
+use aib_render::{Camera, Look};
 use anyhow::{Context, Result, bail};
 use glam::{Mat4, Vec2, Vec3};
 use image::{Rgba, RgbaImage};
@@ -24,7 +24,12 @@ pub struct Options {
     pub width: u32,
     pub height: u32,
     pub labels: bool,
+    /// Shader mode, instead of how the game looks: whether it is the studio, and where the sun is.
+    pub look: Option<(bool, Option<[f32; 2]>)>,
 }
+
+/// Samples per pixel in shader mode.
+const SAMPLES: u32 = 320;
 
 pub const SKY: [f32; 3] = [0.62, 0.75, 1.0];
 
@@ -123,7 +128,7 @@ pub fn render(app: &mut App, o: &Options) -> Result<RgbaImage> {
         shown = clip(&shown, lo, hi);
         (lo, hi) = shown.bounds().context("there are no blocks in that area")?;
     }
-    app.show(&shown)?;
+    if o.look.is_some() { app.show_lit(&shown)? } else { app.show(&shown)? }
     let n = o.views.len() as u32;
     let columns = match n {
         1 => 1,
@@ -143,12 +148,24 @@ pub fn render(app: &mut App, o: &Options) -> Result<RgbaImage> {
     }
     for (i, v) in o.views.iter().enumerate() {
         let cam = camera(v, &points, w as f32 / h as f32)?;
-        let mut img = app.gpu.as_ref().unwrap().lock().unwrap().render(&cam, w, h, SKY)?;
+        let gpu = app.gpu.as_ref().unwrap().lock().unwrap();
+        let mut img = match &o.look {
+            Some((studio, sun)) => {
+                let back = cam.eye - cam.target;
+                // From beside the camera, so both lit and shaded sides show.
+                let sun = sun.unwrap_or([back.x.atan2(back.z).to_degrees() - 50.0, 36.0]);
+                gpu.render_shaded(&cam, &Look { studio: *studio, sun }, w, h, SAMPLES)?
+            }
+            None => gpu.render(&cam, w, h, SKY)?,
+        };
+        drop(gpu);
         let matrix = cam.matrix(w as f32 / h as f32);
         if o.labels {
             axes(&mut img, &font, matrix, lo, hi);
         }
-        font.draw(&mut img, 6, 6, v, 2);
+        if o.look.is_none() || o.labels {
+            font.draw(&mut img, 6, 6, v, 2);
+        }
         let (x, y) = (i as u32 % columns * w, i as u32 / columns * h);
         image::imageops::replace(&mut out, &img, x as i64, y as i64);
         app.shots.push(Shot { x, y, w, h, matrix, world: shown.clone(), bounds: (lo, hi) });

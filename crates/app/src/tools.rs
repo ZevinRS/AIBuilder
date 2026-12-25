@@ -57,12 +57,24 @@ struct RenderArgs {
     region: Option<[i32; 6]>,
     /// Slice the build open to see inside, such as "y<=5", "x>=10" or "z<=3".
     cut: Option<String>,
-    /// Draw coordinate rulers. On by default.
+    /// "game" (default) looks as it does in Minecraft; use it to check a build. "sunny" and "studio" are for finished pictures, with soft shadows, bounced light and glow: sunny has open sky, studio a plain backdrop with a reflecting floor.
+    style: Option<Style>,
+    /// Sun position for sunny and studio: [direction it shines from in degrees (0 south, 90 east), degrees above the horizon]. About 10 is golden hour; below 0 is night, lit by the build's own lights. By default it shines from beside the camera.
+    sun: Option<[f32; 2]>,
+    /// Draw coordinate rulers. On by default in the game style.
     labels: Option<bool>,
     /// Picture width in pixels, up to 2000. Defaults to 1400.
     width: Option<u32>,
     /// Picture height in pixels, up to 2000. Chosen to suit the views by default.
     height: Option<u32>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Style {
+    Game,
+    Sunny,
+    Studio,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -257,7 +269,7 @@ impl Server {
             let views = a.render.unwrap_or_else(|| if changed { vec!["iso".into(), "northwest".into()] } else { vec![] });
             if !views.is_empty() {
                 // The blocks are already placed, so a failed picture must not look like a failed build.
-                match picture(app, RenderArgs { views: Some(views), region: None, cut: None, labels: None, width: None, height: None }) {
+                match picture(app, RenderArgs { views: Some(views), region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
                     Ok(p) => out.extend(p),
                     Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
                 }
@@ -442,6 +454,8 @@ fn picture(app: &mut App, a: RenderArgs) -> Reply {
             Ok::<_, anyhow::Error>((axis.chars().next().context("cut needs an axis")?, above, v.parse::<i32>()?))
         })
         .transpose()?;
+    let style = a.style.unwrap_or(Style::Game);
+    let look = (style != Style::Game).then_some((style == Style::Studio, a.sun));
     let width = a.width.unwrap_or(1400).clamp(200, 2000);
     let rows = match views.len() {
         1 | 2 => 1,
@@ -454,7 +468,7 @@ fn picture(app: &mut App, a: RenderArgs) -> Reply {
         _ => 3,
     };
     let height = a.height.unwrap_or((width / columns * rows * 4 / 5).max(500)).clamp(200, 2000);
-    let img = view::render(app, &view::Options { views, region: a.region.map(corners), cut, width, height, labels: a.labels.unwrap_or(true) })?;
+    let img = view::render(app, &view::Options { views, region: a.region.map(corners), cut, width, height, labels: a.labels.unwrap_or(style == Style::Game), look })?;
     let mut png = vec![];
     image::DynamicImage::ImageRgba8(img).to_rgb8().write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
     Ok(vec![ContentBlock::image(base64::prelude::BASE64_STANDARD.encode(png), "image/png")])

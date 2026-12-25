@@ -1,0 +1,396 @@
+//! Shader mode: traces sun, sky, lamps and bounced light, averaging many slightly different samples.
+use crate::camera::{Camera, Projection};
+use crate::gpu::{COLOR, DEPTH, Renderer, Target};
+use crate::mesh::Vertex;
+use crate::voxels::Voxels;
+use aib_assets::atlas::PAGE;
+use aib_core::IVec3;
+use anyhow::{Context, Result};
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
+use image::RgbaImage;
+use wgpu::util::DeviceExt;
+
+const SHADOW: u32 = 4096;
+const POSITION: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+const HALF: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const BLOOM_LEVELS: u32 = 5;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Look {
+    /// A plain backdrop with a glossy floor, instead of open sky.
+    pub studio: bool,
+    /// Direction the sun shines from: degrees round from the south towards the east, then degrees
+    /// above the horizon. Below 0 is night.
+    pub sun: [f32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Uniform {
+    view_proj: [[f32; 4]; 4],
+    inverse: [[f32; 4]; 4],
+    sun_proj: [[f32; 4]; 4],
+    eye: [f32; 4],
+    toward: [f32; 4],
+    sun: [f32; 4],
+    sun_color: [f32; 4],
+    zenith: [f32; 4],
+    horizon: [f32; 4],
+    size: [f32; 4],
+    dim: [i32; 4],
+    base: [i32; 4],
+    extra: [f32; 4],
+}
+
+struct Scene {
+    lo: IVec3,
+    dim: IVec3,
+    bounds: (IVec3, IVec3),
+    buffers: Vec<wgpu::Buffer>,
+}
+
+pub struct Shader {
+    uniform: wgpu::Buffer,
+    solid: wgpu::RenderPipeline,
+    clear: wgpu::RenderPipeline,
+    mirror_solid: wgpu::RenderPipeline,
+    mirror_clear: wgpu::RenderPipeline,
+    sun: wgpu::RenderPipeline,
+    tint: wgpu::RenderPipeline,
+    light: wgpu::ComputePipeline,
+    bright: wgpu::RenderPipeline,
+    down: wgpu::RenderPipeline,
+    finish: wgpu::RenderPipeline,
+    smooth: wgpu::Sampler,
+    shadow: [wgpu::TextureView; 2],
+    scene: Option<Scene>,
+}
+
+/// A picture being built up sample by sample.
+pub struct Canvas {
+    pub width: u32,
+    pub height: u32,
+    pub samples: u32,
+    surfaces: [wgpu::TextureView; 3],
+    depth: wgpu::TextureView,
+    total: wgpu::Buffer,
+    bloom: wgpu::Texture,
+}
+
+fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+fn step(lo: f32, hi: f32, v: f32) -> f32 {
+    let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn wide(c: [f32; 3]) -> [f32; 4] {
+    [c[0], c[1], c[2], 1.0]
+}
+
+/// Evenly spread points in 0..1, one per sample.
+fn spread(i: u32, a: f64) -> f32 {
+    ((i as f64 + 0.5) * a).fract() as f32
+}
+
+impl Shader {
+    fn new(r: &Renderer) -> Shader {
+        let d = &r.device;
+        let module = |code: &str| d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(format!("{}\n{code}", include_str!("shade_common.wgsl")).into()) });
+        let scene = module(include_str!("shade_scene.wgsl"));
+        let light = module(include_str!("shade_light.wgsl"));
+        let post = module(include_str!("shade_post.wgsl"));
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&r.layout)], immediate_size: 0 });
+        let plain = |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
+        let surfaces = [plain(COLOR), plain(POSITION), plain(HALF)];
+        let multiply = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Dst, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add };
+        let untouched = [Some(wgpu::ColorTargetState { format: COLOR, blend: None, write_mask: wgpu::ColorWrites::empty() })];
+        let tinted = [Some(wgpu::ColorTargetState { format: COLOR, blend: Some(wgpu::BlendState { color: multiply, alpha: multiply }), write_mask: wgpu::ColorWrites::ALL })];
+        let draw = |vs, fs, cull, compare, write, targets: &[Option<wgpu::ColorTargetState>]| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &scene,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout { array_stride: size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Uint16x4, 1 => Unorm16x2, 2 => Unorm8x4, 3 => Unorm8x4] }),
+                        Some(wgpu::VertexBufferLayout { array_stride: 12, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![4 => Sint32x3] }),
+                    ],
+                },
+                primitive: wgpu::PrimitiveState { cull_mode: cull, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(write), depth_compare: Some(compare), stencil: Default::default(), bias: Default::default() }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState { module: &scene, entry_point: Some(fs), compilation_options: Default::default(), targets }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let screen = |vs, fs, format| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: None,
+                vertex: wgpu::VertexState { module: &post, entry_point: Some(vs), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState { module: &post, entry_point: Some(fs), compilation_options: Default::default(), targets: &[plain(format)] }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        use wgpu::{CompareFunction::{GreaterEqual, LessEqual}, Face};
+        let used = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        Shader {
+            uniform: d.create_buffer(&wgpu::BufferDescriptor { label: None, size: size_of::<Uniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
+            solid: draw("vs", "fs", Some(Face::Back), GreaterEqual, true, &surfaces),
+            clear: draw("vs", "fs_clear", Some(Face::Back), GreaterEqual, true, &surfaces),
+            mirror_solid: draw("vs_mirror", "fs", Some(Face::Front), GreaterEqual, true, &surfaces),
+            mirror_clear: draw("vs_mirror", "fs_clear", Some(Face::Front), GreaterEqual, true, &surfaces),
+            sun: draw("vs_sun", "fs_sun", None, LessEqual, true, &untouched),
+            tint: draw("vs_sun", "fs_tint", None, LessEqual, false, &tinted),
+            light: d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &light, entry_point: Some("light"), compilation_options: Default::default(), cache: None }),
+            bright: screen("vs", "fs_bright", HALF),
+            down: screen("vs", "fs_down", HALF),
+            finish: screen("vs_final", "fs_final", COLOR),
+            smooth: d.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }),
+            shadow: [DEPTH, COLOR].map(|f| texture(d, SHADOW, SHADOW, 1, f, used).create_view(&Default::default())),
+            scene: None,
+        }
+    }
+}
+
+fn texture(d: &wgpu::Device, width: u32, height: u32, mips: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
+    d.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 }, mip_level_count: mips, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[] })
+}
+
+fn attach(view: &wgpu::TextureView, clear: f64) -> Option<wgpu::RenderPassColorAttachment<'_>> {
+    Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: clear, g: clear, b: clear, a: clear }), store: wgpu::StoreOp::Store } })
+}
+
+fn deep(view: &wgpu::TextureView, clear: f32) -> Option<wgpu::RenderPassDepthStencilAttachment<'_>> {
+    Some(wgpu::RenderPassDepthStencilAttachment { view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store }), stencil_ops: None })
+}
+
+impl Renderer {
+    /// Uploads what shader mode needs beyond the meshes.
+    pub fn set_voxels(&mut self, v: &Voxels) {
+        let buffer = |bytes: &[u8]| {
+            // Empty lists still need something to bind.
+            let bytes = if bytes.is_empty() { &[0u8; 32][..] } else { bytes };
+            self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytes, usage: wgpu::BufferUsages::STORAGE })
+        };
+        use bytemuck::cast_slice;
+        let buffers = vec![buffer(cast_slice(&v.grid)), buffer(cast_slice(&v.bricks)), buffer(cast_slice(&v.materials)), buffer(cast_slice(&v.cells)), buffer(cast_slice(&v.light_ids)), buffer(cast_slice(&v.lights))];
+        let mut s = self.shader.take().unwrap_or_else(|| Shader::new(self));
+        s.scene = Some(Scene { lo: v.lo, dim: v.dim, bounds: v.bounds, buffers });
+        self.shader = Some(s);
+    }
+
+    pub fn canvas(&self, width: u32, height: u32) -> Canvas {
+        let used = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let make = |f| texture(&self.device, width, height, 1, f, used).create_view(&Default::default());
+        Canvas {
+            width,
+            height,
+            samples: 0,
+            surfaces: [COLOR, POSITION, HALF].map(make),
+            depth: make(DEPTH),
+            total: self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: width as u64 * height as u64 * 16, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
+            bloom: texture(&self.device, (width / 2).max(32), (height / 2).max(32), BLOOM_LEVELS, HALF, used),
+        }
+    }
+
+    fn uniform(&self, scene: &Scene, camera: &Camera, look: &Look, width: u32, height: u32, i: u32) -> Uniform {
+        let base = scene.lo * 16;
+        let (eye, target) = (camera.eye - base.as_vec3(), camera.target - base.as_vec3());
+        let aspect = width as f32 / height as f32;
+        // Shifting each sample by part of a pixel smooths edges.
+        let nudge = Vec3::new((spread(i, 0.7548776662466927) * 2.0 - 1.0) / width as f32, (spread(i, 0.5698402909980532) * 2.0 - 1.0) / height as f32, 0.0);
+        let view_proj = Mat4::from_translation(nudge) * Camera { eye, target, ..*camera }.matrix(aspect);
+
+        let height_of = look.sun[1];
+        let night = height_of < 0.0;
+        let up = if night { (-height_of).max(20.0) } else { height_of.max(2.0) };
+        let middle = Camera::back(look.sun[0], up);
+        // A sun with some width gives shadows soft edges.
+        let (a, r) = (spread(i, 0.6180339887498949) * std::f32::consts::TAU, spread(i, 0.4142135623730951).sqrt() * if look.studio { 0.09 } else { 0.022 });
+        let (x, y) = middle.any_orthonormal_pair();
+        let sun = (middle + x * a.cos() * r + y * a.sin() * r).normalize();
+        let (lo, hi) = ((scene.bounds.0 - base).as_vec3() - 0.5, (scene.bounds.1 - base).as_vec3() + 1.5);
+        let center = (lo + hi) / 2.0;
+        let radius = (hi - lo).length() / 2.0 + 1.0;
+        let (sx, sy) = sun.any_orthonormal_pair();
+        let reach = |v: Vec3| (hi - lo).dot(v.abs()) / 2.0;
+        let (wx, wy) = (reach(sx), reach(sy));
+        let texel = 2.0 * wx.max(wy) / SHADOW as f32;
+        let sub = [spread(i, 0.7320508075688772) - 0.5, spread(i, 0.23606797749978969) - 0.5];
+        let sun_proj = Mat4::from_translation(Vec3::new(sub[0] * 2.0 / SHADOW as f32, sub[1] * 2.0 / SHADOW as f32, 0.0))
+            * glam::camera::rh::proj::directx::orthographic(-wx, wx, -wy, wy, 0.0, radius * 2.0)
+            * glam::camera::rh::view::look_to_mat4(center + sun * radius, -sun, sy);
+
+        let (sun_color, zenith, horizon);
+        if look.studio {
+            (sun_color, zenith, horizon) = ([3.0, 2.35, 1.7], [0.62, 0.62, 0.74], [0.4, 0.29, 0.22]);
+        } else if night {
+            (sun_color, zenith, horizon) = ([0.14, 0.2, 0.36], [0.008, 0.014, 0.04], [0.016, 0.026, 0.065]);
+        } else {
+            let day = step(0.03, 0.55, up.to_radians().sin());
+            sun_color = mix([3.4, 1.35, 0.45], [3.5, 2.95, 2.25], day);
+            zenith = mix([0.16, 0.2, 0.46], [0.15, 0.33, 0.85], day);
+            horizon = mix([0.62, 0.3, 0.12], [0.42, 0.62, 0.95], day);
+        }
+        let (a, r) = (spread(i, 0.6457513110645906) * std::f32::consts::TAU, spread(i, 0.3166247903553998).sqrt() * 0.05);
+        let toward = (target - eye).normalize_or(Vec3::NEG_Z);
+        let ortho = matches!(camera.projection, Projection::Orthographic { .. });
+        Uniform {
+            view_proj: view_proj.to_cols_array_2d(),
+            inverse: view_proj.inverse().to_cols_array_2d(),
+            sun_proj: sun_proj.to_cols_array_2d(),
+            eye: eye.extend(ortho as u8 as f32).to_array(),
+            toward: toward.extend((scene.bounds.0.y - base.y) as f32).to_array(),
+            sun: sun.extend(texel).to_array(),
+            sun_color: wide(sun_color),
+            zenith: wide(zenith),
+            horizon: wide(horizon),
+            size: [width as f32, height as f32, i as f32, look.studio as u8 as f32],
+            dim: scene.dim.extend(0).to_array(),
+            base: base.extend(0).to_array(),
+            extra: [PAGE as f32, a.cos() * r, a.sin() * r, eye.distance(center).max(radius * 1.5)],
+        }
+    }
+
+    /// Adds samples to a canvas. Start a new canvas, or call [`Canvas::reset`], when anything changes.
+    pub fn trace(&self, canvas: &mut Canvas, camera: &Camera, look: &Look, samples: u32) -> Result<()> {
+        let s = self.shader.as_ref().context("shader mode has no scene")?;
+        let scene = s.scene.as_ref().context("shader mode has no scene")?;
+        let d = &self.device;
+        let pages = &self.pages.as_ref().context("no textures uploaded")?.0;
+        let pages = pages.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let view = |v| wgpu::BindingResource::TextureView(v);
+        let bind = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.layout, entries: &[entry(0, s.uniform.as_entire_binding()), entry(1, view(&pages)), entry(2, wgpu::BindingResource::Sampler(&self.sampler))] });
+        let mut entries = vec![entry(0, s.uniform.as_entire_binding())];
+        entries.extend(canvas.surfaces.iter().chain(&s.shadow).enumerate().map(|(i, v)| entry(i as u32 + 1, view(v))));
+        entries.extend(scene.buffers.iter().chain([&canvas.total]).enumerate().map(|(i, b)| entry(i as u32 + 6, b.as_entire_binding())));
+        let lit = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &s.light.get_bind_group_layout(0), entries: &entries });
+        let origins: Vec<[i32; 3]> = self.sections.iter().map(|b| b.origin.to_array()).chain([[0; 3]]).collect();
+        let origins = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&origins), usage: wgpu::BufferUsages::VERTEX });
+        let build = |pass: &mut wgpu::RenderPass, pipelines: [&wgpu::RenderPipeline; 2]| {
+            pass.set_bind_group(0, &bind, &[]);
+            pass.set_vertex_buffer(1, origins.slice(..));
+            pass.set_index_buffer(self.indices.0.slice(..), wgpu::IndexFormat::Uint32);
+            for (k, p) in pipelines.into_iter().enumerate() {
+                pass.set_pipeline(p);
+                for (i, b) in self.sections.iter().enumerate() {
+                    if let Some((buf, n)) = if k == 0 { &b.opaque } else { &b.translucent } {
+                        pass.set_vertex_buffer(0, buf.slice(..));
+                        pass.draw_indexed(0..*n, 0, i as u32..i as u32 + 1);
+                    }
+                }
+            }
+        };
+        for n in 0..samples {
+            let u = self.uniform(scene, camera, look, canvas.width, canvas.height, canvas.samples);
+            self.queue.write_buffer(&s.uniform, 0, bytemuck::bytes_of(&u));
+            let mut enc = d.create_command_encoder(&Default::default());
+            if canvas.samples == 0 {
+                enc.clear_buffer(&canvas.total, 0, None);
+            }
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { color_attachments: &[attach(&s.shadow[1], 1.0)], depth_stencil_attachment: deep(&s.shadow[0], 1.0), ..Default::default() });
+                build(&mut pass, [&s.sun, &s.tint]);
+            }
+            {
+                let [a, b, c] = &canvas.surfaces;
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { color_attachments: &[attach(a, 0.0), attach(b, 0.0), attach(c, 0.0)], depth_stencil_attachment: deep(&canvas.depth, 0.0), ..Default::default() });
+                build(&mut pass, [&s.solid, &s.clear]);
+                if look.studio {
+                    build(&mut pass, [&s.mirror_solid, &s.mirror_clear]);
+                }
+            }
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&s.light);
+                pass.set_bind_group(0, &lit, &[]);
+                pass.dispatch_workgroups(canvas.width.div_ceil(8), canvas.height.div_ceil(8), 1);
+            }
+            self.queue.submit([enc.finish()]);
+            canvas.samples += 1;
+            // Never queue so much that the rest of the desktop has to wait.
+            if n % 8 == 7 {
+                d.poll(wgpu::PollType::wait_indefinitely())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Turns the samples so far into a finished picture.
+    pub fn develop(&self, canvas: &Canvas, target: &Target) -> Result<()> {
+        let s = self.shader.as_ref().context("shader mode has no scene")?;
+        let d = &self.device;
+        let mut u = Uniform::zeroed();
+        u.size = [canvas.width as f32, canvas.height as f32, canvas.samples as f32, 0.0];
+        self.queue.write_buffer(&s.uniform, 0, bytemuck::bytes_of(&u));
+        let level = |i| canvas.bloom.create_view(&wgpu::TextureViewDescriptor { base_mip_level: i, mip_level_count: Some(1), ..Default::default() });
+        let levels: Vec<_> = (0..BLOOM_LEVELS).map(level).collect();
+        let all = canvas.bloom.create_view(&Default::default());
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let (uniform, total) = (entry(0, s.uniform.as_entire_binding()), entry(1, canvas.total.as_entire_binding()));
+        let smooth = entry(3, wgpu::BindingResource::Sampler(&s.smooth));
+        let image = |v| entry(2, wgpu::BindingResource::TextureView(v));
+        let mut enc = d.create_command_encoder(&Default::default());
+        let mut screen = |pipeline: &wgpu::RenderPipeline, to: &wgpu::TextureView, entries: &[wgpu::BindGroupEntry]| {
+            let bind = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipeline.get_bind_group_layout(0), entries });
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { color_attachments: &[attach(to, 0.0)], ..Default::default() });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        };
+        screen(&s.bright, &levels[0], &[uniform.clone(), total.clone()]);
+        for i in 1..levels.len() {
+            screen(&s.down, &levels[i], &[image(&levels[i - 1]), smooth.clone()]);
+        }
+        screen(&s.finish, &target.color.create_view(&Default::default()), &[uniform, total, image(&all), smooth]);
+        self.queue.submit([enc.finish()]);
+        Ok(())
+    }
+
+    pub fn render_shaded(&self, camera: &Camera, look: &Look, width: u32, height: u32, samples: u32) -> Result<RgbaImage> {
+        let mut canvas = self.canvas(width, height);
+        self.trace(&mut canvas, camera, look, samples)?;
+        let target = self.target(width, height);
+        self.develop(&canvas, &target)?;
+        let (data, stride) = self.read(&target)?;
+        let rows = data.chunks(stride).flat_map(|r| &r[..width as usize * 4]).copied().collect();
+        RgbaImage::from_raw(width, height, rows).context("reading the picture")
+    }
+}
+
+impl Canvas {
+    pub fn reset(&mut self) {
+        self.samples = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shaders_compile_and_draw_an_empty_studio() {
+        let Ok(mut r) = Renderer::new() else { return };
+        let mut atlas = aib_assets::Atlas::new();
+        r.sync_atlas(&mut atlas);
+        r.set_voxels(&Voxels { dim: IVec3::ONE, grid: vec![0], cells: vec![[0; 4]], ..Default::default() });
+        let c = Camera { eye: Vec3::new(5.0, 5.0, 9.0), target: Vec3::ZERO, up: Vec3::Y, projection: Projection::Perspective { fov: 50.0 } };
+        for studio in [true, false] {
+            let img = r.render_shaded(&c, &Look { studio, sun: [0.0, 40.0] }, 64, 48, 4).unwrap();
+            assert!(img.pixels().all(|p| p.0[0].max(p.0[2]) > 20), "black or invalid pixels");
+        }
+    }
+}

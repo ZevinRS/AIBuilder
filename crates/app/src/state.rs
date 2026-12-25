@@ -3,7 +3,7 @@ use crate::notes::Notes;
 use aib_assets::{Assets, setup};
 use aib_build::Project;
 use aib_core::{IVec3, StateId, World};
-use aib_render::{Light, Renderer, mesh::{Mesher, Tints}, special::Special};
+use aib_render::{Light, Renderer, Voxels, mesh::{Mesher, Tints}, special::Special};
 use anyhow::{Context, Result};
 use glam::Vec3;
 use rayon::prelude::*;
@@ -26,6 +26,8 @@ pub struct App {
     pub notes: Notes,
     /// The world the GPU currently holds.
     scene: Option<World>,
+    /// The world shader mode currently holds.
+    lit: Option<World>,
     /// Cameras of the last picture, for looking up blocks by pixel.
     pub shots: Vec<crate::view::Shot>,
     pub last_edit: Option<(IVec3, IVec3)>,
@@ -37,7 +39,7 @@ impl App {
         let mut special = Special::new(&mut assets)?;
         special.plain_banners(&mut assets)?;
         let data = data_dir()?;
-        Ok(App { assets, special, gpu: None, project: None, projects: data.join("projects"), references: data.join("references"), notes: Notes::new(&data), scene: None, shots: vec![], last_edit: None })
+        Ok(App { assets, special, gpu: None, project: None, projects: data.join("projects"), references: data.join("references"), notes: Notes::new(&data), scene: None, lit: None, shots: vec![], last_edit: None })
     }
 
     pub fn project(&mut self) -> Result<&mut Project> {
@@ -73,6 +75,20 @@ impl App {
         gpu.set_sections(meshes);
         drop(gpu);
         self.scene = Some(world.clone());
+        Ok(())
+    }
+
+    /// Like `show`, and also prepares shader mode.
+    pub fn show_lit(&mut self, world: &World) -> Result<()> {
+        self.show(world)?;
+        if self.lit.as_ref().is_some_and(|s| s.changed_sections(world).is_empty()) {
+            return Ok(());
+        }
+        let a = &self.assets;
+        let mesher = Mesher { reg: &a.registry, models: &a.models, atlas: &a.atlas, special: &self.special, tints: Tints::default() };
+        let voxels = Voxels::build(&mesher, world);
+        self.gpu.as_ref().unwrap().lock().unwrap().set_voxels(&voxels);
+        self.lit = Some(world.clone());
         Ok(())
     }
 }

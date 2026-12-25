@@ -4,7 +4,7 @@ use crate::state::{App, data_dir, raycast};
 use crate::view::{SKY, clip, outline};
 use aib_core::{IVec3, StateId, World};
 use aib_render::gpu::Target;
-use aib_render::{Camera, Renderer, camera::Projection};
+use aib_render::{Camera, Look, Renderer, camera::Projection, shade::Canvas};
 use anyhow::{Context as _, Result, anyhow};
 use eframe::egui::{self, Color32, Key, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::{Mat4, Vec3};
@@ -24,6 +24,8 @@ type Cuts = [Option<i32>; 6];
 struct Want {
     project: Option<String>,
     cuts: Cuts,
+    /// Prepare shader mode too.
+    lit: bool,
 }
 
 struct Scene {
@@ -34,6 +36,7 @@ struct Scene {
     bounds: Option<(IVec3, IVec3)>,
     points: Vec<Vec3>,
     blocks: usize,
+    lit: bool,
     names: Arc<dyn Fn(StateId) -> String + Send + Sync>,
 }
 
@@ -74,7 +77,7 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
     let mut listed = vec![];
     let mut loaded: Option<(String, SystemTime)> = None;
     let mut world = World::default();
-    let mut drawn: Option<Cuts> = None;
+    let mut drawn: Option<(Cuts, bool)> = None;
     loop {
         match want.recv_timeout(Duration::from_millis(250)) {
             Ok(w) => now = want.try_iter().last().unwrap_or(w), // only the newest request matters
@@ -99,10 +102,10 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
             }
             loaded = Some(entry.clone());
         }
-        if drawn == Some(now.cuts) {
+        if drawn == Some((now.cuts, now.lit)) {
             continue;
         }
-        drawn = Some(now.cuts);
+        drawn = Some((now.cuts, now.lit));
         let bounds = world.bounds();
         let mut shown = world.clone();
         if let Some((lo, hi)) = bounds
@@ -111,7 +114,7 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
             let side = |i: usize, all: IVec3| IVec3::from_array(std::array::from_fn(|a| now.cuts[i + a].unwrap_or(all[a])));
             shown = clip(&world, side(0, lo), side(3, hi));
         }
-        if let Err(e) = app.show(&shown) {
+        if let Err(e) = if now.lit { app.show_lit(&shown) } else { app.show(&shown) } {
             tell(News::Problem(format!("{e:#}")));
             continue;
         }
@@ -121,6 +124,7 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
             shown_bounds: shown.bounds(),
             points: outline(&shown),
             blocks: world.count(),
+            lit: now.lit,
             shown,
             bounds,
             names: Arc::new(move |s| reg.format_short(s)),
@@ -147,7 +151,10 @@ struct Viewer {
     distance: f32,
     target: Option<(Target, egui::TextureId)>,
     fullbright: bool,
-    drawn: Option<(Mat4, u32, u32, bool)>,
+    drawn: Option<(Mat4, u32, u32, bool, Option<Look>)>,
+    /// Shader mode, when it is on.
+    look: Option<Look>,
+    canvas: Option<Canvas>,
     selected: Option<(IVec3, StateId)>,
     screenshot: Option<PathBuf>,
     frames: u32,
@@ -195,7 +202,7 @@ impl Viewer {
     }
 
     fn open(&mut self, name: String) {
-        self.asked = Want { project: Some(name), cuts: [None; 6] };
+        self.asked = Want { project: Some(name), cuts: [None; 6], lit: self.look.is_some() };
         self.selected = None;
         _ = self.want.send(self.asked.clone());
     }
@@ -233,6 +240,27 @@ impl Viewer {
         });
         if let Some((yaw, pitch)) = go {
             self.look_from(yaw, pitch, aspect);
+        }
+
+        ui.separator();
+        ui.strong("Style");
+        let mut style = self.look.map(|l| l.studio);
+        ui.horizontal(|ui| {
+            for (name, value) in [("Game", None), ("Sunny", Some(false)), ("Studio", Some(true))] {
+                ui.selectable_value(&mut style, value, name);
+            }
+        });
+        self.restyle(style);
+        if let Some(look) = &mut self.look {
+            ui.spacing_mut().slider_width = (ui.available_width() - 110.0).max(60.0);
+            ui.horizontal(|ui| {
+                ui.label("Sun");
+                ui.add(egui::Slider::new(&mut look.sun[0], -180.0..=180.0).fixed_decimals(0).suffix("°"));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Height").on_hover_text("Below 0 is night");
+                ui.add(egui::Slider::new(&mut look.sun[1], -40.0..=85.0).fixed_decimals(0).suffix("°"));
+            });
         }
 
         ui.separator();
@@ -287,12 +315,24 @@ impl Viewer {
 
         ui.separator();
         egui::Grid::new("help").num_columns(2).show(ui, |ui| {
-            for (a, b) in [("Drag", "Orbit"), ("Right-drag", "Look around"), ("Middle-drag", "Slide"), ("Scroll", "Zoom"), ("W A S D", "Fly"), ("Space / Shift", "Up / down"), ("Ctrl", "Faster"), ("Double-click", "Orbit that block"), ("Page Up / Down", "Top layer"), ("H", "Fullbright")] {
+            for (a, b) in [("Drag", "Orbit"), ("Right-drag", "Look around"), ("Middle-drag", "Slide"), ("Scroll", "Zoom"), ("W A S D", "Fly"), ("Space / Shift", "Up / down"), ("Ctrl", "Faster"), ("Double-click", "Orbit that block"), ("Page Up / Down", "Top layer"), ("H", "Fullbright"), ("G", "Next style")] {
                 ui.weak(a);
                 ui.weak(b);
                 ui.end_row();
             }
         });
+    }
+
+    fn restyle(&mut self, style: Option<bool>) {
+        if style == self.look.map(|l| l.studio) {
+            return;
+        }
+        let sun = self.look.map_or([(self.yaw - 50.0 + 180.0).rem_euclid(360.0) - 180.0, 36.0], |l| l.sun);
+        self.look = style.map(|studio| Look { studio, sun });
+        if self.look.is_some() && !self.asked.lit {
+            self.asked.lit = true;
+            _ = self.want.send(self.asked.clone());
+        }
     }
 
     fn navigate(&mut self, ui: &egui::Ui, r: &egui::Response) {
@@ -322,6 +362,13 @@ impl Viewer {
         // Typing in a control must not move the camera.
         if ui.ctx().memory(|m| m.focused().is_none()) {
             self.fullbright ^= ui.input(|i| i.key_pressed(Key::H));
+            if ui.input(|i| i.key_pressed(Key::G)) {
+                self.restyle(match self.look.map(|l| l.studio) {
+                    None => Some(false),
+                    Some(false) => Some(true),
+                    Some(true) => None,
+                });
+            }
             let (go, dt) = ui.input(|i| {
                 let key = |k| i.key_down(k) as i32 as f32;
                 let ahead = Vec3::new(-back.x, 0.0, -back.z).normalize_or_zero();
@@ -367,8 +414,9 @@ impl Viewer {
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(18.0), ui.visuals().text_color());
             return Ok(());
         }
-        // Twice the window's resolution, averaged down when shown.
-        let scale = (ui.ctx().pixels_per_point() * 2.0).min(8192.0 / rect.width().max(rect.height()).max(1.0));
+        let look = self.look.filter(|_| self.scene.as_ref().is_some_and(|s| s.lit));
+        // Twice the window's resolution, averaged down when shown. Shader mode smooths edges itself.
+        let scale = (ui.ctx().pixels_per_point() * if look.is_some() { 1.0 } else { 2.0 }).min(8192.0 / rect.width().max(rect.height()).max(1.0));
         let (w, h) = (((rect.width() * scale) as u32).max(2), ((rect.height() * scale) as u32).max(2));
         let state = frame.wgpu_render_state().context("the window has no graphics device")?;
         let gpu = self.gpu.lock().unwrap();
@@ -387,10 +435,26 @@ impl Viewer {
         }
         let (target, id) = self.target.as_ref().unwrap();
         let m = self.camera().matrix(w as f32 / h as f32);
-        if self.drawn != Some((m, w, h, self.fullbright)) {
-            gpu.draw(&self.camera(), target, SKY, self.fullbright)?;
-            self.drawn = Some((m, w, h, self.fullbright));
+        let now = Some((m, w, h, self.fullbright, look));
+        let camera = Camera { eye: self.pivot + Camera::back(self.yaw, self.pitch) * self.distance, target: self.pivot, up: Camera::up(self.yaw, self.pitch), projection: Projection::Perspective { fov: FOV } };
+        if let Some(look) = look {
+            if self.canvas.as_ref().is_none_or(|c| (c.width, c.height) != (w, h)) {
+                self.canvas = Some(gpu.canvas(w, h));
+            }
+            let canvas = self.canvas.as_mut().unwrap();
+            if self.drawn != now {
+                canvas.reset();
+            }
+            // Starts grainy and clears up while the view is still.
+            if canvas.samples < 400 {
+                gpu.trace(canvas, &camera, &look, 6)?;
+                gpu.develop(canvas, target)?;
+                ui.ctx().request_repaint();
+            }
+        } else if self.drawn != now {
+            gpu.draw(&camera, target, SKY, self.fullbright)?;
         }
+        self.drawn = now;
         drop(gpu);
         ui.painter().image(*id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         if let Some((p, _)) = self.selected {
@@ -424,6 +488,7 @@ impl eframe::App for Viewer {
         match self.frames {
             175 | 185 => input.events.push(egui::Event::ModifiersChanged(egui::Modifiers { shift: self.frames == 175, ..Default::default() })),
             190 | 200 => input.events.push(egui::Event::Key { key: Key::Space, physical_key: None, pressed: self.frames == 190, repeat: false, modifiers: Default::default() }),
+            220 | 222 => input.events.push(egui::Event::Key { key: Key::G, physical_key: None, pressed: self.frames == 220, repeat: false, modifiers: Default::default() }),
             207 => input.events.push(egui::Event::Key { key: Key::H, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }),
             _ => {}
         }
@@ -482,14 +547,15 @@ impl Viewer {
             }
             // Fit what is left, so the click below lands on it.
             140 => {
-                if let Some((_, w, h, _)) = self.drawn {
+                if let Some((_, w, h, ..)) = self.drawn {
                     self.look_from(35.0, 25.0, w as f32 / h as f32);
                 }
             }
             170 => save(path.with_extension("cut.png")),
             174 | 188 | 205 => eprintln!("height {}", self.pivot.y),
             212 => save(path.with_extension("bright.png")),
-            240 => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            340 => save(path.with_extension("sunny.png")),
+            380 => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             _ => {}
         }
     }
@@ -531,7 +597,7 @@ pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
             let ((want, wanted), (news, heard)) = (channel(), channel());
             let (ctx, shared) = (cc.egui_ctx.clone(), gpu.clone());
             std::thread::spawn(move || work(shared, dir, wanted, news, ctx));
-            let asked = Want { project, cuts: [None; 6] };
+            let asked = Want { project, cuts: [None; 6], lit: false };
             want.send(asked.clone()).ok();
             Ok(Box::new(Viewer {
                 gpu,
@@ -549,6 +615,8 @@ pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
                 target: None,
                 fullbright: false,
                 drawn: None,
+                look: None,
+                canvas: None,
                 selected: None,
                 screenshot,
                 frames: 0,

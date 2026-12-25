@@ -6,6 +6,7 @@ use aib_core::world::{local_index, local_pos};
 use aib_core::{Dir, IVec3, Registry, StateId, World, registry::Tint};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
+use rustc_hash::FxHashMap;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug)]
@@ -15,7 +16,7 @@ pub struct Vertex {
     pub pos: [u16; 4],
     pub uv: [u16; 2],
     pub color: [u8; 4],
-    /// Block and sky light.
+    /// Block light, sky light, material (see [`material`]), and the shading already in `color`.
     pub light: [u8; 4],
 }
 
@@ -25,6 +26,16 @@ pub const FLAG_CUTOUT: u16 = 0x100;
 pub struct Mesh {
     pub opaque: Vec<Vertex>,
     pub translucent: Vec<Vertex>,
+    /// Given to every face pushed from now on.
+    pub material: u8,
+}
+
+/// Extra facts for shader mode: emitted light in the high half, kind of surface in the low half.
+pub mod material {
+    pub const WATER: u8 = 1;
+    pub const GLASS: u8 = 2;
+    pub const SHINY: u8 = 3;
+    pub const PLANT: u8 = 4;
 }
 
 /// One quad ready to be packed.
@@ -33,6 +44,8 @@ pub struct Quad {
     pub uv: [[f32; 2]; 4],
     pub sprite: SpriteId,
     pub color: [[f32; 4]; 4],
+    /// The game's fixed shading, which shader mode replaces.
+    pub shade: [f32; 4],
     /// Block and sky light, each 0..=15.
     pub light: [[f32; 2]; 4],
     pub layer: Layer,
@@ -53,8 +66,8 @@ impl Mesh {
             out.push(Vertex {
                 pos: [p.x as u16, p.y as u16, p.z as u16, page],
                 uv: [uv(q.uv[i][0], s.x, s.w), uv(q.uv[i][1], s.y, s.h)],
-                color: q.color[i].map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8),
-                light: [(q.light[i][0] * 17.0).round() as u8, (q.light[i][1] * 17.0).round() as u8, 0, 0],
+                color: std::array::from_fn(|c| ((q.color[i][c] * if c < 3 { q.shade[i] } else { 1.0 }).clamp(0.0, 1.0) * 255.0).round() as u8),
+                light: [(q.light[i][0] * 17.0).round() as u8, (q.light[i][1] * 17.0).round() as u8, self.material, (q.shade[i].clamp(0.0, 1.0) * 255.0).round() as u8],
             });
         }
     }
@@ -75,7 +88,7 @@ impl Default for Tints {
 }
 
 impl Tints {
-    fn color(&self, t: &Tint) -> u32 {
+    pub(crate) fn color(&self, t: &Tint) -> u32 {
         match t {
             Tint::Color(c) => *c,
             Tint::Biome(b) => match b.as_str() {
@@ -152,6 +165,7 @@ impl Mesher<'_> {
         let mut mesh = Mesh::default();
         let Some(sec) = world.section(key) else { return mesh };
         let pad = Pad::new(world, light, key);
+        let mut surfaces = FxHashMap::default();
         for i in 0..4096 {
             let s = sec.get(i);
             let info = self.reg.info(s);
@@ -160,24 +174,45 @@ impl Mesher<'_> {
             }
             let p = local_pos(i);
             let world_pos = key * 16 + p;
+            let surface = *surfaces.entry(s).or_insert_with(|| self.surface(s));
+            mesh.material = surface;
             if !info.invisible {
                 self.block(&pad, &mut mesh, s, p, world_pos);
             }
             if let Some(f) = &info.fluid {
+                mesh.material = if f.id.contains("lava") { 15 << 4 } else { material::WATER };
                 self.fluid(&pad, &mut mesh, s, f, p);
             }
             if let Some(data) = sec.block_entities.get(&(i as u16))
                 && self.reg.block(s).is("SignBlock")
             {
+                mesh.material = 0;
                 self.sign(&mut mesh, s, p.as_vec3(), data, split(self.light_at(&pad, p)));
             }
             if let Some(m) = info.special {
+                mesh.material = surface;
                 let l = pad.light(p);
                 let own = [(l & 15) as f32, (l >> 4) as f32];
                 self.special.emit(self, &mut mesh, m, s, p.as_vec3(), world_pos, sec.block_entities.get(&(i as u16)).map(|v| &**v), own);
             }
         }
         mesh
+    }
+
+    fn surface(&self, s: StateId) -> u8 {
+        let info = self.reg.info(s);
+        let name = self.reg.block(s).short();
+        let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
+        let kind = if name.ends_with("glass") || name.ends_with("glass_pane") || has(&["ice", "slime_block", "honey_block"]) {
+            material::GLASS
+        } else if info.offset.is_some() {
+            material::PLANT
+        } else if (has(&["polished", "glazed", "copper", "smooth_quartz", "anvil", "chain", "bell", "cauldron"]) || ["gold_block", "iron_block", "diamond_block", "emerald_block", "lapis_block", "netherite_block"].contains(&name)) && !has(&["ore", "raw_"]) {
+            material::SHINY
+        } else {
+            0
+        };
+        info.light << 4 | kind
     }
 
     fn block(&self, pad: &Pad, mesh: &mut Mesh, s: StateId, p: IVec3, world_pos: IVec3) {
@@ -219,10 +254,8 @@ impl Mesher<'_> {
                     pos: q.pos.map(|v| keep_gap(v) + p.as_vec3() + offset),
                     uv: q.uv,
                     sprite: q.sprite,
-                    color: std::array::from_fn(|i| {
-                        let b = shade * lit[i].0;
-                        [tint[0] * b, tint[1] * b, tint[2] * b, 1.0]
-                    }),
+                    color: [[tint[0], tint[1], tint[2], 1.0]; 4],
+                    shade: lit.map(|l| shade * l.0),
                     light: lit.map(|(_, l)| l.map(|v| v.max(emission))),
                     layer: q.layer,
                 });
