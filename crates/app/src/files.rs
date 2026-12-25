@@ -33,12 +33,13 @@ pub fn open_folder() -> Result<()> {
     Ok(())
 }
 
-/// Exports to a new file, never over an old one.
-pub fn export(reg: &Registry, world: &World, name: &str, format: Format, origin: Option<IVec3>, version: Option<&str>) -> Result<(PathBuf, IVec3, Exported)> {
+/// Exports to a new file, never over an old one. Goes in the app's own folder unless another is given.
+pub fn export(reg: &Registry, world: &World, name: &str, format: Format, origin: Option<IVec3>, version: Option<&str>, to: Option<&Path>) -> Result<(PathBuf, IVec3, Exported)> {
     let origin = origin.or_else(|| default_origin(world)).context("there is nothing to export")?;
     let e = write(reg, world, name, format, origin, version)?;
-    let dir = folder()?;
-    std::fs::create_dir_all(&dir)?;
+    let dir = to.map_or_else(folder, |p| Ok(p.to_path_buf()))?;
+    anyhow::ensure!(dir.is_absolute(), "give the folder's full path");
+    std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
     // Commands like //schem load take names without spaces.
     let base = name.replace(' ', "_");
     for n in 1.. {
@@ -55,13 +56,21 @@ pub fn export(reg: &Registry, world: &World, name: &str, format: Format, origin:
     unreachable!()
 }
 
+/// How many blocks would break when they update.
+pub fn breaking(reg: &Registry, world: &World) -> usize {
+    aib_build::loose::find(reg, world, None).iter().filter(|l| l.breaks).map(|l| l.places.len()).sum()
+}
+
 /// How to paste it, in a line or two.
-pub fn how(path: &Path, format: Format, e: &Exported) -> String {
+pub fn how(path: &Path, format: Format, e: &Exported, breaking: usize) -> String {
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     let mut s = match format {
         Format::Schem => format!("Put it in WorldEdit's schematics folder, then use //schem load {name} and //paste -a{}. The -a keeps air from clearing your terrain.", if e.entities > 0 { " -e. The -e brings the entities" } else { "" }),
         Format::Litematic => "Put it in Minecraft's schematics folder and load it with Litematica.".into(),
     };
+    if breaking > 0 {
+        s += &format!("\n{breaking} blocks will break when they update. Ask Claude to fix them, or turn off block updates before pasting{}.", if format == Format::Schem { " with //perf neighbors off" } else { "" });
+    }
     if !e.lost.is_empty() {
         s += &format!("\nLeft out: {}.", e.lost.join("; "));
     }

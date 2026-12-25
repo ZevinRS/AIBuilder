@@ -1,6 +1,7 @@
 //! Block registry and world storage.
 pub mod entity;
 pub mod registry;
+pub mod support;
 pub mod transform;
 pub mod versions;
 pub mod world;

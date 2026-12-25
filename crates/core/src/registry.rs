@@ -258,11 +258,19 @@ impl Registry {
                 r.states.push(StateInfo { block: index, ..s.info });
             }
             r.by_name.insert(raw.id.clone(), index);
+            let mut default = first + raw.default;
+            // Leaves placed by hand never decay, and neither should those in a build.
+            if let Some(p) = props.iter().find(|p| p.name == "persistent") {
+                let v = |i: u16| i / p.stride % p.values.len() as u16;
+                let on = p.values.iter().position(|v| v == "true").unwrap_or(0) as u16;
+                default = default + on * p.stride - v(raw.default) * p.stride;
+            }
+            let default = StateId(default);
             r.blocks.push(Block {
                 id: raw.id,
                 classes: raw.classes,
                 props,
-                default: StateId(first + raw.default),
+                default,
                 block_entity: raw.block_entity,
                 first,
                 count: stride,

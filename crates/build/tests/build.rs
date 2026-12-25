@@ -257,3 +257,16 @@ fn pieces_survive_connecting_replacing_and_saving() {
     assert_eq!(back.pieces(), want);
     assert_eq!(back.piece_at(IVec3::new(3, 1, 0)), "garden");
 }
+
+#[test]
+fn sides_chosen_by_hand_stay() {
+    let base = "fill(0,0,0,4,0,2,'stone') fill(0,1,0,4,1,0,'stone') set(2,1,1,'glass_pane[east=true,west=true]') set(1,1,1,'glass_pane') set(3,1,1,'glass_pane')";
+    let o = exec(base).unwrap();
+    assert!(!at(&o, 2, 1, 1).contains("north=true"), "{}", at(&o, 2, 1, 1));
+    assert!(at(&o, 1, 1, 1).contains("north=true"));
+    // A later edit beside it leaves the choice alone, but still joins its other neighbours.
+    let reg = REG.as_ref().unwrap();
+    let again = run(reg, &o.world, &Default::default(), &Default::default(), KIT, "set(2,1,2,'glass_pane') set(1,1,2,'glass_pane')", true, Duration::from_secs(5)).unwrap();
+    assert!(!at(&again, 2, 1, 1).contains("north=true"));
+    assert!(at(&again, 1, 1, 1).contains("south=true"));
+}

@@ -46,6 +46,8 @@ struct File {
     no_entities: bool,
     #[serde(default)]
     displays: bool,
+    #[serde(default)]
+    stable: bool,
     /// Names of the pieces after the main one.
     #[serde(default)]
     pieces: Vec<String>,
@@ -150,7 +152,7 @@ impl Project {
                 },
             })
             .collect();
-        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.clone(), survival: self.limits.survival, target: self.limits.version.clone(), no_entities: self.limits.no_entities, displays: self.limits.displays, pieces: self.world.piece_names().skip(1).map(String::from).collect(), palette };
+        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.clone(), survival: self.limits.survival, target: self.limits.version.clone(), no_entities: self.limits.no_entities, displays: self.limits.displays, stable: self.limits.stable, pieces: self.world.piece_names().skip(1).map(String::from).collect(), palette };
         std::fs::create_dir_all(self.path.parent().context("bad project path")?)?;
         // Write beside the old file and swap, so a crash never leaves a half-written project.
         let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
@@ -204,7 +206,7 @@ impl Project {
             result?;
         }
         p.heads = file.heads;
-        p.limits = Limits { survival: file.survival, version: file.target, no_entities: file.no_entities, displays: file.displays };
+        p.limits = Limits { survival: file.survival, version: file.target, no_entities: file.no_entities, displays: file.displays, stable: file.stable };
         Ok(p)
     }
 

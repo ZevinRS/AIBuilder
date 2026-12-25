@@ -12,6 +12,7 @@ use anyhow::Result;
 use glam::{DVec3, Mat4, Vec2, Vec3};
 use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods, UserDataRef, Value, Variadic, VmState};
 use rayon::prelude::*;
+use rustc_hash::FxHashSet;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -51,6 +52,10 @@ struct Ctx {
     bounds: Option<(IVec3, IVec3)>,
     /// Entities added and removed, barriers, shulkers, displays without collision.
     extra: [usize; 5],
+    /// Blocks whose sides or shape the script chose itself.
+    pins: FxHashSet<IVec3>,
+    /// Whether the block being placed is one of those.
+    pinning: bool,
 }
 
 type Shared = Rc<RefCell<Ctx>>;
@@ -88,6 +93,13 @@ impl Ctx {
         self.extra[3] += shulkers;
         Ok(())
     }
+    fn pin(&mut self, p: IVec3) {
+        if self.pinning {
+            self.pins.insert(p);
+        } else if !self.pins.is_empty() {
+            self.pins.remove(&p);
+        }
+    }
     fn touch(&mut self, lo: IVec3, hi: IVec3, n: u64) {
         if n > 0 {
             self.placed += n;
@@ -97,6 +109,7 @@ impl Ctx {
     fn set(&mut self, p: IVec3, s: StateId, nbt: Option<fastnbt::Value>) {
         let (q, s) = (self.to_world(p), self.frame().turn.state(&self.reg, s));
         self.world.set(q, s);
+        self.pin(q);
         if nbt.is_some() {
             self.world.set_block_entity(q, nbt);
         }
@@ -141,6 +154,9 @@ impl Ctx {
         let (mut n, piece) = (0, self.world.piece);
         for (key, cells) in done {
             n += cells.len() as u64;
+            if self.pinning || !self.pins.is_empty() {
+                cells.iter().for_each(|(i, _)| self.pin(key * SIZE + aib_core::world::local_pos(*i as usize)));
+            }
             self.world.edit_section(key, |sec| {
                 for (i, s) in cells {
                     if sec.get(i as usize) != s {
@@ -200,6 +216,8 @@ enum Brush {
 }
 
 fn brush(ctx: &Shared, v: &Value) -> mlua::Result<Brush> {
+    // Spelling out a side or shape, as in glass_pane[east=false], means it should stay that way.
+    ctx.borrow_mut().pinning = matches!(v, Value::String(s) if s.to_str().is_ok_and(|s| ["north=", "south=", "east=", "west=", "up=", "shape=", "in_wall="].iter().any(|p| s.contains(p))));
     match v {
         Value::String(s) => Ok(Brush::Fixed(Palette::parse(&ctx.borrow().reg, &s.to_str()?).map_err(err)?)),
         Value::UserData(u) => Ok(Brush::Fixed(u.borrow::<LuaPalette>().map_err(|_| mlua::Error::runtime("expected a block or palette"))?.0.clone())),
@@ -289,6 +307,8 @@ pub fn run(reg: &Arc<Registry>, world: &World, heads: &HashMap<String, String>, 
         placed: 0,
         bounds: None,
         extra: [0; 5],
+        pins: FxHashSet::default(),
+        pinning: false,
     }));
     let lua = Lua::new();
     lua.set_memory_limit(1 << 30).ok();
@@ -306,7 +326,7 @@ pub fn run(reg: &Arc<Registry>, world: &World, heads: &HashMap<String, String>, 
     let mut c = ctx.borrow_mut();
     let mut after = std::mem::take(&mut c.world);
     after.piece = 0;
-    let connected = if auto_connect { connect::resolve(reg, world, &mut after) } else { 0 };
+    let connected = if auto_connect { connect::resolve(reg, world, &mut after, &c.pins) } else { 0 };
     let [added, removed, barriers, shulkers, ghosts] = c.extra;
     Ok(Outcome { added, removed, barriers, shulkers, ghosts, world: after, output: std::mem::take(&mut c.output), placed: c.placed, connected, bounds: c.bounds })
 }
@@ -380,7 +400,7 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
     type Six = (f64, f64, f64, f64, f64, f64, Value, Option<Table>);
     def!(g, "fill", c, move |_, (a, b, d, e, f, h, block, o): Six| {
         let (lo, hi) = cube([a, b, d, e, f, h]);
-        let plain = matches!(brush(&c, &block)?, Brush::Fixed(Palette::One(_))) && o.is_none();
+        let plain = matches!(brush(&c, &block)?, Brush::Fixed(Palette::One(_))) && o.is_none() && !c.borrow().pinning && c.borrow().pins.is_empty();
         if !plain {
             return place(&c, block_box(lo, hi), &block, o);
         }
@@ -442,6 +462,7 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
                 c.world.piece = c.world.section(key).map_or(0, |sec| sec.piece(local_index(p)));
                 c.world.set(p, s);
                 c.world.piece = piece;
+                c.pin(p);
                 c.touch(p, p, 1);
                 n += 1;
             }

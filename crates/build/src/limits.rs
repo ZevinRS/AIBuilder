@@ -21,6 +21,8 @@ pub struct Limits {
     pub no_entities: bool,
     /// Block, item and text displays may be used.
     pub displays: bool,
+    /// Refuse blocks that would break, fall or change when they update.
+    pub stable: bool,
 }
 
 impl Limits {
@@ -67,6 +69,9 @@ impl Limits {
         }
         if self.survival {
             s += " Survival friendly: obtainable blocks only, with no change to how ambitious the design should be.";
+        }
+        if self.stable {
+            s += " Update safe: blocks that would break, fall or change when they update are refused.";
         }
         if self.no_entities {
             s += " No entities: blocks only.";

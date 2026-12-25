@@ -1,7 +1,7 @@
 //! The MCP tools.
 use crate::state::App;
 use crate::{catalog, inside, notes, references, view};
-use aib_build::Project;
+use aib_build::{Project, loose};
 use aib_core::IVec3;
 use aib_core::world::iter_box;
 use anyhow::{Context, Result, bail};
@@ -43,6 +43,8 @@ struct ProjectArgs {
     entities: Option<bool>,
     /// Whether block, item and text displays may be used for detail finer than blocks; it is remembered. Off unless the user asks for display entities.
     display_entities: Option<bool>,
+    /// Refuse builds with blocks that would break, fall or change when they update, such as a lantern under stairs; it is remembered. Off unless the user asks for it. Such blocks are always pointed out either way.
+    update_safe: Option<bool>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -97,6 +99,8 @@ struct InspectArgs {
     pixel: Option<[u32; 2]>,
     /// Count the blocks in [x1,y1,z1,x2,y2,z2].
     area: Option<[i32; 6]>,
+    /// List every block in the build that would break, fall or change when it updates, small floating pieces, posts showing through roofs, and panes with a stray side.
+    loose: Option<bool>,
     /// Map one horizontal layer as text. Combine with area to limit it.
     layer: Option<i32>,
 }
@@ -205,6 +209,8 @@ struct ExportArgs {
     hide: Option<Vec<String>>,
     /// The block [x,y,z] the build is pasted from: it lands where the player stands. Defaults to the middle of the lowest layer.
     paste_from: Option<[i32; 3]>,
+    /// Full path of the folder to save in, when the user names one, such as their WorldEdit schematics folder. Defaults to AIBuilder's exports folder.
+    folder: Option<std::path::PathBuf>,
     /// File name without an extension. Defaults to the project's name.
     name: Option<String>,
 }
@@ -273,10 +279,11 @@ impl Server {
                 }
                 ProjectAction::Status => {}
             }
-            if a.survival.is_some() || version.is_some() || a.entities.is_some() || a.display_entities.is_some() {
+            if a.survival.is_some() || version.is_some() || a.entities.is_some() || a.display_entities.is_some() || a.update_safe.is_some() {
                 let p = app.project()?;
                 p.limits.survival = a.survival.unwrap_or(p.limits.survival);
                 p.limits.displays = a.display_entities.unwrap_or(p.limits.displays);
+                p.limits.stable = a.update_safe.unwrap_or(p.limits.stable);
                 p.limits.no_entities = a.entities.map_or(p.limits.no_entities, |on| !on);
                 if let Some(v) = version {
                     p.limits.version = (v != aib_core::versions::latest()).then(|| v.to_string());
@@ -284,7 +291,7 @@ impl Server {
                 p.save(&reg)?;
             }
             let mut out = status(app)?;
-            if a.survival == Some(true) || version.is_some() || a.entities == Some(false) || a.display_entities == Some(false) {
+            if a.survival == Some(true) || version.is_some() || a.entities == Some(false) || a.display_entities == Some(false) || a.update_safe == Some(true) {
                 let p = app.project()?;
                 let had = p.limits.problems(&reg, &Default::default(), &p.world);
                 if !had.is_empty() {
@@ -314,6 +321,11 @@ impl Server {
                 bail!("Nothing was placed, because this project rules out some of the blocks. {}. Swap those and keep the design as ambitious as it was.", bad.join("; "));
             }
             let changed = !o.world.changed_sections(&p.world).is_empty();
+            let loose = loose::find(&reg, &o.world, Some(&before));
+            if p.limits.stable && loose.iter().any(|l| l.breaks) {
+                let l: Vec<_> = loose.into_iter().filter(|l| l.breaks).collect();
+                bail!("Nothing was placed, because this project is update safe and these would break, fall or change:\n{}\nGive them proper support, or find another way to get the same look.", loose::lines(&l).join("\n"));
+            }
             if changed {
                 p.commit(a.label.as_deref().unwrap_or("build"), o.world);
                 p.save(&reg)?;
@@ -347,6 +359,7 @@ impl Server {
             if o.ghosts > 0 {
                 s += &format!("\n{} large block displays have no collision. Give those that players would walk on or into solid=true, or cover several with collision().", o.ghosts);
             }
+            s += &question(&loose);
             let mut out = vec![ContentBlock::text(s)];
             let own = app.project_notes();
             out.extend(app.notes.changed(own.as_deref()).map(ContentBlock::text));
@@ -383,6 +396,10 @@ impl Server {
             }
             let world = app.project()?.world.clone();
             let reg = &app.assets.registry;
+            if a.loose == Some(true) {
+                let l = loose::find(reg, &world, None);
+                return text(if l.is_empty() { "Nothing would break, fall or change when it updates, and nothing looks like a slip.".into() } else { loose::lines(&l).join("\n") });
+            }
             if let Some(p) = a.at {
                 return text(match world.piece_at(p.into()) {
                     aib_core::world::MAIN => reg.format_state(world.get(p.into())),
@@ -496,9 +513,10 @@ impl Server {
                 FileFormat::Schem => aib_build::export::Format::Schem,
                 FileFormat::Litematic => aib_build::export::Format::Litematic,
             };
-            let (path, origin, e) = crate::files::export(&reg, &world, &name, format, a.paste_from.map(IVec3::from), p.limits.version.as_deref())?;
+            let (path, origin, e) = crate::files::export(&reg, &world, &name, format, a.paste_from.map(IVec3::from), p.limits.version.as_deref(), a.folder.as_deref())?;
+            let breaking = crate::files::breaking(&reg, &world);
             let pieces: Vec<String> = world.pieces().into_iter().map(|p| p.0).collect();
-            text(format!("Saved {}\n{}x{}x{}, {} blocks, {} entities. Pieces: {}. Pastes from {}.\n{}", path.display(), e.size.x, e.size.y, e.size.z, world.count(), e.entities, pieces.join(", "), at(origin), crate::files::how(&path, format, &e)))
+            text(format!("Saved {}\n{}x{}x{}, {} blocks, {} entities. Pieces: {}. Pastes from {}.\n{}", path.display(), e.size.x, e.size.y, e.size.z, world.count(), e.entities, pieces.join(", "), at(origin), crate::files::how(&path, format, &e, breaking)))
         })
         .await
     }
@@ -593,6 +611,22 @@ fn corners(r: [i32; 6]) -> (IVec3, IVec3) {
     (a.min(b), a.max(b))
 }
 
+/// Asks whether loose blocks were meant.
+fn question(l: &[loose::Loose]) -> String {
+    let (breaks, floats): (Vec<_>, Vec<_>) = l.iter().cloned().partition(|l| l.breaks);
+    let mut s = String::new();
+    if !breaks.is_empty() {
+        s += &format!("\nThis edit places blocks that will break, fall or change as soon as they update. Did you mean to?\n{}", loose::lines(&breaks).join("\n"));
+    }
+    if !floats.is_empty() {
+        s += &format!("\nThis edit leaves things that look like slips. Did you mean them?\n{}", loose::lines(&floats).join("\n"));
+    }
+    if !s.is_empty() {
+        s += "\nFix each one that is not a deliberate part of the design.";
+    }
+    s
+}
+
 /// Looks up pieces by name.
 fn piece_numbers(world: &aib_core::World, names: &[String]) -> Result<Vec<u8>> {
     names
@@ -602,14 +636,17 @@ fn piece_numbers(world: &aib_core::World, names: &[String]) -> Result<Vec<u8>> {
 }
 
 fn status(app: &mut App) -> Reply {
+    let reg = app.assets.registry.clone();
     let p = app.project()?;
     let mode = p.limits.describe();
+    let n: usize = loose::find(&reg, &p.world, None).iter().map(|l| l.places.len()).sum();
+    let loose = if n > 0 { format!("\n{n} blocks would break when they update, or look like slips; inspect with loose=true lists them.") } else { String::new() };
     let pieces = p.world.pieces();
     let pieces = if pieces.len() < 2 { String::new() } else { format!("\nPieces: {}", pieces.iter().map(|(n, b, e)| format!("{n} ({b} blocks{})", if *e > 0 { format!(", {e} entities") } else { String::new() })).collect::<Vec<_>>().join(", ")) };
     text(match p.world.bounds() {
         Some((lo, hi)) => {
             let s = hi - lo + 1;
-            format!("{}: {} blocks, {}x{}x{} (x, y, z), from {} to {}.{mode}{pieces}", p.name, p.world.count(), s.x, s.y, s.z, at(lo), at(hi))
+            format!("{}: {} blocks, {}x{}x{} (x, y, z), from {} to {}.{mode}{pieces}{loose}", p.name, p.world.count(), s.x, s.y, s.z, at(lo), at(hi))
         }
         None => format!("{}: empty.{mode}", p.name),
     })

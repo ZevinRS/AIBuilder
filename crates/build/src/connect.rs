@@ -25,8 +25,20 @@ fn kind(b: &Block) -> Option<Kind> {
     })
 }
 
-/// Updates everything touched by the difference between `before` and `world`.
-pub fn resolve(reg: &Registry, before: &World, world: &mut World) -> usize {
+/// The state the game would give a block that joins its neighbours.
+pub fn joined(reg: &Registry, w: &World, p: IVec3) -> StateId {
+    let s = w.get(p);
+    match kind(reg.block(s)) {
+        Some(Kind::Stairs) => stairs(reg, w, p, s),
+        Some(Kind::Gate) => gate(reg, w, p, s),
+        Some(k) => sides(reg, w, p, s, k),
+        None => s,
+    }
+}
+
+/// Updates everything touched by the difference between `before` and `world`, except `pins`:
+/// blocks whose sides were chosen by hand.
+pub fn resolve(reg: &Registry, before: &World, world: &mut World, pins: &FxHashSet<IVec3>) -> usize {
     let kinds: Vec<Option<Kind>> = reg.blocks.iter().map(kind).collect();
     let mut todo: FxHashSet<IVec3> = FxHashSet::default();
     for key in world.changed_sections(before) {
@@ -38,7 +50,12 @@ pub fn resolve(reg: &Registry, before: &World, world: &mut World) -> usize {
             }
             let p = key * SIZE + local_pos(i);
             for q in std::iter::once(p).chain(Dir::ALL.map(|d| p + d.offset())) {
-                if kinds[reg.info(world.get(q)).block as usize].is_some() {
+                let s = world.get(q);
+                if kinds[reg.info(s).block as usize].is_none() || pins.contains(&q) {
+                    continue;
+                }
+                // A neighbour that already differed from the game was also set by hand.
+                if q == p || before.get(q) != s || joined(reg, before, q) == s {
                     todo.insert(q);
                 }
             }
@@ -50,12 +67,7 @@ pub fn resolve(reg: &Registry, before: &World, world: &mut World) -> usize {
     let mut changed = 0;
     for p in todo {
         let s = world.get(p);
-        let next = match kinds[reg.info(s).block as usize] {
-            Some(Kind::Stairs) => stairs(reg, world, p, s),
-            Some(Kind::Gate) => gate(reg, world, p, s),
-            Some(k) => sides(reg, world, p, s, k),
-            None => s,
-        };
+        let next = joined(reg, world, p);
         if next != s {
             world.update(p, next);
             changed += 1;

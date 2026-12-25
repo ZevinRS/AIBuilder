@@ -23,6 +23,10 @@ Anywhere a block goes:
 - `gradient{from=0, to=20, blocks={"deepslate","stone","andesite"}, dither=1}` by height, or `from={x,y,z}, to={x,y,z}`
 - `function(x,y,z) return block or nil end` full control, slower
 
+Fences, panes, walls and stairs join their neighbours by themselves. To choose the sides or shape yourself, spell them out: `glass_pane[east=true,west=true]` stays off a block to its north, and `oak_stairs[shape=straight]` ignores a corner. They stay that way through later edits, but the game rejoins them if they update, so where possible move the neighbour or the pane instead.
+
+Use the `waxed_` form of copper blocks, so they keep their color. Leave it off only when the user wants copper that oxidizes.
+
 ## Reuse
 `at(x,y,z, {rotate=90, mirror=true}, function() ... end)` runs with a new origin; rotation is clockwise from above, and stairs, signs and the rest turn too. Nests freely. Write a part once around (0,0,0), then stamp it.
 

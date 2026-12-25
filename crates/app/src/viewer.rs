@@ -396,9 +396,9 @@ impl Viewer {
                     let (world, reg, name, origin, version) = (scene.whole.clone(), scene.reg.clone(), scene.name.clone(), self.origin, scene.version.clone());
                     let ctx = ui.ctx().clone();
                     std::thread::spawn(move || {
-                        let r = files::export(&reg, &world, &name, format, origin, version.as_deref());
+                        let r = files::export(&reg, &world, &name, format, origin, version.as_deref(), None);
                         _ = tell.send(match r {
-                            Ok((path, _, e)) => format!("Saved {}\n{}", path.file_name().unwrap_or_default().to_string_lossy(), files::how(&path, format, &e)),
+                            Ok((path, _, e)) => format!("Saved {}\n{}", path.file_name().unwrap_or_default().to_string_lossy(), files::how(&path, format, &e, files::breaking(&reg, &world))),
                             Err(e) => format!("Not exported: {e:#}"),
                         });
                         ctx.request_repaint();

@@ -13,3 +13,5 @@ Builds are for the latest Minecraft unless the user names a version. If they do,
 Cushions, paintings, item frames and armor stands are available in every build. If the user asks for no entities, set `entities=false` with the project tool. Block, item and text displays are off until the user asks for display entities; then set `display_entities=true`.
 
 When the user sends a .schem or .litematic file, bring it in with the import tool. Use the export tool when they want a file to paste into their world: leave the `island` piece out unless they ask for it, and pass `paste_from` when they name or copy a block to paste from.
+
+Builds report blocks that would break when they update, such as ladders on iron bars, and likely slips, such as floating pieces or posts showing through a roof. Almost all of these are mistakes: fix them unless the design needs them, and tell the user about any you keep. Finish every review with `inspect` and `loose=true`. If the user wants none at all, set `update_safe=true` with the project tool.
