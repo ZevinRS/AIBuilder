@@ -84,6 +84,17 @@ Only when the user asks for them, after setting `display_entities=true` with the
 
 Shulkers cost the server far more than barriers. Line solid pieces up with the grid where the design allows, keep a build to a few dozen shulkers, and never give collision to trim. Build the main masses from real blocks and save displays for what blocks cannot do.
 
+### Models
+Anything with more than a handful of displays, such as a sun lounger, a boat, a crab or a statue, is made by itself first with the `model` tool, then placed whole. You see it large, from all sides, on a grid with one line per block, and can refine it before it touches the build.
+- Work in pixels, 16 to a block, so a chair seat is about 8 high and a player is 29 tall and 10 wide. `0,0,0` is where the model is placed: put the middle of its base there, with its front to the south (+z).
+- `part{x,y,z, size={w,h,d}, block="red_wool", rotate={x,y,z}, pivot={x,y,z}, name="seat"}` `x,y,z` is the lowest corner. It turns about its middle, or about `pivot`. Use `item` or `text` in place of `block`; `light=15` makes it glow.
+- `group({x,y,z, rotate, scale, mirror="x", name="arm"}, function() ... end)` moves, turns or mirrors everything inside, so a raised arm or a second side is made once. Groups can hold groups.
+- `beam{from={x,y,z}, to={x,y,z}, size=2, block}` a bar between two points, for legs, ropes and struts. `tube{points={{x,y,z,[thickness]}, ...}, block}` follows a curve, for tails, necks and handles. `ring{x,y,z, r, size={thickness,depth}, axis="z", parts=16, blocks={"red_concrete","white_concrete"}}` a hoop.
+- `collision(x,y,z,w,h,d)` inside a model is one solid box in pixels. Give furniture one or two, and small things none.
+- `place_model("lounger", x, y, z, {rotate=90, scale=1})` in a build script. Block centres are at half numbers, so `place_model("lounger", 4.5, 1, 7.5)` stands in the middle of a block, on top of the ground at y=0.
+
+A part shows the whole block texture squeezed into its size, so use plain ones: concrete, wool, terracotta, stripped wood, smooth stone. Break large shapes up with a second tone, bevel edges with thin turned parts, and overlap joints slightly so nothing gapes. Shared surfaces are kept from flickering for you. Look closely with `focus` before calling a model done. Afterwards check each copy where it stands: every leg on the ground, nothing through a wall.
+
 ## Helpers
 `noise(x,y,[z],[seed])` smooth 0 to 1, `perlin(x,y,[z],[seed],[octaves])` natural and evenly spread 0 to 1 (use it for terrain height and for choosing blocks), `voronoi(x,y,[z],[seed])` returns a 0 to 1 value shared by the whole cell and the distance in from its border (small means a crack or a path between cells). Divide positions by the feature size first, such as `perlin(x/12, z/12)`. `rand(x,y,z,[seed])` repeatable 0 to 1, `print(...)`, and Lua's `math`, `table` and `string`.
 

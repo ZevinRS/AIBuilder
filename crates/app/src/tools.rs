@@ -1,6 +1,6 @@
 //! The MCP tools.
 use crate::state::App;
-use crate::{blueprint, catalog, checks, inside, notes, references, view};
+use crate::{blueprint, modeling, catalog, checks, inside, notes, references, view};
 use aib_build::{Project, loose};
 use aib_core::IVec3;
 use aib_core::world::iter_box;
@@ -45,6 +45,21 @@ struct ProjectArgs {
     display_entities: Option<bool>,
     /// Refuse builds with blocks that would break, fall or change when they update, such as a lantern under stairs; it is remembered. Off unless the user asks for it. Such blocks are always pointed out either way.
     update_safe: Option<bool>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct ModelArgs {
+    /// Leave out to list the project's models.
+    name: Option<String>,
+    /// Luau that makes the whole model from part{} and group{}, in pixels, 16 to a block. It replaces what the model was. Leave out to see the model and the script behind it.
+    script: Option<String>,
+    /// Up to 4, such as "south", "top" or "orbit:yaw,pitch". Leave out for two corners, the front and a side.
+    views: Option<Vec<String>>,
+    /// Name of a group or part to look at closely.
+    focus: Option<String>,
+    /// Delete the model. Copies already placed stay.
+    #[serde(default)]
+    remove: bool,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -353,6 +368,64 @@ impl Server {
                 s += &format!("\n\nWhere the build differs from the plan:\n- {}", differs.join("\n- "));
             }
             Ok(vec![ContentBlock::text(s), png(blueprint::draw(app, &b)?)?])
+        })
+        .await
+    }
+
+    #[tool(description = "Make a detailed model out of display entities by itself, before it goes in the build: furniture, vehicles, animals, statues, signs. Work in pixels on an empty grid, look at it from all sides, refine it, then put copies in the build with place_model(name, x, y, z, {rotate=90}) in a build script. Only for projects with display entities turned on. Read the guide's part on models first.")]
+    async fn model(&self, Parameters(a): Parameters<ModelArgs>) -> CallToolResult {
+        self.run(move |app| {
+            let reg = app.assets.registry.clone();
+            let p = app.project()?;
+            let Some(name) = a.name else {
+                let l: Vec<String> = p.models.iter().map(|(n, m)| format!("{n}: {}", m.describe())).collect();
+                return text(if l.is_empty() { "No models yet.".into() } else { l.join("\n") });
+            };
+            if a.remove {
+                p.models.remove(&name).with_context(|| format!("no model named \"{name}\""))?;
+                p.save(&reg)?;
+                return text(format!("Removed {name}."));
+            }
+            let mut s = String::new();
+            let made = a.script.is_some();
+            if let Some(code) = a.script {
+                if !p.limits.displays {
+                    bail!("Models are made of display entities, which are off in this project. Turn them on with the project tool if the user asked for them.");
+                }
+                let t = Instant::now();
+                let (m, printed) = aib_build::model::make(&reg, &crate::prompts::kit(), &code, Duration::from_secs(20))?;
+                if m.parts.is_empty() {
+                    bail!("the script made no parts");
+                }
+                let changed = p.models.insert(name.clone(), m).is_some();
+                p.save(&reg)?;
+                s += &format!("{} {name} ({} ms). ", if changed { "Changed" } else { "Made" }, t.elapsed().as_millis());
+                if changed && p.world.entities().any(|e| e.kind.ends_with("_display")) {
+                    s += "Copies already in the build keep the old look until you remove their displays and place it again. ";
+                }
+                if !printed.is_empty() {
+                    s += &format!("\n{printed}\n");
+                }
+            }
+            let m = p.models.get(&name).with_context(|| format!("no model named \"{name}\"; send a script to make it"))?.clone();
+            s += &m.describe();
+            let names = m.names();
+            if !names.is_empty() {
+                s += &format!("\nNamed: {}", names.join(", "));
+            }
+            let bad = m.problems(&reg);
+            if !bad.is_empty() {
+                s += &format!("\nDid you mean to?\n- {}", bad.join("\n- "));
+            }
+            if !made {
+                s += &format!("\nScript:\n{}", m.script);
+            }
+            let views = a.views.filter(|v| !v.is_empty()).unwrap_or_else(|| ["orbit:35,25", "orbit:-145,25", "south", "east"].map(String::from).to_vec());
+            if views.len() > 4 {
+                bail!("ask for up to 4 views at once");
+            }
+            let img = modeling::render(app, &m, &views, a.focus.as_deref())?;
+            Ok(vec![ContentBlock::text(s), png(img)?])
         })
         .await
     }

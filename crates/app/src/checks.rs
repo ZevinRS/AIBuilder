@@ -77,6 +77,7 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
         Some(b) => world.changed_sections(b).into_iter().flat_map(|k| Dir::ALL.map(|d| k + d.offset()).into_iter().chain([k])).collect::<FxHashSet<_>>().into_iter().collect(),
         None => world.sections().map(|(k, _)| k).collect(),
     };
+    placed(reg, models, world, before, &keys, &mut more, &mut out.reach);
     for k in keys {
         let Some(sec) = world.section(k) else { continue };
         for i in 0..4096 {
@@ -101,6 +102,31 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
         }
     }
     out
+}
+
+/// Misplaced props, gaps in walls and panes on their own.
+fn placed(reg: &Registry, models: &aib_assets::BlockModels, world: &World, before: Option<&World>, keys: &[IVec3], out: &mut Vec<(String, IVec3)>, reach: &mut FxHashMap<IVec3, Area>) {
+    let mut known: FxHashMap<StateId, Vec<Part>> = FxHashMap::default();
+    let mut all = |w: &World| {
+        let mut l = crate::props::misplaced(reg, w, &mut |s| known.entry(s).or_insert_with(|| crate::walk::solids(reg, models, s)).clone());
+        l.extend(crate::props::slits(reg, w, keys));
+        for k in keys {
+            let Some(sec) = w.section(*k) else { continue };
+            for p in (0..4096).filter(|i| sec.get(*i) != StateId::AIR).map(|i| *k * 16 + aib_core::world::local_pos(i)) {
+                if crate::props::lone_pane(reg, w, p) {
+                    l.push(crate::props::Slip { what: format!("{} joined to nothing", reg.block(w.get(p)).short()), at: p, area: (p, p) });
+                }
+            }
+        }
+        l
+    };
+    let old: FxHashSet<(String, IVec3)> = before.map(|b| all(b).into_iter().map(|s| (s.what, s.at)).collect()).unwrap_or_default();
+    for s in all(world) {
+        if !old.contains(&(s.what.clone(), s.at)) {
+            reach.insert(s.at, s.area);
+            out.push((s.what, s.at));
+        }
+    }
 }
 
 /// Parts of the build that touch neither the rest of it nor its lowest layer.
@@ -412,6 +438,22 @@ pub fn detailed(reg: &Registry, world: &World, before: Option<&World>, cell: i32
         .collect();
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then((a.1.y, a.1.z, a.1.x).cmp(&(b.1.y, b.1.z, b.1.x))));
     let mut out: Vec<Spot> = vec![];
+    // Things made of displays, one of each kind after an edit and all of them on a tour.
+    let key = |p: &crate::props::Prop| (p.name(), ((p.hi - p.lo) * 8.0).round().as_ivec3().to_array());
+    let place = |p: &crate::props::Prop| (key(p), (p.lo * 8.0).round().as_ivec3());
+    let old: FxHashSet<_> = before.map(|b| crate::props::props(reg, b).iter().map(place).collect()).unwrap_or_default();
+    let mut kinds = FxHashSet::default();
+    for p in crate::props::props(reg, world).iter().filter(|p| p.pieces.len() >= 3) {
+        if old.contains(&place(p)) || before.is_some() && !kinds.insert(key(p)) {
+            continue;
+        }
+        let area = p.area();
+        let size = (area.1 - area.0 + 1).max_element() as f32;
+        if !out.iter().any(|s| s.area.0.distance_squared(area.0) < 9) {
+            out.push(Spot { text: "prop".into(), area, eye: stand(reg, world, area, 2.0 + size * 1.1).0, flagged: false });
+        }
+    }
+    let props = std::mem::take(&mut out);
     for (_, _, mut places) in ranked {
         let middle = places.iter().sum::<IVec3>() / places.len() as i32;
         places.sort_by_key(|p| (p.distance_squared(middle), p.y, p.z, p.x));
@@ -421,7 +463,17 @@ pub fn detailed(reg: &Registry, world: &World, before: Option<&World>, cell: i32
             out.push(Spot { text: "detail".into(), area: (p, p), eye, flagged: false });
         }
     }
-    out
+    // Take turns, so neither crowds out the other.
+    let (mut a, mut b) = (props.into_iter(), out.into_iter());
+    let mut both = vec![];
+    loop {
+        let n = both.len();
+        both.extend(a.next());
+        both.extend(b.next());
+        if both.len() == n {
+            return both;
+        }
+    }
 }
 
 #[cfg(test)]

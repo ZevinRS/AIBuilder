@@ -208,8 +208,8 @@ pub fn clusters(p: &[Piece]) -> Vec<Vec<usize>> {
 }
 
 /// Surfaces of two different pieces in one plane, or of a piece and the blocks, that can be seen:
-/// which piece to grow, and along which of its edges.
-fn fights(p: &[Piece], block: &dyn Fn(DVec3, DVec3) -> bool) -> Vec<(usize, usize)> {
+/// which piece to grow, along which of its edges, and the piece it shares the surface with.
+fn fights(p: &[Piece], block: &dyn Fn(DVec3, DVec3) -> bool) -> Vec<(usize, usize, Option<usize>)> {
     // Middle, outward direction, and half of each side.
     let faces = |h: &Hull| -> [(DVec3, DVec3, DVec3, DVec3); 6] {
         std::array::from_fn(|f| {
@@ -246,7 +246,7 @@ fn fights(p: &[Piece], block: &dyn Fn(DVec3, DVec3) -> bool) -> Vec<(usize, usiz
                     .filter(|q| !hidden(y, *q + small.1 * 0.003) && !block(*q + small.1 * 0.003, DVec3::ZERO))
                     .count();
                 if shared >= 1 {
-                    out.push((of, n / 2));
+                    out.push((of, n / 2, Some(if of == i { j } else { i })));
                 }
             }
         }
@@ -255,7 +255,7 @@ fn fights(p: &[Piece], block: &dyn Fn(DVec3, DVec3) -> bool) -> Vec<(usize, usiz
         for (f, a) in all[i].iter().enumerate() {
             let axis = (0..3).find(|k| a.1[*k].abs() > 0.9999);
             if axis.is_some_and(|k| (a.0[k] - a.0[k].round()).abs() < 0.0012) && spots(a.0, a.2, a.3).filter(|q| block(*q, a.1) && !hidden(i, *q + a.1 * 0.003)).count() >= 1 {
-                out.push((i, f / 2));
+                out.push((i, f / 2, None));
             }
         }
     }
@@ -274,7 +274,13 @@ fn settle(p: &mut [Piece], block: &dyn Fn(DVec3, DVec3) -> bool) -> Vec<[f64; 3]
         if found.is_empty() {
             break;
         }
-        for (i, a) in found {
+        // A piece beside one that has just grown is already clear of it.
+        let mut now: Vec<(usize, usize)> = vec![];
+        for (i, a, other) in found {
+            if now.contains(&(i, a)) || other.is_some_and(|o| now.iter().any(|n| n.0 == o)) {
+                continue;
+            }
+            now.push((i, a));
             let long = p[i].hull.e[a].length();
             let by = (long + HAIR) / long;
             p[i].hull.e[a] *= by;
@@ -497,11 +503,22 @@ impl Model {
         Ok((out, boxes))
     }
 
-    /// The model alone in an empty world, at its own coordinates.
-    pub fn world(&self, reg: &Registry) -> World {
+    /// Names of the groups and parts, in the order they were made.
+    pub fn names(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = vec![];
+        for n in self.parts.iter().flat_map(|p| p.name.split('/')).filter(|n| !n.is_empty()) {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+        out
+    }
+
+    /// The model alone in an empty world, with its origin at the world's.
+    pub fn world(&self, reg: &Registry, scale: f64) -> World {
         let mut w = World::default();
         let here = Place { origin: IVec3::ZERO, turn: Turn::default() };
-        if let Ok((l, _)) = self.build(reg, here, DVec3::ZERO, DVec3::ZERO, 1.0) {
+        if let Ok((l, _)) = self.build(reg, here, DVec3::ZERO, DVec3::ZERO, scale) {
             l.into_iter().for_each(|e| w.add_entity(e));
         }
         w

@@ -91,7 +91,7 @@ pub fn outline(world: &World) -> Vec<Vec3> {
     out
 }
 
-fn camera(view: &str, points: &[Vec3], aspect: f32) -> Result<Camera> {
+pub fn camera(view: &str, points: &[Vec3], aspect: f32) -> Result<Camera> {
     let (name, args) = view.split_once(':').unwrap_or((view, ""));
     let orbit = |yaw, pitch, ortho| Ok(Camera::fit(points, yaw, pitch, ortho, aspect));
     match name.trim() {
@@ -264,7 +264,7 @@ pub fn pick(app: &App, x: u32, y: u32) -> Result<Option<(IVec3, StateId)>> {
     Ok(raycast(&s.world, s.bounds, near, (far - near).normalize()))
 }
 
-fn project(m: Mat4, p: Vec3, w: u32, h: u32) -> Option<Vec2> {
+pub fn project(m: Mat4, p: Vec3, w: u32, h: u32) -> Option<Vec2> {
     let c = m * p.extend(1.0);
     (c.w > 0.01).then(|| Vec2::new((c.x / c.w + 1.0) / 2.0 * w as f32, (1.0 - c.y / c.w) / 2.0 * h as f32))
 }

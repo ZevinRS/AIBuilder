@@ -242,6 +242,8 @@ impl Builder<'_> {
                 }
                 vec![Group { faces, texture: Texture::Fixed(t), two_sided: false, layer: Layer::Solid, glow: true }]
             }
+            "minecraft:shield" => one(self.faces("shield#main", m, &all)?, Texture::Fixed(self.sprite("entity/shield/shield_base_nopattern").or_else(|_| self.sprite("entity/shield_base_nopattern"))?)),
+            "minecraft:trident" => one(self.faces("trident#main", m, &all)?, Texture::Fixed(self.sprite("entity/trident/trident").or_else(|_| self.sprite("entity/trident"))?)),
             t => bail!("no renderer for special model \"{t}\""),
         })
     }

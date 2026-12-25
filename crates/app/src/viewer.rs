@@ -32,10 +32,17 @@ struct Want {
     hidden: Vec<String>,
     /// Prepare shader mode too.
     lit: bool,
+    /// Show this model by itself instead of the build.
+    model: Option<String>,
 }
 
 struct Scene {
     name: String,
+    model: Option<String>,
+    /// Names of the project's models.
+    models: Vec<String>,
+    /// The drawn blueprint, if there is one.
+    plan: Option<Arc<image::RgbaImage>>,
     /// The build after cutting, which clicks are tested against.
     shown: World,
     shown_bounds: Option<(IVec3, IVec3)>,
@@ -93,6 +100,8 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
     let mut world = World::default();
     let mut version = None;
     let mut floors = vec![];
+    let mut models = std::collections::BTreeMap::new();
+    let mut plan: Option<Arc<image::RgbaImage>> = None;
     let mut drawn: Option<Want> = None;
     loop {
         match want.recv_timeout(Duration::from_millis(250)) {
@@ -113,6 +122,14 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
                 Ok(p) => {
                     world = p.world;
                     version = p.limits.version;
+                    models = p.models;
+                    plan = p.plan.filter(|l| !l.floors.is_empty()).and_then(|l| match crate::blueprint::draw(&mut app, &l.build()) {
+                        Ok(i) => Some(Arc::new(i)),
+                        Err(e) => {
+                            tell(News::Problem(format!("drawing the blueprint: {e:#}")));
+                            None
+                        }
+                    });
                     let mut sizes = std::collections::BTreeMap::<i32, usize>::new();
                     for f in crate::inside::find(&app.assets.registry, &world, None).0 {
                         *sizes.entry(f.y).or_default() += f.cells.len();
@@ -130,6 +147,9 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
             continue;
         }
         drawn = Some(now.clone());
+        let model = now.model.as_ref().and_then(|n| models.get(n));
+        let source = model.map(|m| crate::modeling::bench(&app.assets.registry, m));
+        let world = source.as_ref().unwrap_or(&world);
         let bounds = world.bounds();
         let hidden: Vec<u8> = now.hidden.iter().filter_map(|n| world.find_piece(n)).collect();
         let mut shown = if hidden.is_empty() { world.clone() } else { world.without(|p| hidden.contains(&p)) };
@@ -148,6 +168,9 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
         let shapes = Shapes::of(&reg, &app.assets.models, &shown);
         let scene = Scene {
             name: entry.0.clone(),
+            model: now.model.clone().filter(|n| models.contains_key(n)),
+            models: models.keys().cloned().collect(),
+            plan: plan.clone(),
             shown_bounds: shown.bounds(),
             points: outline(&shown),
             blocks: world.count(),
@@ -159,7 +182,7 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
             names: Arc::new(move |s| reg.format_short(s)),
             whole,
             version: version.clone(),
-            floors: floors.clone(),
+            floors: if model.is_some() { vec![] } else { floors.clone() },
             shapes,
         };
         if !tell(News::Scene(Box::new(scene))) {
@@ -204,9 +227,85 @@ struct Viewer {
     walk: Option<Walker>,
     /// The mouse is hidden and held, for looking around.
     captured: bool,
+    /// The blueprint is showing instead of the build.
+    planning: bool,
+    /// The blueprint on the graphics card, how much it is enlarged, and where its middle is.
+    sheet: Option<(Arc<image::RgbaImage>, egui::TextureHandle)>,
+    zoom: f32,
+    shift: Vec2,
 }
 
 impl Viewer {
+    fn plan(&self) -> Option<&Arc<image::RgbaImage>> {
+        self.scene.as_ref()?.plan.as_ref()
+    }
+
+    /// Switches between the build, its blueprint and its models.
+    fn sources(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = &self.scene else { return };
+        if s.plan.is_none() && s.models.is_empty() {
+            return;
+        }
+        let (models, has_plan) = (s.models.clone(), s.plan.is_some());
+        let mut pick = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui.selectable_label(!self.planning && self.asked.model.is_none(), "Build").clicked() {
+                pick = Some((false, None));
+            }
+            if has_plan && ui.selectable_label(self.planning, "Blueprint").on_hover_text("B").clicked() {
+                pick = Some((true, self.asked.model.clone()));
+            }
+            for m in &models {
+                if ui.selectable_label(!self.planning && self.asked.model.as_ref() == Some(m), m).on_hover_text("Model made of display entities").clicked() {
+                    pick = Some((false, Some(m.clone())));
+                }
+            }
+        });
+        if let Some((planning, model)) = pick {
+            self.show_source(planning, model);
+        }
+    }
+
+    fn show_source(&mut self, planning: bool, model: Option<String>) {
+        self.planning = planning;
+        if planning {
+            self.walk = None;
+        }
+        if self.asked.model != model {
+            self.walk = None;
+            self.selected = None;
+            self.asked = Want { cuts: [None; 6], model, ..self.asked.clone() };
+            _ = self.want.send(self.asked.clone());
+        }
+    }
+
+    fn draw_plan(&mut self, ui: &mut egui::Ui) {
+        let Some(img) = self.plan().cloned() else { return };
+        let (rect, r) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        if self.sheet.as_ref().is_none_or(|(i, _)| !Arc::ptr_eq(i, &img)) {
+            let pixels = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img);
+            self.sheet = Some((img.clone(), ui.ctx().load_texture("blueprint", pixels, egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)))));
+        }
+        self.shift += r.drag_delta();
+        if r.double_clicked() {
+            (self.zoom, self.shift) = (1.0, Vec2::ZERO);
+        }
+        if let Some(at) = r.hover_pos() {
+            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
+            let to = (self.zoom * (scroll * 0.003).exp() * zoom).clamp(0.5, 12.0);
+            // Keep whatever is under the pointer where it is.
+            let from = at - rect.center();
+            self.shift = from - (from - self.shift) * (to / self.zoom);
+            self.zoom = to;
+        }
+        let size = Vec2::new(img.width() as f32, img.height() as f32);
+        let fit = ((rect.width() - 20.0) / size.x).min((rect.height() - 20.0) / size.y);
+        let place = Rect::from_center_size(rect.center() + self.shift, size * fit * self.zoom);
+        let paint = ui.painter_at(rect);
+        paint.rect_filled(rect, 0.0, Color32::from_gray(200));
+        paint.image(self.sheet.as_ref().unwrap().1.id(), place, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    }
+
     fn camera(&self) -> Camera {
         if let Some(w) = &self.walk {
             let eye = w.eye();
@@ -230,7 +329,19 @@ impl Viewer {
         while let Ok(n) = self.news.try_recv() {
             match n {
                 News::Scene(s) => {
-                    let new = self.scene.as_ref().is_none_or(|o| o.name != s.name || o.points.is_empty());
+                    let new = self.scene.as_ref().is_none_or(|o| o.name != s.name || o.model != s.model || o.points.is_empty());
+                    // A plan is all there is to see until the first blocks go down.
+                    let started = |s: &Scene| s.blocks > 0 || s.plan.is_none();
+                    let old = self.scene.as_ref().filter(|o| o.name == s.name && o.model.is_none());
+                    let redrawn = self.scene.as_ref().is_none_or(|o| o.name != s.name || o.plan.as_ref().map(Arc::as_ptr) != s.plan.as_ref().map(Arc::as_ptr));
+                    if s.model.is_none() {
+                        if !started(&s) {
+                            self.planning |= redrawn;
+                        } else if old.is_some_and(|o| !started(o)) {
+                            self.planning = false;
+                        }
+                    }
+                    self.planning &= s.plan.is_some();
                     self.scene = Some(*s);
                     self.problem = None;
                     self.drawn = None;
@@ -253,7 +364,9 @@ impl Viewer {
     }
 
     fn open(&mut self, name: String) {
-        self.asked = Want { project: Some(name), cuts: [None; 6], hidden: vec![], lit: self.look.is_some() };
+        self.asked = Want { project: Some(name), cuts: [None; 6], hidden: vec![], lit: self.look.is_some(), model: None };
+        self.planning = false;
+        (self.zoom, self.shift) = (1.0, Vec2::ZERO);
         self.selected = None;
         self.origin = None;
         self.exported.clear();
@@ -278,7 +391,16 @@ impl Viewer {
         ui.checkbox(&mut self.follow, "Follow Claude").on_hover_text("Switch to whichever project changed last");
         if let Some((lo, hi)) = self.scene.as_ref().and_then(|s| s.bounds) {
             let size = hi - lo + 1;
-            ui.weak(format!("{} x {} x {}, {} blocks", size.x, size.y, size.z, self.scene.as_ref().unwrap().blocks));
+            if self.asked.model.is_none() {
+                ui.weak(format!("{} x {} x {}, {} blocks", size.x, size.y, size.z, self.scene.as_ref().unwrap().blocks));
+            }
+        }
+        self.sources(ui);
+        if self.planning {
+            self.picture_controls(ui);
+            ui.separator();
+            ui.weak("Drag to move, scroll to zoom, double-click to fit. B: back to the build");
+            return;
         }
 
         ui.separator();
@@ -417,10 +539,29 @@ impl Viewer {
             _ => _ = ui.weak("Click a block"),
         }
 
+        self.picture_controls(ui);
+        if self.asked.model.is_none() {
+            self.export_controls(ui);
+        }
+
+        ui.separator();
+        egui::CollapsingHeader::new("Controls").show(ui, |ui| {
+        egui::Grid::new("help").num_columns(2).show(ui, |ui| {
+            for (a, b) in [("Drag", "Orbit"), ("Right-drag", "Look around"), ("Middle-drag", "Slide"), ("Scroll", "Zoom"), ("W A S D", "Fly"), ("Space / Shift", "Up / down"), ("Ctrl", "Faster"), ("Double-click", "Orbit that block"), ("Page Up / Down", "Top layer"), ("H", "Fullbright"), ("G", "Next style"), ("F2", "Save picture"), ("F", "Walk / fly"), ("N", "Walk through walls"), ("B", "Blueprint")] {
+                ui.weak(a);
+                ui.weak(b);
+                ui.end_row();
+            }
+        });
+        });
+    }
+
+    fn picture_controls(&mut self, ui: &mut egui::Ui) {
         ui.separator();
         ui.strong("Picture");
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(self.scene.is_some(), egui::Button::new("Save 1920x1080 picture")).on_hover_text("From where you are now, in the style you are using").clicked() {
+            let (label, about) = if self.planning { ("Save blueprint", "The whole drawing") } else { ("Save 1920x1080 picture", "From where you are now, in the style you are using") };
+            if ui.add_enabled(self.scene.is_some(), egui::Button::new(label)).on_hover_text(about).clicked() {
                 self.take_photo();
             }
             if ui.button("Open folder").clicked()
@@ -432,19 +573,6 @@ impl Viewer {
         if !self.photo.is_empty() {
             ui.add(egui::Label::new(&self.photo).wrap());
         }
-
-        self.export_controls(ui);
-
-        ui.separator();
-        egui::CollapsingHeader::new("Controls").show(ui, |ui| {
-        egui::Grid::new("help").num_columns(2).show(ui, |ui| {
-            for (a, b) in [("Drag", "Orbit"), ("Right-drag", "Look around"), ("Middle-drag", "Slide"), ("Scroll", "Zoom"), ("W A S D", "Fly"), ("Space / Shift", "Up / down"), ("Ctrl", "Faster"), ("Double-click", "Orbit that block"), ("Page Up / Down", "Top layer"), ("H", "Fullbright"), ("G", "Next style"), ("F2", "Save picture"), ("F", "Walk / fly"), ("N", "Walk through walls")] {
-                ui.weak(a);
-                ui.weak(b);
-                ui.end_row();
-            }
-        });
-        });
     }
 
     fn export_controls(&mut self, ui: &mut egui::Ui) {
@@ -618,6 +746,9 @@ impl Viewer {
     fn photo_file(&mut self) -> Result<PathBuf> {
         const SIZE: (u32, u32) = (1920, 1080);
         let scene = self.scene.as_ref().context("no project is open")?;
+        if let (true, Some(plan)) = (self.planning, &scene.plan) {
+            return files::save_picture(plan, &format!("{} blueprint", scene.name));
+        }
         let mut camera = self.camera();
         // A window wider than the picture would lose its sides, so widen the view to keep them.
         if let (Projection::Perspective { fov }, Some((_, w, h, ..))) = (&mut camera.projection, self.drawn) {
@@ -814,7 +945,16 @@ impl eframe::App for Viewer {
             egui::ScrollArea::vertical().show(ui, |ui| self.panel(ui, aspect));
         });
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
-            if let Err(e) = self.picture(ui, frame) {
+            if !ui.ctx().memory(|m| m.focused().is_some()) && ui.input(|i| i.key_pressed(Key::B)) && self.plan().is_some() {
+                self.show_source(!self.planning, self.asked.model.clone());
+            }
+            if self.planning {
+                if ui.input(|i| i.key_pressed(Key::F2)) {
+                    self.take_photo();
+                }
+                self.hold_mouse(ui.ctx(), Pos2::ZERO);
+                self.draw_plan(ui);
+            } else if let Err(e) = self.picture(ui, frame) {
                 self.problem = Some(format!("{e:#}"));
             }
             if let (Some(e), Some(_)) = (&self.problem, &self.scene) {
@@ -880,7 +1020,15 @@ impl Viewer {
             446 => self.look = None,
             450 | 479 | 484 => eprintln!("walking {:?}", self.walk.as_ref().map(|w| (w.feet, w.noclip))),
             482 => save(path.with_extension("walk.png")),
-            500 => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            // The blueprint and the first model, where the project has them.
+            500 if self.plan().is_some() => self.show_source(true, None),
+            512 if self.planning => save(path.with_extension("plan.png")),
+            514 => {
+                let model = self.scene.as_ref().and_then(|s| s.models.first().cloned());
+                self.show_source(false, model);
+            }
+            580 if self.asked.model.is_some() => save(path.with_extension("model.png")),
+            600 => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             _ => {}
         }
     }
@@ -922,7 +1070,7 @@ pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
             let ((want, wanted), (news, heard)) = (channel(), channel());
             let (ctx, shared) = (cc.egui_ctx.clone(), gpu.clone());
             std::thread::spawn(move || work(shared, dir, wanted, news, ctx));
-            let asked = Want { project, cuts: [None; 6], hidden: vec![], lit: false };
+            let asked = Want { project, cuts: [None; 6], hidden: vec![], lit: false, model: None };
             want.send(asked.clone()).ok();
             Ok(Box::new(Viewer {
                 gpu,
@@ -952,6 +1100,10 @@ pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
                 frames: 0,
                 walk: None,
                 captured: false,
+                planning: false,
+                sheet: None,
+                zoom: 1.0,
+                shift: Vec2::ZERO,
             }))
         }),
     )

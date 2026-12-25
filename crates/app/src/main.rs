@@ -6,6 +6,8 @@ mod files;
 mod inside;
 mod notes;
 mod prompts;
+mod modeling;
+mod props;
 mod references;
 mod state;
 mod tools;
