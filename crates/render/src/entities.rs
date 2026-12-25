@@ -127,6 +127,7 @@ impl Pen<'_> {
     }
 
     fn text(&mut self, words: &str, background: bool, m: Mat4) -> Result<()> {
+        let material = self.material & 0xf0 | crate::mesh::material::TEXT;
         let lines: Vec<&str> = words.split('\n').collect();
         let width = lines.iter().map(|l| self.special.font.width(l)).max().unwrap_or(0) as f32;
         let height = lines.len() as f32 * 10.0 - 1.0;
@@ -134,12 +135,12 @@ impl Pen<'_> {
         if background {
             let white = self.sprite("block/white_concrete")?;
             let p = [[-1.0, -1.0], [-1.0, height], [width, height], [width, -1.0]].map(|[x, y]| m.transform_point3(Vec3::new(x, y, -0.4)));
-            self.out.push((Quad { pos: p, uv: [[0.5; 2]; 4], sprite: white, color: [[0.0, 0.0, 0.0, 0.25]; 4], shade: [1.0; 4], light: [self.light; 4], layer: Layer::Translucent }, self.material));
+            self.out.push((Quad { pos: p, uv: [[0.5; 2]; 4], sprite: white, color: [[0.0, 0.0, 0.0, 0.25]; 4], shade: [1.0; 4], light: [self.light; 4], layer: Layer::Translucent }, material));
         }
         for (i, l) in lines.iter().enumerate() {
             let x = (width - self.special.font.width(l) as f32) / 2.0;
             for q in self.special.font.line(l, m * shift(x, i as f32 * 10.0, 0.0), [1.0; 3], self.light) {
-                self.out.push((q, self.material));
+                self.out.push((q, material));
             }
         }
         Ok(())

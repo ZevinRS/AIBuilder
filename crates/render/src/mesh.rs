@@ -35,6 +35,8 @@ pub struct Mesh {
 pub mod material {
     pub const WATER: u8 = 1;
     pub const GLASS: u8 = 2;
+    /// Floating words, which cast no shadow.
+    pub const TEXT: u8 = 3;
     pub const PLANT: u8 = 4;
 }
 

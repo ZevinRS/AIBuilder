@@ -60,6 +60,8 @@ fn vs_mirror(v: In) -> Out {
 fn vs_sun(v: In) -> Out {
     var o = vertex(v);
     o.clip = look.sun_proj * vec4<f32>(o.local + o.origin, 1.0);
+    // Floating words are left out, as thin as they are they would shade themselves.
+    if ((o.material & 15u) == 3u) { o.clip = vec4<f32>(0.0, 0.0, -1.0, 0.0); }
     return o;
 }
 
