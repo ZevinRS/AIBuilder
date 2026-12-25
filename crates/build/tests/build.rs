@@ -9,8 +9,10 @@ static REG: LazyLock<Option<Arc<Registry>>> = LazyLock::new(|| {
     f.exists().then(|| Arc::new(Registry::load(&f).unwrap()))
 });
 
+const KIT: &str = include_str!("../../../prompts/kit.luau");
+
 fn exec(code: &str) -> Result<aib_build::Outcome, String> {
-    run(REG.as_ref().unwrap(), &World::default(), &Default::default(), code, true, Duration::from_secs(5)).map_err(|e| e.to_string())
+    run(REG.as_ref().unwrap(), &World::default(), &Default::default(), KIT, code, true, Duration::from_secs(5)).map_err(|e| e.to_string())
 }
 fn at(o: &aib_build::Outcome, x: i32, y: i32, z: i32) -> String {
     REG.as_ref().unwrap().format_short(o.world.get(IVec3::new(x, y, z)))
@@ -137,4 +139,99 @@ fn mix_follows_its_weights() {
     }
     let share = stone as f32 / 32768.0;
     assert!((share - 0.75).abs() < 0.03, "stone share {share}");
+}
+
+/// Every column of a roof must touch its neighbours, or light and rain get in.
+fn assert_no_gaps(o: &aib_build::Outcome, lo: (i32, i32), hi: (i32, i32)) {
+    let span = |x: i32, z: i32| {
+        let ys: Vec<i32> = (-5..80).filter(|&y| at(o, x, y, z) != "air").collect();
+        (!ys.is_empty()).then(|| (ys[0], *ys.last().unwrap()))
+    };
+    for x in lo.0..=hi.0 {
+        for z in lo.1..=hi.1 {
+            let Some(a) = span(x, z) else { panic!("hole at {x} {z}") };
+            for b in [span(x + 1, z), span(x, z + 1)].into_iter().flatten() {
+                assert!(a.0 <= b.1 + 1 && b.0 <= a.1 + 1, "gap beside {x} {z}: {a:?} {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn thin_lines_have_no_holes() {
+    need_data!();
+    for (x, y, z) in [(7, 20, 3), (9, 9, 9), (-4, 5, 13), (0, 0, 0)] {
+        let o = exec(&format!("line({{0,0,0}}, {{{x},{y},{z}}}, 'stone')")).unwrap();
+        assert_eq!(o.world.count(), 1 + IVec3::new(x, y, z).abs().max_element() as usize);
+        assert_eq!((at(&o, 0, 0, 0), at(&o, x, y, z)), ("stone".into(), "stone".into()));
+    }
+}
+
+#[test]
+fn kit_roofs_are_closed() {
+    need_data!();
+    for shape in ["flare", "swell", "straight"] {
+        for (x2, z2) in [(12, 8), (9, 13), (6, 6)] {
+            let o = exec(&format!("curved_roof{{x1=0,x2={x2},z1=0,z2={z2},y=4,block='dark_oak',trim='spruce',ribs=3,gable='white_wool',shape='{shape}'}}")).unwrap();
+            assert_no_gaps(&o, (0, 0), (x2, z2));
+            // The roof sits on the wall tops without a slit.
+            assert_ne!(at(&o, x2 / 2, 5, 0), "air", "{shape} {x2} {z2}");
+        }
+        for sides in ["round", "square", "octagon"] {
+            let o = exec(&format!("spire{{x=0,y=4,z=0,r=4,block={{dark_oak=2,spruce=1}},shape='{shape}',sides='{sides}'}}")).unwrap();
+            assert_no_gaps(&o, (-3, -3), (3, 3));
+        }
+    }
+}
+
+#[test]
+fn kit_materials_and_slopes_match() {
+    need_data!();
+    // Every spelling of a material finds the same family.
+    for name in ["stone_brick", "stone_bricks", "stone_brick_stairs", "stone_brick_slab"] {
+        let o = exec(&format!("surface{{x1=0,x2=4,z1=0,z2=0,block='{name}',height=function(x) return x end}}")).unwrap();
+        assert!(at(&o, 2, 2, 0).starts_with("stone_brick_stairs"), "{name}: {}", at(&o, 2, 2, 0));
+        assert!(at(&o, 2, 2, 0).contains("facing=east"), "{}", at(&o, 2, 2, 0));
+    }
+    let o = exec("surface{x1=0,x2=4,z1=0,z2=0,block='oak',height=function(x) return x/2 end}").unwrap();
+    assert_eq!(at(&o, 1, 1, 0), "oak_slab");
+    // Wool has no stairs or slabs.
+    let o = exec("surface{x1=0,x2=4,z1=0,z2=0,block='red_wool',height=function(x) return x end}").unwrap();
+    assert_eq!(at(&o, 2, 2, 0), "red_wool");
+}
+
+#[test]
+fn kit_plants_and_cloth_build() {
+    need_data!();
+    for kind in ["round", "pads", "conifer", "palm", "dead"] {
+        for height in [5, 12, 30] {
+            let o = exec(&format!("tree{{x=0,y=0,z=0,kind='{kind}',height={height}}}")).unwrap();
+            let (lo, hi) = o.world.bounds().unwrap();
+            // All the wood is one piece, touching face to face.
+            let wood = |p: IVec3| at(&o, p.x, p.y, p.z).contains("_wood");
+            let all: Vec<IVec3> = (lo.x..=hi.x).flat_map(|x| (lo.y..=hi.y).flat_map(move |y| (lo.z..=hi.z).map(move |z| IVec3::new(x, y, z)))).filter(|&p| wood(p)).collect();
+            let (mut seen, mut next) = (std::collections::HashSet::from([all[0]]), vec![all[0]]);
+            while let Some(p) = next.pop() {
+                next.extend(aib_core::Dir::ALL.map(|d| p + d.offset()).into_iter().filter(|&q| wood(q) && seen.insert(q)));
+            }
+            assert_eq!(seen.len(), all.len(), "{kind} {height}: loose wood");
+            assert!(hi.y >= height * 2 / 3 && hi.y <= height * 2 && lo.y >= -height, "{kind} {height}: {lo} {hi}");
+        }
+    }
+    let o = exec("tree{x=0,y=0,z=0} tree{x=40,y=0,z=0}").unwrap();
+    let count = |lo: i32| (lo..lo + 30).flat_map(|x| (0..30).map(move |y| (x, y))).filter(|&(x, y)| at(&o, x, y, 0) != "air").count();
+    assert_ne!(count(-15), count(25), "trees should differ");
+    let o = exec("awning{x1=0,x2=4,z1=1,z2=3,y=4,facing='south',post='oak_fence',ground=0}").unwrap();
+    assert_eq!(at(&o, 0, 1, 3), "oak_fence");
+    assert!(at(&o, 1, 2, 3).contains("trapdoor"), "{}", at(&o, 1, 2, 3));
+    exec("canopy{x1=0,x2=8,z1=0,z2=6,y=1} swirl{x=0,y=30,z=0,r=12,depth=8} swirl{x=0,y=60,z=0,r=8,upright=true}").unwrap();
+}
+
+#[test]
+fn kit_mistakes_are_explained() {
+    need_data!();
+    let fails = |code: &str| exec(code).err().unwrap();
+    assert_eq!(fails("\ntree{x=0,y=0}"), "line 2: tree needs z");
+    assert!(fails("spire{x=0,y=0,z=0,r=3,block='oak',hieght=4}").contains("no option \"hieght\""));
+    assert!(fails("curved_roof{x1=0,x2=4,z1=0,z2=4,y=0,block='okay'}").contains("unknown block or material \"okay\""));
 }

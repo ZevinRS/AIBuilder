@@ -1,0 +1,654 @@
+-- Ready-made parts for build scripts, written with the same functions scripts use.
+-- Read fresh for every build, so edits apply at once. Describe changes to the options in guide.md.
+
+local floor, ceil, abs, min, max, sin, cos, pi, sqrt = math.floor, math.ceil, math.abs, math.min, math.max, math.sin, math.cos, math.pi, math.sqrt
+local OPPOSITE = { north = "south", south = "north", east = "west", west = "east" }
+local REQUIRED = {}
+
+local function fail(message)
+	error(message, 0)
+end
+
+-- Fills in defaults, and names any option that is missing or misspelled.
+local function options(name, given, known)
+	if type(given) ~= "table" then
+		fail(name .. " takes a table, such as " .. name .. "{x=0, ...}")
+	end
+	local out = {}
+	for key, default in known do
+		if given[key] ~= nil then
+			out[key] = given[key]
+		elseif default == REQUIRED then
+			fail(name .. " needs " .. key)
+		elseif default ~= "" then
+			out[key] = default
+		end
+	end
+	for key in given do
+		if known[key] == nil then
+			local names = {}
+			for k in known do
+				table.insert(names, k)
+			end
+			table.sort(names)
+			fail(name .. " has no option \"" .. tostring(key) .. "\"; it takes " .. table.concat(names, ", "))
+		end
+	end
+	return out
+end
+
+local function box(o)
+	o.x1, o.x2 = min(o.x1, o.x2), max(o.x1, o.x2)
+	o.z1, o.z2 = min(o.z1, o.z2), max(o.z1, o.z2)
+end
+
+-- A material's full block, stairs, slab and trapdoor, from any one of their names.
+local families = {}
+local function family(name)
+	if families[name] then
+		return families[name]
+	end
+	local base = name
+	for _, ending in { "_stairs", "_slab", "_planks" } do
+		if string.sub(base, -#ending) == ending then
+			base = string.sub(base, 1, -#ending - 1)
+			break
+		end
+	end
+	if not exists(base .. "_stairs") and exists(string.sub(base, 1, -2) .. "_stairs") then
+		base = string.sub(base, 1, -2)
+	end
+	local f = {}
+	for _, full in { name, base .. "_planks", base .. "s", base } do
+		if exists(full) and not string.find(full, "_stairs$") and not string.find(full, "_slab$") then
+			f.full = full
+			break
+		end
+	end
+	if not f.full then
+		fail("unknown block or material \"" .. name .. "\"")
+	end
+	f.stairs = exists(base .. "_stairs") and base .. "_stairs" or nil
+	f.slab = exists(base .. "_slab") and base .. "_slab" or nil
+	f.trapdoor = exists(base .. "_trapdoor") and base .. "_trapdoor" or nil
+	families[name] = f
+	return f
+end
+
+-- A material is a name, a list of names, or names with weights. Returns a function giving the family at a block.
+local function material(m)
+	if type(m) == "string" then
+		local f = family(m)
+		return function()
+			return f
+		end
+	end
+	if type(m) ~= "table" then
+		fail("expected a material name such as \"dark_oak\", or a list of them")
+	end
+	local items, total = {}, 0
+	for k, v in m do
+		local name, weight = k, v
+		if type(k) == "number" then
+			name, weight = v, 1
+		end
+		total += weight
+		table.insert(items, { family(name), weight, name })
+	end
+	if #items == 0 then
+		fail("a material list is empty")
+	end
+	table.sort(items, function(a, b)
+		return a[3] < b[3]
+	end)
+	return function(x, y, z)
+		local pick = rand(x, y, z, 77) * total
+		for _, item in items do
+			pick -= item[2]
+			if pick <= 0 then
+				return item[1]
+			end
+		end
+		return items[#items][1]
+	end
+end
+
+local function half(v)
+	return floor(v * 2 + 0.5) / 2
+end
+
+-- Covers an area with a sloped skin of full blocks, stairs and slabs.
+-- `height(x, z)` gives the y of the top block (a half means a slab on top), or nil for no block.
+-- `pick(x, z)` gives the material function of a column.
+local function skin(x1, z1, x2, z2, height, pick, thickness)
+	local tops = {}
+	for x = x1 - 1, x2 + 1 do
+		local row = {}
+		tops[x] = row
+		if x >= x1 and x <= x2 then
+			for z = z1, z2 do
+				local h = height(x, z)
+				if h then
+					row[z] = half(h) + 1
+				end
+			end
+		end
+	end
+	local sides = { { "east", 1, 0 }, { "west", -1, 0 }, { "south", 0, 1 }, { "north", 0, -1 } }
+	for x = x1, x2 do
+		for z = z1, z2 do
+			local top = tops[x][z]
+			if top then
+				local mat = pick(x, z)
+				local low, facing, rise = top, nil, 0
+				for _, side in sides do
+					local lower = tops[x + side[2]][z + side[3]]
+					local upper = tops[x - side[2]][z - side[3]]
+					if lower then
+						low = min(low, lower)
+					end
+					-- Stairs face the higher side. An open edge only counts when the slope rises away from it.
+					local drop = 0
+					if lower and lower < top and upper and upper >= top then
+						drop = top - lower + (upper - top) / 100
+					elseif not lower and upper and upper > top then
+						drop = 0.5
+					elseif thickness < 1 and lower and lower < top and not upper then
+						drop = 0.25
+					end
+					if drop > rise then
+						facing, rise = OPPOSITE[side[1]], drop
+					end
+				end
+				local last = ceil(top) - 1
+				for y = min(floor(low - thickness + 0.5), last), last do
+					local f = mat(x, y, z)
+					local block = f.full
+					if y == last then
+						if top % 1 ~= 0 then
+							block = f.slab or f.full
+						elseif facing and f.stairs then
+							block = f.stairs .. "[facing=" .. facing .. "]"
+						elseif thickness < 1 and f.slab and low >= last + 0.5 then
+							block = f.slab .. "[type=top]"
+						end
+					end
+					set(x, y, z, block)
+				end
+			end
+		end
+	end
+	return tops
+end
+
+function surface(t)
+	local o = options("surface", t, { x1 = REQUIRED, x2 = REQUIRED, z1 = REQUIRED, z2 = REQUIRED, height = REQUIRED, block = REQUIRED, thickness = 1 })
+	box(o)
+	local pick
+	if type(o.block) == "function" then
+		local known = {}
+		pick = function(x, z)
+			local name = o.block(x, z)
+			known[name] = known[name] or material(name)
+			return known[name]
+		end
+	else
+		local m = material(o.block)
+		pick = function()
+			return m
+		end
+	end
+	skin(floor(o.x1), floor(o.z1), ceil(o.x2), ceil(o.z2), o.height, pick, o.thickness)
+end
+
+-- How far up the roof is, from 0 at the eaves (u=0) to 1 at the ridge (u=1).
+local PROFILES = {
+	flare = function(u)
+		return 0.45 * u + 0.55 * u ^ 1.9
+	end,
+	swell = function(u)
+		return 0.3 * u + 0.7 * (0.5 - 0.5 * cos(pi * u))
+	end,
+	straight = function(u)
+		return u
+	end,
+}
+
+local function profile(name, what)
+	return PROFILES[name] or fail(what .. " shape must be \"flare\", \"swell\" or \"straight\"")
+end
+
+function curved_roof(t)
+	local o = options("curved_roof", t, {
+		x1 = REQUIRED, x2 = REQUIRED, z1 = REQUIRED, z2 = REQUIRED, y = REQUIRED, block = REQUIRED,
+		trim = "", gable = "", height = "", overhang = 2, ends = 1, ridge = "", ribs = 0, shape = "flare",
+	})
+	box(o)
+	local curve = profile(o.shape, "curved_roof")
+	local along_x = o.x2 - o.x1 >= o.z2 - o.z1
+	if o.ridge then
+		if o.ridge ~= "x" and o.ridge ~= "z" then
+			fail("curved_roof ridge must be \"x\" or \"z\"")
+		end
+		along_x = o.ridge == "x"
+	end
+	-- a runs along the ridge, b across it.
+	local a1, a2, b1, b2 = o.x1, o.x2, o.z1, o.z2
+	if not along_x then
+		a1, a2, b1, b2 = o.z1, o.z2, o.x1, o.x2
+	end
+	local mid, reach = (b1 + b2) / 2, (b2 - b1) / 2 + o.overhang
+	local rise = o.height or reach * 1.3
+	-- The skin passes just over the top of the walls.
+	local base = o.y - rise * curve(max(o.overhang - 1, 0) / reach)
+	local function slope(b)
+		return base + rise * curve(1 - abs(b - mid) / reach)
+	end
+	local main = material(o.block)
+	local trim = o.trim and material(o.trim)
+	local lo, hi = a1 - o.ends, a2 + o.ends
+	local function split(x, z)
+		if along_x then
+			return x, z
+		end
+		return z, x
+	end
+	local function framed(a, b)
+		return trim and (a == lo or a == hi or abs(b - mid) < 1)
+	end
+	local function height(x, z)
+		local a, b = split(x, z)
+		local h = half(slope(b))
+		if framed(a, b) then
+			return h + (abs(b - mid) < 1 and 0.5 or 1)
+		end
+		if o.ribs > 1 and (a - lo) % o.ribs == 0 and abs(b - mid) < reach then
+			return h - 1
+		end
+		return h
+	end
+	local c1, c2 = b1 - o.overhang, b2 + o.overhang
+	local X1, Z1, X2, Z2 = lo, c1, hi, c2
+	if not along_x then
+		X1, Z1, X2, Z2 = c1, lo, c2, hi
+	end
+	-- The infill goes first, so the roof always wins where they meet.
+	if o.gable then
+		for b = b1, b2 do
+			for _, a in { a1, a2 } do
+				local top = floor(slope(b))
+				if top > o.y then
+					if along_x then
+						fill(a, o.y + 1, b, a, top, b, o.gable)
+					else
+						fill(b, o.y + 1, a, b, top, a, o.gable)
+					end
+				end
+			end
+		end
+	end
+	skin(X1, Z1, X2, Z2, height, function(x, z)
+		return framed(split(x, z)) and trim or main
+	end, 1)
+	return ceil(base + rise) + 1
+end
+
+function spire(t)
+	local o = options("spire", t, {
+		x = REQUIRED, y = REQUIRED, z = REQUIRED, r = REQUIRED, block = REQUIRED,
+		height = "", trim = "", sides = "round", shape = "flare", overhang = 1, finial = "lightning_rod",
+	})
+	local curve = profile(o.shape, "spire")
+	local reach = o.r + o.overhang + 0.5
+	local rise = o.height or o.r * 3
+	local function distance(x, z)
+		local a, b = abs(x - o.x), abs(z - o.z)
+		if o.sides == "round" then
+			return sqrt(a * a + b * b)
+		elseif o.sides == "square" then
+			return max(a, b)
+		elseif o.sides == "octagon" then
+			return max(a, b, (a + b) * 0.7071)
+		end
+		return fail("spire sides must be \"round\", \"square\" or \"octagon\"")
+	end
+	local base = o.y - rise * curve(max(o.overhang - 0.5, 0) / reach)
+	local main = material(o.block)
+	local trim = o.trim and material(o.trim)
+	local tops = skin(floor(o.x - reach), floor(o.z - reach), ceil(o.x + reach), ceil(o.z + reach), function(x, z)
+		local d = distance(x, z)
+		if d < reach then
+			return base + rise * curve(1 - d / reach)
+		end
+		return nil
+	end, function(x, z)
+		return trim and distance(x, z) > reach - 1.2 and trim or main
+	end, 1)
+	local x, z = floor(o.x), floor(o.z)
+	local y = ceil(tops[x][z])
+	if o.finial then
+		for _, block in type(o.finial) == "table" and o.finial or { o.finial } do
+			set(x, y, z, block)
+			y += 1
+		end
+	end
+	return y - 1
+end
+
+-- Cloth colours: one material function per stripe.
+local function stripes(colors, width)
+	local mats = {}
+	for i, c in type(colors) == "table" and colors or { colors } do
+		mats[i] = material(c)
+	end
+	return function(i)
+		return mats[floor(i / width) % #mats + 1]
+	end
+end
+
+function awning(t)
+	local o = options("awning", t, {
+		x1 = REQUIRED, x2 = REQUIRED, z1 = REQUIRED, z2 = REQUIRED, y = REQUIRED, facing = REQUIRED,
+		colors = { "mangrove", "birch" }, stripe = 1, drop = "", hem = true, post = "", ground = "",
+	})
+	box(o)
+	if not OPPOSITE[o.facing] then
+		fail("awning facing must be north, south, east or west")
+	end
+	local across_x = o.facing == "north" or o.facing == "south"
+	local depth = across_x and o.z2 - o.z1 or o.x2 - o.x1
+	local drop = o.drop or max(depth * 0.6, 0.5)
+	local color = stripes(o.colors, o.stripe)
+	-- 0 at the wall, 1 at the front edge.
+	local function out(x, z)
+		if depth == 0 then
+			return 1
+		end
+		local d = o.facing == "south" and z - o.z1 or o.facing == "north" and o.z2 - z or o.facing == "east" and x - o.x1 or o.x2 - x
+		return d / depth
+	end
+	local function height(x, z)
+		return o.y - drop * (1 - (1 - out(x, z)) ^ 1.6)
+	end
+	local function pick(x, z)
+		return color(across_x and x - o.x1 or z - o.z1)
+	end
+	skin(o.x1, o.z1, o.x2, o.z2, height, pick, 0.5)
+	local edge = ceil(half(o.y - drop)) - 1
+	for x = o.x1, o.x2 do
+		for z = o.z1, o.z2 do
+			if out(x, z) == 1 then
+				local i = across_x and x - o.x1 or z - o.z1
+				local corner = i == 0 or i == (across_x and o.x2 - o.x1 or o.z2 - o.z1)
+				if corner and o.post then
+					if not o.ground then
+						fail("awning needs ground, the y of the ground block, when it has a post")
+					end
+					fill(x, o.ground + 1, z, x, edge, z, o.post)
+				elseif o.hem then
+					local f = pick(x, z)(x, edge, z)
+					if f.trapdoor then
+						set(x, edge, z, f.trapdoor .. "[open=true,half=top,facing=" .. OPPOSITE[o.facing] .. "]")
+					end
+				end
+			end
+		end
+	end
+end
+
+function canopy(t)
+	local o = options("canopy", t, {
+		x1 = REQUIRED, x2 = REQUIRED, z1 = REQUIRED, z2 = REQUIRED, y = REQUIRED,
+		height = 4, colors = { "birch", "mangrove" }, stripe = 2, sag = 1.5, lift = 1, post = "spruce_fence",
+	})
+	box(o)
+	local cx, cz = (o.x1 + o.x2) / 2, (o.z1 + o.z2) / 2
+	local rx, rz = max((o.x2 - o.x1) / 2, 0.5), max((o.z2 - o.z1) / 2, 0.5)
+	local color = stripes(o.colors, o.stripe)
+	local wide = rx >= rz
+	local function height(x, z)
+		local u, v = ((x - cx) / rx) ^ 2, ((z - cz) / rz) ^ 2
+		return o.y + o.height - o.sag * (1 - (u + v) / 2) + o.lift * u * v
+	end
+	if o.post then
+		for _, x in { o.x1, o.x2 } do
+			for _, z in { o.z1, o.z2 } do
+				fill(x, o.y, z, x, ceil(half(height(x, z))) - 1, z, o.post)
+			end
+		end
+	end
+	skin(o.x1, o.z1, o.x2, o.z2, height, function(x, z)
+		return color(wide and x - o.x1 or z - o.z1)
+	end, 0.5)
+end
+
+-- A one-block-wide branch through some points. Every block touches the next one's face.
+local function limb(points, block)
+	local cx, cy, cz
+	for i = 1, #points - 1 do
+		local a, b = points[i], points[i + 1]
+		local steps = ceil(max(abs(b[1] - a[1]), abs(b[2] - a[2]), abs(b[3] - a[3])) * 4) + 1
+		for k = 0, steps do
+			local u = k / steps
+			local x, y, z = floor(a[1] + (b[1] - a[1]) * u + 0.5), floor(a[2] + (b[2] - a[2]) * u + 0.5), floor(a[3] + (b[3] - a[3]) * u + 0.5)
+			if not cx then
+				cx, cy, cz = x, y, z
+				block(x, y, z)
+			end
+			if x ~= cx then
+				block(x, cy, cz)
+			end
+			if z ~= cz then
+				block(x, cy, z)
+			end
+			if y ~= cy then
+				block(x, y, z)
+			end
+			cx, cy, cz = x, y, z
+		end
+	end
+end
+
+-- Leaves that stay when there is no log near them.
+local function lasting(leaves)
+	return (string.gsub(leaves, "([%w_:]+_leaves)(%[?)", function(name, bracket)
+		return bracket == "[" and name .. "[persistent=true," or name .. "[persistent=true]"
+	end))
+end
+
+function tree(t)
+	local o = options("tree", t, {
+		x = REQUIRED, y = REQUIRED, z = REQUIRED, kind = "round", height = "", spread = "", log = "", leaves = "", seed = "", tufts = "", lean = "",
+	})
+	local KINDS = {
+		round = { height = 12, spread = 0.46, lean = 0.08, log = "oak_wood", leaves = "3 oak_leaves, 1 azalea_leaves" },
+		pads = { height = 16, spread = 0.45, lean = 0.12, log = "dark_oak_wood", leaves = "3 oak_leaves, 1 mangrove_leaves" },
+		conifer = { height = 18, spread = 0.2, lean = 0, log = "spruce_wood", leaves = "4 spruce_leaves, 1 dark_oak_leaves" },
+		palm = { height = 11, spread = 0.55, lean = 0.4, log = "jungle_wood", leaves = "jungle_leaves" },
+		dead = { height = 12, spread = 0.4, lean = 0.15, log = "stripped_spruce_wood", leaves = "spruce_leaves" },
+	}
+	local kind = KINDS[o.kind] or fail("tree kind must be round, pads, conifer, palm or dead")
+	local H = o.height or kind.height
+	local R = max((o.spread or kind.spread * H), 1)
+	local log, leaves = o.log or kind.log, lasting(o.leaves or kind.leaves)
+	local seed = o.seed or floor(rand(o.x, o.y, o.z, 9) * 100000)
+	local count = 0
+	local function r(a, b)
+		count += 1
+		return a + (b - a) * rand(count, 3, 5, seed)
+	end
+	local lean, toward = H * (o.lean or kind.lean), r(0, 2 * pi)
+	local function trunk(u)
+		-- Leans more towards the top, with a slight bend.
+		local d = lean * u ^ 1.6
+		return o.x + cos(toward) * d + sin(u * 5 + toward) * min(lean * 0.5, 0.6), o.y + H * u, o.z + sin(toward) * d
+	end
+	local thick = max(H / 20 - 0.5, 0)
+	local crown = o.kind == "conifer" and 0.86 or o.kind == "palm" and 1 or 0.82
+	local points = {}
+	for i = 0, 6 do
+		local x, y, z = trunk(crown * i / 6)
+		points[i + 1] = { x, y, z, max(thick * (1.35 - (o.kind == "conifer" and 1.35 or 0.9) * i / 6), 0) }
+	end
+	local function wood(x, y, z)
+		set(x, y, z, log)
+	end
+	limb(points, wood)
+	-- Thick trunks may reach one block into the ground, but no deeper.
+	place(shape.curve(points):intersect(shape.box(o.x - H * 2, o.y - 1, o.z - H * 2, o.x + H * 2, o.y + H * 2, o.z + H * 2)), log)
+	-- Roots flare out from the base.
+	if H >= 8 and o.kind ~= "palm" then
+		local n = H >= 14 and 5 or 3
+		local turn = r(0, 2 * pi)
+		for i = 1, n do
+			local a = turn + i * 2 * pi / n + r(-0.3, 0.3)
+			local d = thick * 1.35 + r(0.9, 1.6)
+			limb({ { o.x, o.y + 1 + thick, o.z }, { o.x + cos(a) * d, o.y, o.z + sin(a) * d } }, wood)
+		end
+	end
+
+	local function clump(x, y, z, w, h, hang, flatness)
+		for px = floor(x - w - 1), ceil(x + w + 1) do
+			for pz = floor(z - w - 1), ceil(z + w + 1) do
+				local flat = ((px - x) / w) ^ 2 + ((pz - z) / w) ^ 2
+				local lowest, highest
+				for py = floor(y - h), ceil(y + h + 1) do
+					local up = (py - y) / h
+					-- The underside is flatter than the top.
+					local d = flat + (up < 0 and (up * flatness) ^ 2 or up ^ 2)
+					if d + (noise(px / 2.2, py / 2.2, pz / 2.2, seed) - 0.5) * 1.3 < 0.95 then
+						set_air(px, py, pz, leaves)
+						lowest, highest = lowest or py, py
+					end
+				end
+				if lowest and hang > 0 and flat > 0.25 and rand(px, 1, pz, seed) < 0.22 then
+					for k = 1, ceil(rand(px, 2, pz, seed) * hang) do
+						set_air(px, lowest - k, pz, leaves)
+					end
+				end
+				if highest and o.tufts and rand(px, 4, pz, seed) < 0.6 then
+					set_air(px, highest + 1, pz, o.tufts)
+				end
+			end
+		end
+	end
+
+	if o.kind == "conifer" then
+		local bottom = o.y + ceil(H * 0.14)
+		local top = o.y + H
+		for y = bottom, top do
+			local u = (y - bottom) / (top - bottom)
+			local x, _, z = trunk(min((y - o.y) / H, 0.96))
+			-- Each tier is widest at its bottom and tucks in under the next.
+			local tier = ((y - bottom) % 3) / 3
+			local w = R * (1 - u) ^ 0.85 * (1.08 - 0.62 * tier) + (top - y > 2 and 0.9 or 0.3)
+			for px = floor(x - w), ceil(x + w) do
+				for pz = floor(z - w), ceil(z + w) do
+					local d = sqrt((px - x) ^ 2 + (pz - z) ^ 2)
+					if d <= w + (rand(px, y, pz, seed) - 0.5) * 0.9 and (d < 1.2 or top - y < 3 or rand(px, y, pz, seed + 1) > 0.14) then
+						-- Branch tips droop.
+						set_air(px, d > w - 0.8 and w > 2 and y - 1 or y, pz, leaves)
+					end
+				end
+			end
+		end
+		set_air(floor(o.x + 0.5), top + 1, floor(o.z + 0.5), leaves)
+	elseif o.kind == "palm" then
+		local x, y, z = trunk(1)
+		local n = R > 9 and 9 or 7
+		local turn = r(0, 2 * pi)
+		for i = 1, n do
+			local a, long = turn + i * 2 * pi / n + r(-0.2, 0.2), R * r(0.85, 1.1)
+			local up, down = R * r(0.12, 0.35), R * r(0.35, 0.65)
+			local frond = {}
+			for k = 0, 5 do
+				local u = k / 5
+				frond[k + 1] = { x + cos(a) * long * u, y + 1 + up * sin(u * pi) - down * u ^ 3, z + sin(a) * long * u, u > 0.15 and u < 0.7 and R > 9 and 0.75 or 0 }
+			end
+			limb(frond, function(px, py, pz)
+				set_air(px, py, pz, leaves)
+			end)
+			if R > 9 then
+				place(shape.curve(frond), leaves, { only = "air" })
+			end
+		end
+		set_air(floor(x + 0.5), floor(y + 1.5), floor(z + 0.5), leaves)
+	else
+		local pads = o.kind == "pads"
+		local n = pads and 5 or max(4, floor(H / 2.6))
+		local turn = r(0, 2 * pi)
+		for i = 1, n do
+			local u = (pads and 0.45 or 0.5) + 0.34 * (i - 1) / (n - 1)
+			local a = turn + i * 2.4 + r(-0.25, 0.25)
+			local long = R * (pads and r(0.8, 1.05) or r(0.55, 0.8)) * (1.15 - 0.5 * (i - 1) / (n - 1))
+			local x, y, z = trunk(u * crown / 0.82)
+			local ex, ey, ez = x + cos(a) * long, y + long * r(0.35, 0.6), z + sin(a) * long
+			local branch = { { x, y, z, thick * 0.6 }, { x + cos(a) * long * 0.55, y + long * 0.15, z + sin(a) * long * 0.55, thick * 0.3 }, { ex, ey, ez, 0 } }
+			limb(branch, wood)
+			if thick > 0.5 then
+				place(shape.path(branch), log)
+			end
+			if o.kind == "dead" then
+				for _, side in { -0.7, 0.6 } do
+					local l = long * r(0.4, 0.6)
+					limb({ { ex, ey, ez }, { ex + cos(a + side) * l, ey + l * r(0.5, 1), ez + sin(a + side) * l } }, wood)
+				end
+			elseif pads then
+				clump(ex, ey + 1, ez, R * r(0.42, 0.56), max(R * 0.22, 1.3), 4, 2)
+			else
+				clump(ex, ey + 0.5, ez, R * r(0.44, 0.58), R * r(0.42, 0.52), 2, 1.3)
+			end
+		end
+		if o.kind ~= "dead" then
+			local x, y, z = trunk(crown)
+			clump(x, y + 1, z, R * (pads and 0.6 or 0.64), max(R * (pads and 0.26 or 0.62), 1.2), pads and 4 or 1, pads and 2 or 1.3)
+		end
+	end
+end
+
+function swirl(t)
+	local o = options("swirl", t, {
+		x = REQUIRED, y = REQUIRED, z = REQUIRED, r = REQUIRED,
+		block = { "blue_concrete", "blue_wool", "purple_concrete" }, spark = "sea_lantern",
+		arms = 3, turns = 1, depth = 0, width = "", hole = 0.1, gaps = 0.25, upright = false, seed = 0,
+	})
+	local colors = type(o.block) == "table" and o.block or { o.block }
+	local width = o.width or o.r * 0.22
+	local strands = max(1, floor(width * 1.3 + 0.5))
+	local done = {}
+	for arm = 1, o.arms do
+		for s = 1, strands do
+			-- Strands start and stop at different places, so the ends look torn.
+			local id = arm * 100 + s
+			local side = strands > 1 and (s - 1) / (strands - 1) - 0.5 or 0
+			local first, last = 0.18 * rand(id, 1, 0, o.seed), 1 - 0.22 * rand(id, 2, 0, o.seed)
+			local wobble = (rand(id, 3, 0, o.seed) - 0.5) * width * 0.25
+			local steps = ceil(o.r * (2 + 2 * pi * o.turns) * 1.2)
+			for i = floor(steps * first), ceil(steps * last) do
+				local u = i / steps
+				local taper = sin(pi * min(1, max(0, 0.08 + 0.92 * u))) ^ 0.6
+				local radius = o.r * (o.hole + (1 - o.hole) * u) + side * width * taper + wobble * taper
+				local a = 2 * pi * (o.turns * u + arm / o.arms)
+				local dx, dz = cos(a) * radius, sin(a) * radius
+				local down = -o.depth * (1 - u) ^ 2.2
+				local x, y, z = o.x + dx, o.y + down, o.z + dz
+				if o.upright then
+					x, y, z = o.x + dx, o.y + dz, o.z + down
+				end
+				x, y, z = floor(x + 0.5), floor(y + 0.5), floor(z + 0.5)
+				local key = x .. "," .. y .. "," .. z
+				if radius > 0 and not done[key] then
+					done[key] = true
+					if noise(u * o.r * 0.7, id * 7.3, 0, o.seed) > o.gaps then
+						local shade = floor((side + 0.5) * 0.999 * #colors + (rand(x, y, z, o.seed) - 0.5) * 0.9)
+						local block = colors[min(#colors, max(1, shade + 1))]
+						if o.spark and noise(u * o.r * 0.5, id * 3.1, 9, o.seed) > 0.78 then
+							block = o.spark
+						end
+						set(x, y, z, block)
+					end
+				end
+			end
+		end
+	end
+end

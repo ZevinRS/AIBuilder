@@ -108,6 +108,15 @@ assert "small-house" in call("references", action="search", query="small houses"
 assert "Fence all round" in call("references", action="view", names=["small-house", "dropped"]) and call.pictures == 2
 call("references", fails=True, action="view", names=["../style"])
 print("OK", flush=True)
+call("project", action="create", name="Smoke parts")
+call("build", label="ready-made parts", script="""
+curved_roof{x1=40,x2=50,z1=0,z2=8,y=5,block="dark_oak",trim="spruce"}
+spire{x=60,y=5,z=4,r=3,block="deepslate_tile"}
+awning{x1=70,x2=76,z1=0,z2=3,y=5,facing="south"}
+tree{x=85,y=0,z=4,kind="palm",height=11}
+""")
+assert call.pictures, "parts build returned no picture"
+
 p.stdin.close()
 p.wait(10)
 os._exit(0)

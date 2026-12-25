@@ -244,8 +244,9 @@ fn block_box(lo: IVec3, hi: IVec3) -> Arc<Shape> {
     Arc::new(Shape::Box { lo: lo.as_vec3() - 0.5, hi: hi.as_vec3() + 0.5 })
 }
 
-/// Runs a script against a copy of the world. Nothing changes if it fails.
-pub fn run(reg: &Arc<Registry>, world: &World, heads: &HashMap<String, String>, code: &str, auto_connect: bool, limit: Duration) -> Result<Outcome> {
+/// Runs a script against a copy of the world. Nothing changes if it fails. `kit` defines extra functions in the same language.
+#[allow(clippy::too_many_arguments)]
+pub fn run(reg: &Arc<Registry>, world: &World, heads: &HashMap<String, String>, kit: &str, code: &str, auto_connect: bool, limit: Duration) -> Result<Outcome> {
     let ctx: Shared = Rc::new(RefCell::new(Ctx {
         reg: reg.clone(),
         world: world.clone(),
@@ -258,6 +259,7 @@ pub fn run(reg: &Arc<Registry>, world: &World, heads: &HashMap<String, String>, 
     let lua = Lua::new();
     lua.set_memory_limit(1 << 30).ok();
     api(&lua, &ctx).map_err(|e| anyhow::anyhow!("{e}"))?;
+    lua.load(kit).set_name("=kit").exec().map_err(|e| anyhow::anyhow!("kit.luau has a mistake: {}", clean(&e.to_string())))?;
     lua.sandbox(true).map_err(|e| anyhow::anyhow!("{e}"))?;
     let start = Instant::now();
     lua.set_interrupt(move |_| if start.elapsed() > limit { Err(mlua::Error::runtime(format!("stopped after {} seconds; use fill and shapes instead of looping over single blocks", limit.as_secs()))) } else { Ok(VmState::Continue) });
@@ -316,6 +318,17 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         c.borrow_mut().set(p, s, nbt);
         Ok(())
     });
+    // Leaves what is there alone. A quicker `only="air"` for single blocks.
+    def!(g, "set_air", c, move |_, (x, y, z, b): (f64, f64, f64, Value)| {
+        let p = IVec3::new(whole(x), whole(y), whole(z));
+        let at = c.borrow().to_world(p);
+        if c.borrow().world.get(at) == StateId::AIR {
+            let s = fixed(&c, &b)?.pick(at);
+            c.borrow_mut().set(p, s, None);
+        }
+        Ok(())
+    });
+    def!(g, "exists", c, move |_, name: String| Ok(c.borrow().reg.parse_state(&name).is_ok()));
     def!(g, "get", c, move |_, (x, y, z): (f64, f64, f64)| {
         let c = c.borrow();
         let s = c.world.get(c.to_world(IVec3::new(whole(x), whole(y), whole(z))));
@@ -393,8 +406,19 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
     });
     def!(g, "place", c, move |_, (s, b, o): (UserDataRef<LuaShape>, Value, Option<Table>)| place(&c, s.0.clone(), &b, o));
     def!(g, "line", c, move |_, (a, b, block, r, o): (Value, Value, Value, Option<f32>, Option<Table>)| {
-        let r = r.unwrap_or(0.0);
-        place(&c, Arc::new(Shape::Path(vec![(point(&a)?, r), (point(&b)?, r)])), &block, o)
+        let (a, b, r) = (point(&a)?, point(&b)?, r.unwrap_or(0.0));
+        if r > 0.0 {
+            return place(&c, Arc::new(Shape::Path(vec![(a, r), (b, r)])), &block, o);
+        }
+        // One block per step along the longest side, so thin slanted lines have no holes.
+        let steps = (b - a).abs().max_element().ceil().clamp(1.0, 100_000.0) as i32;
+        let mut cells: Vec<IVec3> = (0..=steps).map(|i| (a.lerp(b, i as f32 / steps as f32) + 0.5).floor().as_ivec3()).collect();
+        cells.dedup();
+        let mut n = 0;
+        for p in cells {
+            n += place(&c, block_box(p, p), &block, o.clone())?;
+        }
+        Ok(n)
     });
     def!(g, "at", c, move |_, args: Variadic<Value>| {
         let num = |i: usize| args.get(i).and_then(number).ok_or_else(|| mlua::Error::runtime("use at(x, y, z, [{rotate=90, mirror=true}], function() ... end)"));

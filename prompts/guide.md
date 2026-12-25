@@ -29,6 +29,16 @@ Anywhere a block goes:
 ## Roofs
 `roof{x1=0,x2=10,z1=0,z2=8,y=5, stairs="spruce_stairs", style="gable"|"hip", ridge="x"|"z", overhang=1, gable="oak_planks", slab="..."}`. `y` is the top row of the walls. `gable` fills the triangular ends.
 
+## Ready-made parts
+Each takes a table; only the options shown before `|` are required. Use them for the bulk of the shape, then add your own detail. A material is any family name such as `"dark_oak"` or `"stone_brick"`, or a mix such as `{dark_oak=3, spruce=1}`; stairs and slabs are found for you.
+- `curved_roof{x1,x2,z1,z2,y,block | trim, gable, height, overhang=2, ends=1, ridge="x"|"z", ribs=3, shape="flare"|"swell"|"straight"}` steep near the ridge and shallow at the eaves. `y` is the top row of the walls. `trim` frames the gable ends and ridge. Returns the y of the ridge.
+- `spire{x,y,z,r,block | height, trim, sides="round"|"square"|"octagon", overhang=1, shape, finial={"stone_brick_wall","lightning_rod"}}` for towers and turrets. `y` is the top row of the walls. Returns the y of the tip.
+- `surface{x1,x2,z1,z2,block,height=function(x,z) return y end | thickness=1}` turns any height formula into stairs and slabs: hills, domed or sagging roofs, tents. Halves give slabs, nil leaves a gap. `block` may be a function of x,z for patterns.
+- `awning{x1,x2,z1,z2,y,facing | colors={"mangrove","birch"}, stripe=1, drop, hem=true, post, ground}` slopes from `y` at the wall towards `facing`.
+- `canopy{x1,x2,z1,z2,y | height=4, colors, stripe=2, sag, lift, post="spruce_fence"}` cloth on four posts standing at `y`.
+- `tree{x,y,z | kind="round"|"pads"|"conifer"|"palm"|"dead", height, spread, lean, log, leaves, tufts, seed}` `y` is the first block above ground. Every position gives a different tree; inside `at`, pass a `seed`. `pads` has separate flat clumps with hanging strands.
+- `swirl{x,y,z,r | block={...}, spark, arms=3, turns=1, depth=0, width, gaps, hole, upright=true, seed}` spiral of torn strands for portals and magic. `depth` makes it a funnel; `upright` stands it up facing north and south.
+
 ## Block data (4th argument of set)
 - Signs: `{text={"line 1","line 2"}}` or `{text={lines={...}, color="white", glow=true}, back=...}`
 - Banners: `{patterns={{"creeper","black"},{"border","white"}}}`, bottom layer first

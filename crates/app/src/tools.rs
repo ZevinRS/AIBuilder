@@ -233,7 +233,7 @@ impl Server {
             let reg = app.assets.registry.clone();
             let p = app.project()?;
             let t = Instant::now();
-            let o = aib_build::run(&reg, &p.world, &p.heads, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60))?;
+            let o = aib_build::run(&reg, &p.world, &p.heads, &crate::prompts::kit(), &a.script, a.connect.unwrap_or(true), Duration::from_secs(60))?;
             let changed = !o.world.changed_sections(&p.world).is_empty();
             if changed {
                 p.commit(a.label.as_deref().unwrap_or("build"), o.world);

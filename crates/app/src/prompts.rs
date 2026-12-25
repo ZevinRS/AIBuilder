@@ -1,5 +1,5 @@
-//! The wording Claude is given. It is read from the `prompts` folder when the program sits inside
-//! the repository, so it can be tuned without rebuilding; elsewhere the built-in copy is used.
+//! The wording and ready-made parts Claude is given. They are read from the `prompts` folder when the program sits inside
+//! the repository, so they can be tuned without rebuilding; elsewhere the built-in copy is used.
 use std::path::Path;
 
 pub fn instructions() -> String {
@@ -8,6 +8,11 @@ pub fn instructions() -> String {
 
 pub fn guide() -> String {
     load("guide.md", include_str!("../../../prompts/guide.md"))
+}
+
+/// Ready-made parts for build scripts.
+pub fn kit() -> String {
+    load("kit.luau", include_str!("../../../prompts/kit.luau"))
 }
 
 fn load(name: &str, built_in: &str) -> String {
