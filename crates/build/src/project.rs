@@ -5,6 +5,7 @@ use fastnbt::{IntArray, Value};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use rustc_hash::FxHashMap;
 use crate::limits::Limits;
+use crate::plan::Plan;
 use serde::{Deserialize, Serialize};
 use glam::DVec3;
 use std::collections::HashMap;
@@ -27,6 +28,8 @@ pub struct Project {
     /// Texture values of custom heads by name.
     pub heads: HashMap<String, String>,
     pub limits: Limits,
+    /// The blueprint, if one was drawn.
+    pub plan: Option<Plan>,
     pub path: PathBuf,
 }
 
@@ -51,6 +54,9 @@ struct File {
     /// Names of the pieces after the main one.
     #[serde(default)]
     pieces: Vec<String>,
+    /// The blueprint as JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -98,7 +104,7 @@ impl Project {
     pub fn new(dir: &Path, name: &str) -> Result<Project> {
         valid_name(name)?;
         let path = dir.join(format!("{name}.aib"));
-        Ok(Project { name: name.into(), world: World::default(), undo: vec![], redo: vec![], checkpoints: vec![], heads: HashMap::new(), limits: Limits::default(), path })
+        Ok(Project { name: name.into(), world: World::default(), undo: vec![], redo: vec![], checkpoints: vec![], heads: HashMap::new(), limits: Limits::default(), plan: None, path })
     }
 
     /// Replaces the world, keeping the previous one for undo.
@@ -152,7 +158,7 @@ impl Project {
                 },
             })
             .collect();
-        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.clone(), survival: self.limits.survival, target: self.limits.version.clone(), no_entities: self.limits.no_entities, displays: self.limits.displays, stable: self.limits.stable, pieces: self.world.piece_names().skip(1).map(String::from).collect(), palette };
+        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.clone(), survival: self.limits.survival, target: self.limits.version.clone(), no_entities: self.limits.no_entities, displays: self.limits.displays, stable: self.limits.stable, pieces: self.world.piece_names().skip(1).map(String::from).collect(), plan: self.plan.as_ref().map(serde_json::to_string).transpose()?, palette };
         std::fs::create_dir_all(self.path.parent().context("bad project path")?)?;
         // Write beside the old file and swap, so a crash never leaves a half-written project.
         let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
@@ -205,6 +211,7 @@ impl Project {
             });
             result?;
         }
+        p.plan = file.plan.map(|s| serde_json::from_str(&s)).transpose().context("damaged project file")?;
         p.heads = file.heads;
         p.limits = Limits { survival: file.survival, version: file.target, no_entities: file.no_entities, displays: file.displays, stable: file.stable };
         Ok(p)

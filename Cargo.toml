@@ -29,6 +29,7 @@ fastnbt = "2.6"
 glam = "0.34"
 rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
+schemars = "1.2"
 serde_json = { version = "1", features = ["preserve_order"] }
 
 # Voxel work is unusably slow unoptimised, so optimise dev builds too.

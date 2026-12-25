@@ -60,6 +60,7 @@ dependencies = [
  "mlua",
  "rayon",
  "rustc-hash 2.1.5",
+ "schemars",
  "serde",
  "serde_json",
 ]

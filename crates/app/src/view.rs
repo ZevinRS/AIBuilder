@@ -313,7 +313,7 @@ fn axes(img: &mut RgbaImage, font: &Font, m: Mat4, lo: IVec3, hi: IVec3) {
     }
 }
 
-fn line(img: &mut RgbaImage, a: Vec2, b: Vec2, color: [u8; 3]) {
+pub fn line(img: &mut RgbaImage, a: Vec2, b: Vec2, color: [u8; 3]) {
     let n = (b - a).abs().max_element().ceil().clamp(1.0, 8000.0);
     for i in 0..=n as i32 {
         let p = a + (b - a) * (i as f32 / n);
@@ -323,19 +323,19 @@ fn line(img: &mut RgbaImage, a: Vec2, b: Vec2, color: [u8; 3]) {
     }
 }
 
-fn put(img: &mut RgbaImage, x: i32, y: i32, c: [u8; 3]) {
+pub fn put(img: &mut RgbaImage, x: i32, y: i32, c: [u8; 3]) {
     if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() {
         img.put_pixel(x as u32, y as u32, Rgba([c[0], c[1], c[2], 255]));
     }
 }
 
 /// Minecraft's own text font.
-struct Font {
+pub struct Font {
     sheet: RgbaImage,
 }
 
 impl Font {
-    fn new(app: &mut App) -> Result<Font> {
+    pub fn new(app: &mut App) -> Result<Font> {
         Ok(Font { sheet: app.assets.source.texture("minecraft:font/ascii")? })
     }
     fn on(&self, c: char, x: u32, y: u32) -> bool {
@@ -345,10 +345,10 @@ impl Font {
     fn advance(&self, c: char) -> i32 {
         if c == ' ' { 4 } else { (0..8).rev().find(|x| (0..8).any(|y| self.on(c, *x, y))).map_or(4, |x| x as i32 + 2) }
     }
-    fn width(&self, s: &str) -> i32 {
+    pub fn width(&self, s: &str) -> i32 {
         s.chars().map(|c| self.advance(c)).sum()
     }
-    fn draw(&self, img: &mut RgbaImage, x: i32, y: i32, s: &str, scale: i32) {
+    pub fn draw(&self, img: &mut RgbaImage, x: i32, y: i32, s: &str, scale: i32) {
         // A white outline keeps dark text readable on any background.
         for (pass, color) in [(true, [255; 3]), (false, [20; 3])] {
             let mut cx = x;

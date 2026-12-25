@@ -46,6 +46,11 @@ Each takes a table; only the options shown before `|` are required. Use them for
 - `tree{x,y,z | kind="round"|"pads"|"conifer"|"palm"|"dead", height, spread, lean, log, leaves, tufts, seed}` `y` is the first block above ground. Every position gives a different tree; inside `at`, pass a `seed`. `pads` has separate flat clumps with hanging strands.
 - `swirl{x,y,z,r | block={...}, spark, arms=3, turns=1, depth=0, width, gaps, hole, upright=true, seed}` spiral of torn strands for portals and magic. `depth` makes it a funnel; `upright` stands it up facing north and south.
 
+## From the blueprint
+Once a plan is drawn with the blueprint tool, scripts can use it, so nothing has to be measured twice.
+- `raise_plan{| walls="stone_bricks", floors="oak_planks", stairs, doors="oak_door", yard="grass_block", only="ground"}` builds floors, walls, doorways and stairs exactly as planned. Without `doors`, doorways stay open. `only` limits it to one floor. The roof, ceilings above the top floor and everything else are yours to add.
+- `plan.rooms["shop"]` has `x1,z1,x2,z2` (walls included), `y` (floor blocks) and `top` (last block below the ceiling). `plan.doors` and `plan.stairs` list positions: `for _, d in plan.doors do local x, z = d.cells[1][1], d.cells[1][2] ... end`.
+
 ## Block data (4th argument of set)
 - Signs: `{text={"line 1","line 2"}}` or `{text={lines={...}, color="white", glow=true}, back=...}`
 - Banners: `{patterns={{"creeper","black"},{"border","white"}}}`, bottom layer first

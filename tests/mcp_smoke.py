@@ -185,6 +185,26 @@ for s in ("4 spruce_trapdoor touching nothing", "oak_fence post ending short of 
     assert s in r, (s, r)
 assert "waterlogged=true" in call("inspect", at=[3, 0, 3])
 assert "4 spruce_trapdoor" in call("inspect", loose=True, image="loose")
+call("project", action="create", name="planned")
+assert "no plan yet" in call("blueprint")
+house = {"floors": [
+    {"name": "ground", "y": 0, "rooms": [{"name": "shop", "area": [0, 0, 12, 9]}, {"name": "forge", "area": [12, 0, 20, 9]}, {"name": "tower", "area": [20, 0, 28, 8], "round": True}, {"name": "yard", "area": [-4, 9, 28, 18], "open": True}],
+     "doors": [{"between": ["yard", "shop"], "width": 2}, {"between": ["shop", "forge"]}, {"between": ["forge", "tower"]}]},
+    {"name": "upper", "y": 5, "rooms": [{"name": "bedroom", "area": [0, 0, 12, 9]}, {"name": "study", "area": [12, 0, 20, 9]}, {"name": "lookout", "area": [20, 0, 28, 8], "round": True}], "doors": [{"between": ["bedroom", "study"]}]}],
+    "stairs": [{"from": "shop", "to": "bedroom"}]}
+r = call("blueprint", image="blueprint_bad", **house)
+assert '"lookout" cannot be reached' in r and call.pictures == 1, r
+r = call("blueprint", image="blueprint", stairs=house["stairs"] + [{"from": "tower", "to": "lookout", "kind": "spiral"}])
+assert "The plan works" in r, r
+r = call("build", image="planned", script='raise_plan{doors="oak_door"} assert(plan.rooms["shop"].x2 == 12)', render=["cut", "iso"][1:])
+assert "Did you mean" not in r and "against the plan" not in r, r
+assert "differs" not in call("blueprint")
+assert "Nothing would break" in call("inspect", loose=True)
+r = call("build", script='local d = plan.doors[2].cells[1] set(d[1] + 1, 1, d[2], "bookshelf")', render=[])
+assert "door shop to forge blocked by bookshelf" in r, r
+assert "blocked by bookshelf" in call("inspect", loose=True)
+call("render", image="planned_cut", views=["orbit:30,55"], cut="y<=4")
+call("project", action="open", name="closer")
 assert "Tour page 1 of" in call("render", tour=1, image="tour")
 call("render", tour=99, fails=True)
 p.stdin.close()

@@ -656,3 +656,75 @@ function swirl(t)
 		end
 	end
 end
+
+-- Builds the shell of the blueprint: floors, walls, doorways and stairs, with nothing on top.
+function raise_plan(t)
+	local o = options("raise_plan", t or {}, { walls = "stone_bricks", floors = "oak_planks", stairs = "", doors = "", yard = "grass_block", only = "" })
+	if not plan then
+		fail("there is no plan yet; draw one with the blueprint tool")
+	end
+	local wall, ground = material(o.walls), material(o.floors)
+	local tread = material(o.stairs or o.floors)
+	local function wanted(level)
+		return not o.only or plan.floors[level].name == o.only
+	end
+	for i, f in plan.floors do
+		if wanted(i) then
+			for _, c in f.inside do
+				set(c[1], f.y, c[2], ground(c[1], f.y, c[2]).full)
+			end
+			for _, c in f.ground do
+				set(c[1], f.y, c[2], o.yard)
+			end
+			for _, c in f.walls do
+				for y = f.y, f.y + f.height do
+					set(c[1], y, c[2], wall(c[1], y, c[2]).full)
+				end
+			end
+		end
+	end
+	for _, d in plan.doors do
+		if wanted(d.level + 1) then
+			local y = plan.floors[d.level + 1].y
+			for _, c in d.cells do
+				fill(c[1], y + 1, c[2], c[1], y + 2, c[2], "air")
+			end
+			if o.doors and d.width <= 2 then
+				local deep = #d.cells / d.width
+				for i = 1, d.width do
+					local c = d.cells[(i - 1) * deep + 1]
+					-- The two leaves of a wide door open away from each other. Cells run west to east or north to south.
+					local first = (d.facing == "north" or d.facing == "east") == (i == 1)
+					local state = "[facing=" .. d.facing .. ",hinge=" .. ((d.width == 1 or first) and "left" or "right") .. ",half="
+					set(c[1], y + 1, c[2], o.doors .. state .. "lower]")
+					set(c[1], y + 2, c[2], o.doors .. state .. "upper]")
+				end
+			end
+		end
+	end
+	for _, s in plan.stairs do
+		local low, high = plan.floors[s.lower + 1], plan.floors[s.upper + 1]
+		if wanted(s.lower + 1) or wanted(s.upper + 1) then
+			for _, c in s.opening do
+				set(c[1], high.y, c[2], "air")
+			end
+			if s.post then
+				local x, z = s.post[1], s.post[2]
+				fill(x, low.y + 1, z, x, high.y, z, wall(x, low.y, z).full)
+			end
+			for _, p in s.steps do
+				local x, y, z = p.pos[1], p.pos[2], p.pos[3]
+				local f = tread(x, y, z)
+				if s.kind == "ladder" then
+					set(x, y, z, "ladder[facing=" .. p.facing .. "]")
+				else
+					-- A spiral passes over its own lower steps, so only the straight ones are filled in below.
+					if s.kind ~= "spiral" and y > low.y + 1 then
+						fill(x, low.y + 1, z, x, y - 1, z, f.full)
+					end
+					set(x, y, z, (p.flat or not f.stairs) and f.full or f.stairs .. "[facing=" .. p.facing .. ",shape=straight]")
+				end
+			end
+		end
+	end
+end

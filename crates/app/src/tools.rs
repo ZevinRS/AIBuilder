@@ -1,6 +1,6 @@
 //! The MCP tools.
 use crate::state::App;
-use crate::{catalog, checks, inside, notes, references, view};
+use crate::{blueprint, catalog, checks, inside, notes, references, view};
 use aib_build::{Project, loose};
 use aib_core::IVec3;
 use aib_core::world::iter_box;
@@ -45,6 +45,18 @@ struct ProjectArgs {
     display_entities: Option<bool>,
     /// Refuse builds with blocks that would break, fall or change when they update, such as a lantern under stairs; it is remembered. Off unless the user asks for it. Such blocks are always pointed out either way.
     update_safe: Option<bool>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct BlueprintArgs {
+    /// Floors to add, or to replace by name. Those left out stay as they are.
+    #[serde(default)]
+    floors: Vec<aib_build::plan::Floor>,
+    /// All the stairs and ladders. Leave out to keep the ones there are.
+    stairs: Option<Vec<aib_build::plan::Stairs>>,
+    /// Names of floors to take out of the plan.
+    #[serde(default)]
+    remove: Vec<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -310,13 +322,46 @@ impl Server {
         .await
     }
 
+    #[tool(description = "Plan a building before placing blocks. Say which rooms are on each floor, where they are, and what the doors and stairs connect; positions of doors and stairs are worked out for you. Returns a drawing of every floor and advice on anything that would not work, such as a room nobody can reach. To change the plan, send only the floors that differ. Call it with nothing to see the plan, and how the build compares. In build scripts, raise_plan{} builds its shell and `plan` holds its positions. Example: {\"floors\": [{\"name\": \"ground\", \"y\": 0, \"rooms\": [{\"name\": \"shop\", \"area\": [0,0,10,8]}, {\"name\": \"store\", \"area\": [10,0,16,8]}], \"doors\": [{\"between\": [\"shop\", \"outside\"], \"side\": \"south\"}, {\"between\": [\"shop\", \"store\"]}]}, {\"name\": \"upper\", \"y\": 5, \"rooms\": [{\"name\": \"bedroom\", \"area\": [0,0,16,8]}]}], \"stairs\": [{\"from\": \"shop\", \"to\": \"bedroom\"}]}")]
+    async fn blueprint(&self, Parameters(a): Parameters<BlueprintArgs>) -> CallToolResult {
+        self.run(move |app| {
+            let reg = app.assets.registry.clone();
+            let p = app.project()?;
+            let mut plan = p.plan.clone().unwrap_or_default();
+            let edited = !a.floors.is_empty() || a.stairs.is_some() || !a.remove.is_empty();
+            if edited {
+                plan.change(a.floors, a.stairs, &a.remove);
+                p.plan = Some(plan.clone());
+                p.save(&reg)?;
+            }
+            if plan.floors.is_empty() {
+                return text("There is no plan yet. Send floors with their rooms and doors, and the stairs between them.");
+            }
+            let b = plan.build();
+            let differs = b.compare(&reg, &app.project()?.world);
+            let mut s = b.lines().join("\n");
+            if b.problems.is_empty() {
+                s += "\n\nThe plan works: every room can be reached.";
+            } else {
+                s += &format!("\n\nSaved, but fix these before building:\n- {}", b.problems.join("\n- "));
+            }
+            if !differs.is_empty() {
+                s += &format!("\n\nWhere the build differs from the plan:\n- {}", differs.join("\n- "));
+            }
+            Ok(vec![ContentBlock::text(s), png(blueprint::draw(app, &b)?)?])
+        })
+        .await
+    }
+
     #[tool(description = "Run a Luau script that places blocks, and see the result. The whole script is one undo step, and nothing changes if it fails. Read the guide tool before the first script.")]
     async fn build(&self, Parameters(a): Parameters<BuildArgs>) -> CallToolResult {
         self.run(move |app| {
             let reg = app.assets.registry.clone();
             let p = app.project()?;
             let t = Instant::now();
-            let o = aib_build::run(&reg, &p.world, &p.heads, &p.limits, &crate::prompts::kit(), &a.script, a.connect.unwrap_or(true), Duration::from_secs(60))?;
+            let plan = p.plan.as_ref().map(|l| l.build());
+            let kit = format!("{}\n{}", crate::prompts::kit(), plan.as_ref().map_or(String::new(), |b| b.luau()));
+            let o = aib_build::run(&reg, &p.world, &p.heads, &p.limits, &kit, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60))?;
             let before = p.world.clone();
             let bad = p.limits.problems(&reg, &before, &o.world);
             if !bad.is_empty() {
@@ -331,6 +376,11 @@ impl Server {
                 bail!("Nothing was placed, because this project is update safe and these would break, fall or change:\n{}\nGive them proper support, or find another way to get the same look.{}", loose::lines(&l).join("\n"), hold(&reg, &o.world, &l, p.limits.survival));
             }
             let hold = hold(&reg, &o.world, &loose, p.limits.survival);
+            // Only what this edit broke, since a build in progress differs from its plan anyway.
+            let strayed: Vec<String> = plan.filter(|_| changed).map_or(vec![], |b| {
+                let old = b.compare(&reg, &before);
+                b.compare(&reg, &o.world).into_iter().filter(|l| l.contains(" blocked by ") || l.contains(" in the way ")).filter(|l| !old.contains(l)).collect()
+            });
             if changed {
                 p.commit(a.label.as_deref().unwrap_or("build"), o.world);
                 p.save(&reg)?;
@@ -365,6 +415,9 @@ impl Server {
                 s += &format!("\n{} large block displays have no collision. Give those that players would walk on or into solid=true, or cover several with collision().", o.ghosts);
             }
             s += &question(&loose, &hold);
+            if !strayed.is_empty() {
+                s += &format!("\nThis edit goes against the plan:\n- {}\nMove it, or change the plan with the blueprint tool.", strayed.join("\n- "));
+            }
             let mut out = vec![ContentBlock::text(s)];
             let own = app.project_notes();
             out.extend(app.notes.changed(own.as_deref()).map(ContentBlock::text));
@@ -406,14 +459,20 @@ impl Server {
                 });
             }
             let world = app.project()?.world.clone();
+            let plan = app.project()?.plan.clone();
             let reg = &app.assets.registry;
             if a.loose == Some(true) {
                 let found = checks::find(reg, &app.assets.models, &world, None);
+                let differs = plan.map_or(vec![], |l| l.build().compare(reg, &world));
+                let differs = if differs.is_empty() { String::new() } else { format!("\n\nWhere the build differs from its plan:\n- {}", differs.join("\n- ")) };
+                if found.loose.is_empty() && !differs.is_empty() {
+                    return text(differs.trim_start());
+                }
                 if found.loose.is_empty() {
                     return text("Nothing would break, fall or change when it updates, and nothing looks like a slip.");
                 }
                 let spots = checks::flagged(reg, &world, &found, 9);
-                let mut out = vec![ContentBlock::text(loose::lines(&found.loose).join("\n"))];
+                let mut out = vec![ContentBlock::text(loose::lines(&found.loose).join("\n") + &differs)];
                 out.push(png(view::closeups(app, &world, &spots)?)?);
                 return Ok(out);
             }

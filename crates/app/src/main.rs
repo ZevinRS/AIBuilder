@@ -1,4 +1,5 @@
 //! AIBuilder: a Minecraft building app that Claude drives over MCP.
+mod blueprint;
 mod catalog;
 mod checks;
 mod files;

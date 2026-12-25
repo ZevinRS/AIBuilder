@@ -8,6 +8,7 @@ pub mod legacy;
 pub mod limits;
 pub mod loose;
 pub mod palette;
+pub mod plan;
 pub mod project;
 pub mod script;
 pub mod shape;
