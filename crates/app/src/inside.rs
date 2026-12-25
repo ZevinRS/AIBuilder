@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn finds_floors_and_holes() {
-        let reg = Registry::load(&aib_assets::setup::Paths::new("26.2").unwrap().blocks()).unwrap();
+        let reg = Registry::load(&aib_assets::setup::Paths::new(aib_assets::setup::DEFAULT_VERSION).unwrap().blocks()).unwrap();
         let s = |n: &str| reg.parse_state(n).unwrap();
         let v = IVec3::new;
         let mut w = World::default();

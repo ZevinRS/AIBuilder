@@ -1,4 +1,5 @@
 //! Runs Luau build scripts. Heavy work happens in Rust; scripts only describe it.
+use crate::limits::Limits;
 use crate::connect;
 use crate::data;
 use crate::palette::{Mask, Palette, hash, noise};
@@ -32,6 +33,7 @@ struct Frame {
 }
 
 struct Ctx {
+    limits: Limits,
     reg: Arc<Registry>,
     world: World,
     heads: HashMap<String, String>,
@@ -246,11 +248,12 @@ fn block_box(lo: IVec3, hi: IVec3) -> Arc<Shape> {
 
 /// Runs a script against a copy of the world. Nothing changes if it fails. `kit` defines extra functions in the same language.
 #[allow(clippy::too_many_arguments)]
-pub fn run(reg: &Arc<Registry>, world: &World, heads: &HashMap<String, String>, kit: &str, code: &str, auto_connect: bool, limit: Duration) -> Result<Outcome> {
+pub fn run(reg: &Arc<Registry>, world: &World, heads: &HashMap<String, String>, limits: &Limits, kit: &str, code: &str, auto_connect: bool, limit: Duration) -> Result<Outcome> {
     let ctx: Shared = Rc::new(RefCell::new(Ctx {
         reg: reg.clone(),
         world: world.clone(),
         heads: heads.clone(),
+        limits: limits.clone(),
         frames: vec![Frame { origin: IVec3::ZERO, turn: Turn::default() }],
         output: String::new(),
         placed: 0,
@@ -328,7 +331,11 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         }
         Ok(())
     });
-    def!(g, "exists", c, move |_, name: String| Ok(c.borrow().reg.parse_state(&name).is_ok()));
+    def!(g, "exists", c, move |_, name: String| {
+        // Ready-made parts ask this, so they never reach for blocks the project rules out.
+        let c = c.borrow();
+        Ok(c.reg.parse_state(&name).is_ok_and(|s| c.limits.against(&c.reg, s).is_none()))
+    });
     def!(g, "get", c, move |_, (x, y, z): (f64, f64, f64)| {
         let c = c.borrow();
         let s = c.world.get(c.to_world(IVec3::new(whole(x), whole(y), whole(z))));

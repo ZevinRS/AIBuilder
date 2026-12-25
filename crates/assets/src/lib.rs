@@ -24,10 +24,13 @@ pub struct Assets {
 }
 
 impl Assets {
-    /// Loads a version prepared by [`setup::run`].
+    /// Loads a version, preparing it first if needed.
     pub fn load(version: &str) -> Result<Assets> {
-        let paths = setup::Paths::new(version)?;
-        paths.check()?;
+        let mut paths = setup::Paths::new(version)?;
+        if !paths.ready() {
+            eprintln!("Downloading and preparing Minecraft {version}. This happens once and takes about a minute.");
+            paths = setup::run(version)?;
+        }
         let (registry, layers) = rayon::join(|| Registry::load(&paths.blocks()), || Layers::load(&paths.layers()));
         let (registry, layers) = (registry?, layers?);
         let mut source = Source::open(&paths.jar)?;

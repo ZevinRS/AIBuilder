@@ -3,7 +3,7 @@ use aib_core::Registry;
 use std::path::PathBuf;
 
 fn load() -> Option<Registry> {
-    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("AIBuilder/26.2/blocks.json");
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("AIBuilder/26.4.1/blocks.json");
     if !dir.exists() {
         eprintln!("skipped: no extracted data at {}", dir.display());
         return None;

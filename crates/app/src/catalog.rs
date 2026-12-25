@@ -43,11 +43,11 @@ pub fn search(app: &App, query: Option<&str>, near: Option<&str>, full_only: boo
     let reg = &app.assets.registry;
     let words: Vec<String> = query.unwrap_or("").to_lowercase().split_whitespace().map(|w| w.trim_end_matches('s').to_string()).collect();
     let target = near.map(parse_color).transpose()?;
-    let survival = app.project.as_ref().is_some_and(|p| p.survival);
+    let limits = app.project.as_ref().map(|p| p.limits.clone()).unwrap_or_default();
     let mut hits: Vec<(f32, &Block, Option<[f32; 3]>)> = reg
         .blocks
         .iter()
-        .filter(|b| !survival || aib_build::survival::obtainable(reg, b.default))
+        .filter(|b| limits.against(reg, b.default).is_none())
         .filter(|b| words.iter().all(|w| b.short().contains(w)) && (!full_only || reg.info(b.default).full_cube))
         .filter_map(|b| {
             let c = color(app, b);
@@ -61,7 +61,7 @@ pub fn search(app: &App, query: Option<&str>, near: Option<&str>, full_only: boo
     if hits.is_empty() {
         return Ok(match query {
             Some(q) => {
-                let near: Vec<String> = reg.suggest(q).into_iter().filter(|n| !survival || reg.find(n).is_some_and(|b| aib_build::survival::obtainable(reg, b.default))).collect();
+                let near: Vec<String> = reg.suggest(q).into_iter().filter(|n| reg.find(n).is_some_and(|b| limits.against(reg, b.default).is_none())).collect();
                 format!("No blocks match \"{q}\". Similar: {}", near.join(", "))
             }
             None => "No blocks match.".into(),
@@ -74,6 +74,9 @@ pub fn search(app: &App, query: Option<&str>, near: Option<&str>, full_only: boo
         out += b.short();
         if let Some(c) = c {
             out += &format!(" #{:02x}{:02x}{:02x}", c[0] as u8, c[1] as u8, c[2] as u8);
+        }
+        if let Some(v) = aib_core::versions::block_added(b.short()) {
+            out += &format!(" since {v}");
         }
         // Properties are only worth listing when the search is specific.
         if total <= 6 {

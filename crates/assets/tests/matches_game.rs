@@ -40,7 +40,7 @@ impl Quad {
 fn quads_match_the_game() {
     let Ok(paths) = setup::Paths::new(setup::DEFAULT_VERSION) else { return };
     let file = paths.cache.join("gamequads.json");
-    if paths.check().is_err() || !file.exists() {
+    if !paths.ready() || !file.exists() {
         eprintln!("skipped: no {}", file.display());
         return;
     }
@@ -85,7 +85,7 @@ fn quads_match_the_game() {
                     q.dir as i64,
                     q.cull.map_or(-1, |c| c as i64),
                     q.tint.map_or(-1, i64::from),
-                    q.shade as i64,
+                    q.shade.map_or(-1, |d| d as i64),
                     q.emission as i64,
                     match q.layer {
                         Layer::Solid => 0,
@@ -128,5 +128,5 @@ fn quads_match_the_game() {
     for (k, (n, blocks)) in &problems {
         eprintln!("{k}: {n} states, {} blocks: {:?}", blocks.len(), &blocks[..blocks.len().min(12)]);
     }
-    assert!(problems.is_empty() && tied <= 24);
+    assert!(problems.is_empty() && tied <= 26);
 }

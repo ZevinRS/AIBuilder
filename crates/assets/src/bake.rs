@@ -28,7 +28,8 @@ pub struct BakedQuad {
     /// Hidden when the neighbour on this side covers the face.
     pub cull: Option<Dir>,
     pub tint: Option<u8>,
-    pub shade: bool,
+    /// Shaded as if facing this way, instead of its own direction.
+    pub shade: Option<Dir>,
     pub emission: u8,
     pub layer: Layer,
 }
@@ -99,15 +100,10 @@ struct Element {
     from: [f32; 3],
     to: [f32; 3],
     rotation: Option<Rotation>,
-    #[serde(default = "yes")]
-    shade: bool,
+    shade_direction_override: Option<String>,
     #[serde(default)]
     light_emission: u8,
     faces: Map<String, Value>,
-}
-
-fn yes() -> bool {
-    true
 }
 
 #[derive(Deserialize)]
@@ -313,7 +309,7 @@ impl Baker<'_> {
             }
             None => None,
         };
-        Ok(BakedQuad { pos, uv: uvs, sprite, dir: facing, cull, tint: u8::try_from(f.tintindex).ok(), shade: e.shade, emission: e.light_emission, layer })
+        Ok(BakedQuad { pos, uv: uvs, sprite, dir: facing, cull, tint: u8::try_from(f.tintindex).ok(), shade: e.shade_direction_override.as_deref().and_then(Dir::from_name), emission: e.light_emission, layer })
     }
 
     /// Whether the used part of a texture is opaque, has holes, or blends.

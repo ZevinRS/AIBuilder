@@ -7,3 +7,5 @@ Before calling a build finished, use the render tool to review it from all four 
 The user's style notes come back when a project is opened, and again if they change. Follow them over the guide's general advice. When the user states a lasting preference, save it with the notes tool.
 
 When the user asks for a survival or survival-friendly build, set `survival=true` with the project tool. It only rules out blocks players cannot obtain. The design, size and detail stay exactly as ambitious as for any other build.
+
+Builds are for the latest Minecraft unless the user names a version. If they do, set `version` with the project tool, which refuses blocks added later.

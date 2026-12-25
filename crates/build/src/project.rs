@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use fastnbt::{IntArray, Value};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use rustc_hash::FxHashMap;
+use crate::limits::Limits;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -24,8 +25,7 @@ pub struct Project {
     pub checkpoints: Vec<Step>,
     /// Texture values of custom heads by name.
     pub heads: HashMap<String, String>,
-    /// Only blocks players can obtain may be placed.
-    pub survival: bool,
+    pub limits: Limits,
     pub path: PathBuf,
 }
 
@@ -39,6 +39,8 @@ struct File {
     heads: HashMap<String, String>,
     #[serde(default)]
     survival: bool,
+    #[serde(default)]
+    target: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -72,7 +74,7 @@ impl Project {
     pub fn new(dir: &Path, name: &str) -> Result<Project> {
         valid_name(name)?;
         let path = dir.join(format!("{name}.aib"));
-        Ok(Project { name: name.into(), world: World::default(), undo: vec![], redo: vec![], checkpoints: vec![], heads: HashMap::new(), survival: false, path })
+        Ok(Project { name: name.into(), world: World::default(), undo: vec![], redo: vec![], checkpoints: vec![], heads: HashMap::new(), limits: Limits::default(), path })
     }
 
     /// Replaces the world, keeping the previous one for undo.
@@ -120,7 +122,7 @@ impl Project {
                 data: s.block_entities.iter().map(|(i, v)| (i.to_string(), (**v).clone())).collect(),
             })
             .collect();
-        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.clone(), survival: self.survival, palette };
+        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.clone(), survival: self.limits.survival, target: self.limits.version.clone(), palette };
         std::fs::create_dir_all(self.path.parent().context("bad project path")?)?;
         // Write beside the old file and swap, so a crash never leaves a half-written project.
         let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
@@ -160,7 +162,7 @@ impl Project {
             result?;
         }
         p.heads = file.heads;
-        p.survival = file.survival;
+        p.limits = Limits { survival: file.survival, version: file.target };
         Ok(p)
     }
 

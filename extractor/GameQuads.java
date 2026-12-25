@@ -54,7 +54,7 @@ public class GameQuads {
         Bootstrap.bootStrap();
         ExecutorService ex = Executors.newFixedThreadPool(4);
         Path empty = Files.createTempDirectory("gamequads");
-        PackResources vanilla = (PackResources) method(ClientPackSource.class, "createVanillaPackSource").invoke(null, empty);
+        PackResources vanilla = ((VanillaPackResources) method(ClientPackSource.class, "createVanillaPackSource").invoke(null, empty)).fullResources();
         resources = new MultiPackResourceManager(PackType.CLIENT_RESOURCES, List.of(vanilla));
 
         var models = ((CompletableFuture<Map<Identifier, UnbakedModel>>) method(ModelManager.class, "loadBlockModels").invoke(null, resources, ex)).get();
@@ -63,11 +63,14 @@ public class GameQuads {
         var missing = (ResolvedModel) method(resolved.getClass(), "missing").invoke(resolved);
         var all = (Map<Identifier, ResolvedModel>) method(resolved.getClass(), "models").invoke(resolved);
         Map<Identifier, TextureAtlasSprite> sprites = new ConcurrentHashMap<>();
-        MaterialBaker materials = new MaterialBaker(sprite(Identifier.withDefaultNamespace("block/stone"))) {
-            @Override protected Material.Baked bake(Material m) {
-                return new Material.Baked(sprites.computeIfAbsent(m.sprite(), GameQuads::sprite), m.forceTranslucent());
-            }
+        // An atlas that loads each texture when it is first asked for.
+        Map<Identifier, TextureAtlasSprite> onDemand = new HashMap<>() {
+            @Override public TextureAtlasSprite get(Object id) { return sprites.computeIfAbsent((Identifier) id, GameQuads::sprite); }
+            @Override public TextureAtlasSprite getOrDefault(Object id, TextureAtlasSprite other) { return get(id); }
+            @Override public boolean containsKey(Object id) { return true; }
         };
+        var atlas = new SpriteLoader.Preparations(16, 16, 0, sprite(Identifier.withDefaultNamespace("block/stone")), onDemand, CompletableFuture.completedFuture(null));
+        MaterialBaker materials = new MaterialBaker(atlas, atlas);
         var baked = new ModelBakery(null, null, null, states.models(), Map.of(), all, missing).bakeModels(materials, ex).get();
 
         JsonArray quads = new JsonArray(), out = new JsonArray();
@@ -114,7 +117,7 @@ public class GameQuads {
         a.add(q.direction().ordinal());
         a.add(cull);
         a.add(m.tintIndex());
-        a.add(m.shade() ? 1 : 0);
+        a.add(m.shadeDirectionOverride() == null ? -1 : m.shadeDirectionOverride().ordinal());
         a.add(m.lightEmission());
         a.add(m.layer().name());
         return a;

@@ -4,7 +4,7 @@ use aib_core::StateId;
 
 #[test]
 fn every_state_bakes() {
-    if setup::Paths::new(setup::DEFAULT_VERSION).and_then(|p| p.check()).is_err() {
+    if setup::Paths::new(setup::DEFAULT_VERSION).is_ok_and(|p| !p.ready()) {
         eprintln!("skipped: run `aibuilder setup` first");
         return;
     }

@@ -35,7 +35,7 @@ public class Extract {
         Files.createDirectories(out);
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
-        SpecialModelRenderers.bootstrap();
+        net.minecraft.client.core.registries.BuiltInClientRegistries.bootStrap();
         write(out.resolve("blocks.json"), blocks());
         write(out.resolve("layers.json"), layers());
         System.err.println("extract: done");
@@ -111,11 +111,11 @@ public class Extract {
         if (s.useShapeForLightOcclusion()) o.addProperty("shape_light", true);
         if (s.canOcclude()) o.addProperty("occ", true);
         if (s.isSolidRender()) o.addProperty("solid", true);
-        if (s.isViewBlocking(g, BlockPos.ZERO)) o.addProperty("view_block", true);
+        if (!s.isLightPermeable()) o.addProperty("view_block", true);
         if (s.isCollisionShapeFullBlock(g, BlockPos.ZERO)) o.addProperty("full", true);
         if (s.emissiveRendering()) o.addProperty("emissive", true);
         if (s.isSolid()) o.addProperty("solid_material", true);
-        if (s.blocksMotion()) o.addProperty("blocks_motion", true);
+        if (s.isSolid() && s.getBlock() != Blocks.COBWEB && s.getBlock() != Blocks.BAMBOO_SAPLING) o.addProperty("blocks_motion", true);
         if (s.getBlock() instanceof HalfTransparentBlock || s.getBlock() instanceof LeavesBlock) o.addProperty("fluid_overlay", true);
         if (s.canBeReplaced()) o.addProperty("replaceable", true);
         o.addProperty("ao", s.getShadeBrightness(g, BlockPos.ZERO));
@@ -146,7 +146,7 @@ public class Extract {
             fo.addProperty("id", BuiltInRegistries.FLUID.getKey(f.getType()).toString());
             fo.addProperty("amount", f.getAmount());
             fo.addProperty("source", f.isSource());
-            fo.addProperty("falling", f.getValue(net.minecraft.world.level.material.FlowingFluid.FALLING));
+            fo.addProperty("falling", f.isFalling());
             o.add("fluid", fo);
         }
         JsonArray tints = new JsonArray();

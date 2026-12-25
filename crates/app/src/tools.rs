@@ -37,6 +37,8 @@ struct ProjectArgs {
     name: Option<String>,
     /// Turn survival-friendly mode on or off for this project; it is remembered. Builds that place blocks players cannot obtain are then refused. Set it when the user asks for a survival or survival-friendly build. It limits blocks only: aim for the same design, size and detail as ever.
     survival: Option<bool>,
+    /// Minecraft release the build is for, such as "1.21.4", or "latest"; it is remembered. Blocks added later are then refused. Leave it out unless the user names a version: the latest is assumed.
+    version: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -215,6 +217,7 @@ impl Server {
         self.run(move |app| {
             let reg = app.assets.registry.clone();
             let name = || a.name.clone().context("name is needed");
+            let version = a.version.as_deref().map(aib_core::versions::find).transpose()?;
             match a.action {
                 ProjectAction::Create => {
                     let p = Project::new(&app.projects, &name()?)?;
@@ -232,16 +235,20 @@ impl Server {
                 }
                 ProjectAction::Status => {}
             }
-            if let Some(on) = a.survival {
+            if a.survival.is_some() || version.is_some() {
                 let p = app.project()?;
-                p.survival = on;
+                p.limits.survival = a.survival.unwrap_or(p.limits.survival);
+                if let Some(v) = version {
+                    p.limits.version = (v != aib_core::versions::latest()).then(|| v.to_string());
+                }
                 p.save(&reg)?;
             }
             let mut out = status(app)?;
-            if a.survival == Some(true) {
-                let had = aib_build::survival::problems(&reg, &Default::default(), &app.project()?.world);
+            if a.survival == Some(true) || version.is_some() {
+                let p = app.project()?;
+                let had = p.limits.problems(&reg, &Default::default(), &p.world);
                 if !had.is_empty() {
-                    out.push(ContentBlock::text(format!("Already here but not obtainable in survival; replace these: {}", had.join("; "))));
+                    out.push(ContentBlock::text(format!("Already in the build; replace these: {}", had.join("; "))));
                 }
             }
             let own = app.project_notes();
@@ -260,13 +267,11 @@ impl Server {
             let reg = app.assets.registry.clone();
             let p = app.project()?;
             let t = Instant::now();
-            let o = aib_build::run(&reg, &p.world, &p.heads, &crate::prompts::kit(), &a.script, a.connect.unwrap_or(true), Duration::from_secs(60))?;
+            let o = aib_build::run(&reg, &p.world, &p.heads, &p.limits, &crate::prompts::kit(), &a.script, a.connect.unwrap_or(true), Duration::from_secs(60))?;
             let before = p.world.clone();
-            if p.survival {
-                let bad = aib_build::survival::problems(&reg, &before, &o.world);
-                if !bad.is_empty() {
-                    bail!("Nothing was placed. This project is survival friendly, and players cannot obtain: {}. Swap in obtainable blocks and keep the design as ambitious as it was.", bad.join("; "));
-                }
+            let bad = p.limits.problems(&reg, &before, &o.world);
+            if !bad.is_empty() {
+                bail!("Nothing was placed, because this project rules out some of the blocks. {}. Swap those and keep the design as ambitious as it was.", bad.join("; "));
             }
             let changed = !o.world.changed_sections(&p.world).is_empty();
             if changed {
@@ -457,7 +462,7 @@ fn corners(r: [i32; 6]) -> (IVec3, IVec3) {
 
 fn status(app: &mut App) -> Reply {
     let p = app.project()?;
-    let mode = if p.survival { " Survival friendly: obtainable blocks only, with no change to how ambitious the design should be." } else { "" };
+    let mode = p.limits.describe();
     text(match p.world.bounds() {
         Some((lo, hi)) => {
             let s = hi - lo + 1;

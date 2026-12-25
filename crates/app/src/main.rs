@@ -22,7 +22,7 @@ fn main() -> Result<()> {
         Some("serve") => tokio::runtime::Runtime::new()?.block_on(tools::serve()),
         Some("setup") => {
             let version = args.get(1).map_or(aib_assets::setup::DEFAULT_VERSION, String::as_str);
-            eprintln!("Preparing Minecraft {version}. This takes about 20 seconds.");
+            eprintln!("Preparing Minecraft {version}. This takes about a minute.");
             let paths = aib_assets::setup::run(version)?;
             eprintln!("Ready. Game data is in {}", paths.cache.display());
             Ok(())

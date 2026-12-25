@@ -247,7 +247,7 @@ impl Mesher<'_> {
                 if let Some(i) = q.tint {
                     tint = info.tints.get(i as usize).map_or([1.0; 3], |t| rgb(self.tints.color(t)));
                 }
-                let shade = if q.shade { cardinal(q.dir) } else { 1.0 };
+                let shade = cardinal(q.shade.unwrap_or(q.dir));
                 let lit = if model.ao && info.light == 0 { self.smooth(pad, s, p, q) } else { self.flat(pad, s, p, q) };
                 let emission = q.emission.max(if info.emissive { 15 } else { 0 }) as f32;
                 mesh.push(self.atlas, &Quad {

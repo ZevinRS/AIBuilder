@@ -12,4 +12,6 @@ rayon.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha1_smol = "1"
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
 zip.workspace = true
