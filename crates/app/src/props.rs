@@ -144,7 +144,49 @@ pub fn misplaced(reg: &Registry, w: &World, solids: &mut dyn FnMut(StateId) -> V
 /// Long openings one block high or wide, straight through a wall that shelters something.
 pub fn slits(reg: &Registry, w: &World, keys: &[IVec3]) -> Vec<Slip> {
     use rayon::prelude::*;
-    keys.par_iter().flat_map_iter(|k| slits_in(reg, w, *k)).collect()
+    // A new roof can leave a gap over a wall in the section below.
+    let all: FxHashSet<IVec3> = keys.iter().flat_map(|k| [*k, *k - IVec3::Y]).collect();
+    let mut out: Vec<Slip> = keys.par_iter().flat_map_iter(|k| slits_in(reg, w, *k)).collect();
+    out.extend(all.into_par_iter().flat_map_iter(|k| eaves_in(reg, w, k)).collect::<Vec<_>>());
+    out
+}
+
+/// Slots between the top of an outside wall and the roof over it, which let the sky into the
+/// room or attic behind. They come from a roof drawn wider or higher than its walls.
+fn eaves_in(reg: &Registry, w: &World, k: IVec3) -> Vec<Slip> {
+    let Some(sec) = w.section(k) else { return vec![] };
+    let open = |p: IVec3| reg.info(w.get(p)).air;
+    let covered = |p: IVec3| (1..=48).any(|y| !open(p + IVec3::Y * y));
+    let slot = |p: IVec3, d: IVec3| -> Option<i32> {
+        // `p` is right on top of the wall, `d` points outdoors.
+        if !reg.info(w.get(p - IVec3::Y)).full_cube || aib_build::cuts::terrain(reg.block(w.get(p - IVec3::Y)).short()) || !(open(p) && open(p + d) && open(p + d - IVec3::Y)) {
+            return None;
+        }
+        let tall = (1..=2).find(|h| !open(p + IVec3::Y * *h))?;
+        let over = reg.block(w.get(p + IVec3::Y * tall));
+        if !(over.is("StairBlock") || over.is("SlabBlock")) {
+            return None;
+        }
+        let outdoors = (1..=5).take_while(|n| open(p + d * *n - IVec3::Y)).any(|n| !covered(p + d * n - IVec3::Y));
+        let sheltered = (1..=3).all(|n| open(p - d * n) && covered(p - d * n));
+        (outdoors && sheltered).then_some(tall)
+    };
+    let mut out = vec![];
+    for i in (0..4096).filter(|i| reg.info(sec.get(*i)).full_cube) {
+        let p = k * 16 + local_pos(i) + IVec3::Y;
+        if !open(p) {
+            continue;
+        }
+        for d in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
+            let along = IVec3::new(d.z.abs(), 0, d.x.abs());
+            let Some(tall) = slot(p, d).filter(|_| slot(p - along, d).is_none()) else { continue };
+            let n = (1..64).find(|n| slot(p + along * *n, d).is_none()).unwrap_or(64);
+            if n >= 4 {
+                out.push(Slip { what: "gap between the top of a wall and the roof".into(), at: p, area: (p, p + along * (n - 1) + IVec3::Y * (tall - 1)) });
+            }
+        }
+    }
+    out
 }
 
 fn slits_in(reg: &Registry, w: &World, k: IVec3) -> Vec<Slip> {
@@ -233,6 +275,11 @@ mod tests {
             slits(reg, &w, &keys).into_iter().map(|s| (s.what, s.area.1 - s.area.0)).collect()
         };
         assert_eq!(gaps(""), []);
+        // A roof that fits its walls, and one drawn a block too wide and too high.
+        let roof = |over: i32| format!(r#"fill(6,6,6,14,6,14,"air") roof{{x1=5,x2=15,z1={},z2={},y={},stairs="spruce_stairs",ridge="x",gable="oak_planks"}}"#, 5 - over, 15 + over, 6 + over);
+        assert_eq!(gaps(&roof(0)), []);
+        let wide = gaps(&roof(1));
+        assert!(wide.len() == 2 && wide.iter().all(|g| g.0 == "gap between the top of a wall and the roof"), "{wide:?}");
         assert_eq!(gaps(r#"fill(7,4,15,13,4,15,"air")"#), [("gap one block high through a wall".to_string(), IVec3::new(6, 0, 0))]);
         assert_eq!(gaps(r#"fill(15,1,8,15,5,8,"air") fill(15,2,8,15,3,8,"red_stained_glass_pane[north=false,south=false,east=false,west=false]")"#), [("gap one block wide through a wall".to_string(), IVec3::new(0, 4, 0))]);
     }
