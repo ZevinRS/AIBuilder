@@ -160,6 +160,16 @@ local function skin(x1, z1, x2, z2, height, pick, thickness)
 						facing, rise = OPPOSITE[side[1]], drop
 					end
 				end
+				-- Stairs have an open side, so a higher neighbour there would leave a hole.
+				if facing then
+					for _, side in sides do
+						local n = tops[x + side[2]][z + side[3]]
+						if side[1] ~= facing and n and n > top then
+							facing = nil
+							break
+						end
+					end
+				end
 				local last = ceil(top) - 1
 				for y = min(floor(low - thickness + 0.5), last), last do
 					local f = mat(x, y, z)
@@ -400,6 +410,127 @@ function awning(t)
 	end
 end
 
+-- An umbrella with no gaps: a dome of stairs and slabs in coloured segments, on a post.
+function parasol(t)
+	local o = options("parasol", t, {
+		x = REQUIRED, y = REQUIRED, z = REQUIRED, r = 3, height = "", rise = "", colors = { "red_wool", "white_wool" }, segments = 8, hem = true, post = "birch_fence", tip = "",
+	})
+	if o.r < 1.5 then
+		fail("parasol needs a radius of at least 1.5")
+	end
+	local height, rise = o.height or max(3, o.r * 0.9), o.rise or max(o.r * 0.45, 1)
+	local color = stripes(o.colors, 1)
+	local function dist(x, z)
+		return sqrt((x - o.x) ^ 2 + (z - o.z) ^ 2)
+	end
+	local rim = o.r + 0.35
+	local function top(x, z)
+		local d = dist(x, z)
+		return d <= rim and o.y + height + rise * (1 - (d / rim) ^ 2) or nil
+	end
+	local function pick(x, z)
+		return color(floor(((math.atan2(z - o.z, x - o.x) + pi) / (2 * pi) * o.segments) % o.segments))
+	end
+	local a, b = ceil(o.r), ceil(o.r)
+	skin(floor(o.x) - a, floor(o.z) - b, ceil(o.x) + a, ceil(o.z) + b, top, pick, 0.5)
+	local peak = ceil(half(top(o.x, o.z)))
+	for y = o.y, peak do
+		if get(o.x, y, o.z) ~= "air" then
+			break
+		end
+		set(o.x, y, o.z, o.post)
+	end
+	if o.tip then
+		set(o.x, peak + 1, o.z, o.tip)
+	end
+	return peak
+end
+
+-- A post from the ground, or `y`, up to whatever is above it, so it always meets what it holds.
+function support(t)
+	local o = options("support", t, { x = REQUIRED, z = REQUIRED, y = "", block = "oak_fence", width = 1, max = 80, foot = "", cap = "" })
+	local met = 0
+	for x = o.x, o.x + o.width - 1 do
+		for z = o.z, o.z + o.width - 1 do
+			local y = o.y
+			if not y then
+				-- Start under what is held up, not on top of it: the first floor below open air.
+				local g = ground(x, z)
+				while g and not y do
+					local below = ground(x, z, { from = g - 1 })
+					if below and below < g - 1 and get(x, below + 1, z) == "air" then
+						y = below + 1
+					end
+					g = below
+				end
+			end
+			if y then
+				local top = y
+				while top - y < o.max and get(x, top, z) == "air" do
+					top += 1
+				end
+				if top - y < o.max and top > y then
+					fill(x, y, z, x, top - 1, z, o.block)
+					if o.foot then
+						set(x, y, z, o.foot)
+					end
+					if o.cap then
+						set(x, top - 1, z, o.cap)
+					end
+					met = max(met, top)
+				end
+			end
+		end
+	end
+	if met == 0 then
+		fail("support found nothing to hold up at (" .. o.x .. ", " .. o.z .. "). Place it after what it holds, straight underneath, and give y if it does not start at the ground")
+	end
+	return met
+end
+
+-- Reshapes the ground around a building site so it runs into it at height y.
+function blend(t)
+	local o = options("blend", t, { piece = "", x1 = "", z1 = "", x2 = "", z2 = "", x = "", z = "", r = "", points = "", y = REQUIRED, reach = "", seed = 0 })
+	local cells = {}
+	local function add(x, z)
+		table.insert(cells, x)
+		table.insert(cells, z)
+	end
+	if o.piece then
+		-- Only what stands near the ground, not roofs and flags that hang over it.
+		cells = columns_of(o.piece, floor(o.y) - 2, floor(o.y) + 4)
+	elseif o.x1 and o.x2 and o.z1 and o.z2 then
+		box(o)
+		for x = floor(o.x1), floor(o.x2) do
+			for z = floor(o.z1), floor(o.z2) do
+				add(x, z)
+			end
+		end
+	elseif o.x and o.z and o.r then
+		for x = floor(o.x - o.r), ceil(o.x + o.r) do
+			for z = floor(o.z - o.r), ceil(o.z + o.r) do
+				if (x - o.x) ^ 2 + (z - o.z) ^ 2 <= (o.r + 0.5) ^ 2 then
+					add(x, z)
+				end
+			end
+		end
+	else
+		fail("blend needs the site: piece=\"name\", x1,z1,x2,z2, or x,z,r")
+	end
+	if #cells == 0 then
+		fail("nothing of that piece stands near y=" .. o.y .. "; y is the top ground block that should meet it")
+	end
+	local lx, lz, hx, hz = math.huge, math.huge, -math.huge, -math.huge
+	for i = 1, #cells, 2 do
+		lx, hx, lz, hz = min(lx, cells[i]), max(hx, cells[i]), min(lz, cells[i + 1]), max(hz, cells[i + 1])
+	end
+	local out = ceil((o.reach or 40) * 1.35) + 2
+	local land = terrain({ x1 = lx - out, z1 = lz - out, x2 = hx + out, z2 = hz + out })
+	local n = land:meet(cells, o.y, o.reach, o.seed)
+	land:build({ top = "sand", soil = "dirt", rock = "stone", beach = 0, steep = 99, density = 0 })
+	return n
+end
+
 function canopy(t)
 	local o = options("canopy", t, {
 		x1 = REQUIRED, x2 = REQUIRED, z1 = REQUIRED, z2 = REQUIRED, y = REQUIRED,
@@ -474,7 +605,7 @@ function tree(t)
 		round = { height = 12, spread = 0.46, lean = 0.08, log = "oak_wood", leaves = "3 oak_leaves, 1 azalea_leaves" },
 		pads = { height = 16, spread = 0.45, lean = 0.12, log = "dark_oak_wood", leaves = "3 oak_leaves, 1 mangrove_leaves" },
 		conifer = { height = 18, spread = 0.2, lean = 0, log = "spruce_wood", leaves = "4 spruce_leaves, 1 dark_oak_leaves" },
-		palm = { height = 11, spread = 0.55, lean = 0.4, log = "jungle_wood", leaves = "jungle_leaves" },
+		palm = { height = 12, spread = 0.55, lean = 0.4, log = "8 jungle_wood, 1 mud_bricks, 3 stripped_spruce_wood", leaves = "jungle_leaves" },
 		birch = { height = 13, spread = 0.36, lean = 0.1, log = "5 birch_wood, 1 diorite", leaves = "4 birch_leaves, 1 oak_leaves" },
 		acacia = { height = 11, spread = 0.65, lean = 0.3, log = "acacia_wood", leaves = "acacia_leaves" },
 		jungle = { height = 28, spread = 0.36, lean = 0.04, log = "jungle_wood", leaves = "4 jungle_leaves, 1 oak_leaves" },
@@ -504,6 +635,9 @@ function tree(t)
 	if o.kind == "jungle" then
 		thick = max(H / 18, 0.8)
 	end
+	if o.kind == "palm" then
+		thick = max(H / 13 - 0.35, 0)
+	end
 	local crown = o.kind == "conifer" and 0.86 or (o.kind == "palm" or o.kind == "mushroom") and 1 or 0.82
 	local points = {}
 	for i = 0, 6 do
@@ -527,6 +661,14 @@ function tree(t)
 		end
 	end
 	limb(points, wood)
+	if o.kind == "palm" and H >= 7 then
+		-- A swollen foot, and steps on the ledges where the trunk leans.
+		for _, s in { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } } do
+			if H >= 10 or r(0, 1) < 0.5 then
+				wood(floor(o.x + 0.5) + s[1], o.y, floor(o.z + 0.5) + s[2])
+			end
+		end
+	end
 	-- Thick trunks may reach one block into the ground, but no deeper.
 	place(shape.curve(points):intersect(shape.box(o.x - H * 2, o.y - 1, o.z - H * 2, o.x + H * 2, o.y + H * 2, o.z + H * 2)), log, { only = WILD })
 	-- Roots flare out from the base.
@@ -538,6 +680,40 @@ function tree(t)
 			local d = thick * 1.35 + r(0.9, 1.6)
 			local up = o.kind == "jungle" and H * r(0.1, 0.2) or 1 + thick
 			limb({ { o.x + cos(a) * thick * 0.7, o.y + up, o.z + sin(a) * thick * 0.7 }, { o.x + cos(a) * d, o.y, o.z + sin(a) * d } }, wood)
+		end
+	end
+
+	if o.kind == "palm" then
+		local names = {}
+		for name in string.gmatch(log, "[%a_]+") do
+			names[name] = true
+		end
+		local function bark(x, y, z)
+			return names[(string.gsub(get(x, y, z), "%[.*", ""))]
+		end
+		local reach = ceil(lean + thick + 2)
+		local steps = {}
+		for y = o.y, o.y + H do
+			for x = floor(o.x) - reach, ceil(o.x) + reach do
+				for z = floor(o.z) - reach, ceil(o.z) + reach do
+					if get(x, y, z) == "air" then
+						for _, s in { { "east", 1, 0 }, { "west", -1, 0 }, { "south", 0, 1 }, { "north", 0, -1 } } do
+							if bark(x + s[2], y, z + s[3]) then
+								if bark(x, y - 1, z) then
+									table.insert(steps, { x, y, z, (rand(x, y, z, seed) < 0.2 and "mud_brick_stairs" or "jungle_stairs") .. "[facing=" .. s[1] .. "]" })
+									break
+								elseif bark(x, y + 1, z) then
+									table.insert(steps, { x, y, z, "jungle_stairs[half=top,facing=" .. s[1] .. "]" })
+									break
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		for _, p in steps do
+			set(p[1], p[2], p[3], p[4])
 		end
 	end
 
@@ -597,24 +773,70 @@ function tree(t)
 		leaf(floor(o.x + 0.5), top + 1, floor(o.z + 0.5))
 	elseif o.kind == "palm" then
 		local x, y, z = trunk(1)
-		local n = R > 9 and 9 or 7
+		local n = R > 7 and 8 or R > 4 and 7 or 6
 		local turn = r(0, 2 * pi)
+		local wide = R > 8 and 1.7 or R > 4.5 and 1.15 or 0.7
+		-- Each frond is a ribbon: narrow at the stem, widest a third of the way out, then hanging at the tip.
+		local top = {}
 		for i = 1, n do
-			local a, long = turn + i * 2 * pi / n + r(-0.2, 0.2), R * r(0.85, 1.1)
-			local up, down = R * r(0.12, 0.35), R * r(0.35, 0.65)
-			local frond = {}
-			for k = 0, 5 do
-				local u = k / 5
-				frond[k + 1] = { x + cos(a) * long * u, y + 1 + up * sin(u * pi) - down * u ^ 3, z + sin(a) * long * u, u > 0.15 and u < 0.7 and R > 9 and 0.75 or 0 }
-			end
-			limb(frond, function(px, py, pz)
-				leaf(px, py, pz)
-			end)
-			if R > 9 then
-				place(shape.curve(frond), leaves, { only = "air" })
+			local a = turn + i * 2 * pi / n + r(-0.16, 0.16)
+			local long = R * r(0.85, 1.12)
+			-- Every other frond starts lower and hangs further, so the crown has two layers.
+			local low = i % 2 == 0
+			local rise, drop = R * (low and r(0.05, 0.14) or r(0.22, 0.34)), R * (low and r(0.6, 0.8) or r(0.35, 0.5))
+			local steps = ceil(long * 3)
+			for k = 0, steps do
+				local u = k / steps
+				local px, pz = x + cos(a) * long * u, z + sin(a) * long * u
+				local py = y + 1 + rise * sin(min(u * 1.5, 1) * pi) - drop * u ^ 2.4
+				local w = wide * (u < 0.35 and 0.45 + 1.57 * u or 1 - 0.75 * ((u - 0.35) / 0.65) ^ 1.5)
+				for side = -ceil(w * 2), ceil(w * 2) do
+					local v = side / 2
+					if abs(v) <= w then
+						-- The sides fold down a little from the rib.
+						local bx, by, bz = floor(px - sin(a) * v + 0.5), floor(py - abs(v) * 0.45 + 0.5), floor(pz + cos(a) * v + 0.5)
+						local key = bx .. "," .. bz .. "," .. i
+						local seen = top[key]
+						if not seen then
+							top[key] = { bx, by, bz, u, by }
+						else
+							seen[2], seen[5] = max(seen[2], by), min(seen[5], by)
+						end
+					end
+				end
 			end
 		end
-		set_air(floor(x + 0.5), floor(y + 1.5), floor(z + 0.5), leaves)
+		local under = o.leaves == nil and "mangrove_leaves[persistent=true]" or leaves
+		for _, p in top do
+			-- A paler underside where fronds are thick, and longer strands at the ends.
+			leaf(p[1], p[2], p[3])
+			for k = p[5], p[2] - 1 do
+				set_air(p[1], k, p[3], under)
+			end
+			if R > 4.5 and p[4] < 0.75 then
+				set_air(p[1], p[2] - 1, p[3], under)
+			end
+			if p[4] > 0.9 then
+				for k = 1, R > 6 and 2 or 1 do
+					set_air(p[1], p[5] - k, p[3], under)
+				end
+			end
+		end
+		for _, p in top do
+			if o.tufts and rand(p[1], 4, p[3], seed) < 0.85 then
+				set_air(p[1], p[2] + 1, p[3], o.tufts)
+			end
+		end
+		for px = floor(x), floor(x) + 1 do
+			for pz = floor(z), floor(z) + 1 do
+				set_air(px, floor(y + 1.5), pz, leaves)
+			end
+		end
+		-- Fruit against the top of the trunk.
+		for i = 1, R > 6 and 3 or 2 do
+			local a = turn + i * 2.3
+			set_air(floor(x + cos(a) * 1.1 + 0.5), floor(y + 0.5), floor(z + sin(a) * 1.1 + 0.5), "stripped_dark_oak_wood")
+		end
 	elseif o.kind == "acacia" then
 		-- Two or three flat crowns at different heights, each on its own bent branch.
 		local n = R > 6 and 3 or 2

@@ -148,6 +148,8 @@ pub struct Land {
     under: Vec<f32>,
     paint: Vec<u16>,
     paints: Vec<Palette>,
+    /// Surface blocks chosen column by column, or air for the usual one.
+    pub skin: Vec<StateId>,
 }
 
 /// How to turn land into blocks.
@@ -202,6 +204,7 @@ impl Land {
             under: vec![f32::NAN; n],
             paint: vec![0; n],
             paints: vec![],
+            skin: vec![StateId::AIR; n],
         })
     }
 
@@ -239,6 +242,73 @@ impl Land {
             .collect();
         for (i, (h, held, water)) in all.into_iter().enumerate() {
             (self.h[i], self.was[i], self.held[i], self.water[i]) = (h, h, held, water);
+        }
+    }
+
+    /// Eases the ground around a site to height `y`. `site` says which columns belong to it; those are
+    /// left alone, and so is everything out of reach. Without `reach` it depends on the climb.
+    pub fn meet(&mut self, site: &(dyn Fn(i32, i32) -> bool + Sync), y: f32, reach: Option<f32>, seed: u32) -> usize {
+        let (w, d) = (self.w as i32, self.d as i32);
+        let inside: Vec<bool> = (0..self.h.len()).into_par_iter().map(|i| site(self.x + i as i32 % w, self.z + i as i32 / w)).collect();
+        // The nearest column of the site, passed on from neighbour to neighbour.
+        let mut near: Vec<Option<IVec3>> = (0..self.h.len()).map(|i| inside[i].then(|| IVec3::new(i as i32 % w, 0, i as i32 / w))).collect();
+        let far = |x: i32, z: i32, n: IVec3| (n - IVec3::new(x, 0, z)).length_squared();
+        for back in [false, true, false, true] {
+            for k in 0..self.h.len() {
+                let i = if back { self.h.len() - 1 - k } else { k };
+                let (x, z) = (i as i32 % w, i as i32 / w);
+                let s = if back { 1 } else { -1 };
+                for (dx, dz) in [(s, 0), (0, s), (s, s), (-s, s)] {
+                    let (a, b) = (x + dx, z + dz);
+                    if a >= 0 && b >= 0 && a < w && b < d && let Some(n) = near[(b * w + a) as usize] && near[i].is_none_or(|m| far(x, z, n) < far(x, z, m)) {
+                        near[i] = Some(n);
+                    }
+                }
+            }
+        }
+        let away = |i: usize| near[i].map(|n| (far(i as i32 % w, i as i32 / w, n) as f32).sqrt());
+        let reach = reach.unwrap_or_else(|| {
+            let climb = (0..self.h.len()).filter(|&i| !inside[i] && self.was[i].is_finite() && away(i).is_some_and(|a| a < 6.0)).map(|i| (self.h[i] - y).abs()).fold(0.0, f32::max);
+            (climb * 2.2).clamp(5.0, 40.0)
+        });
+        let old = self.h.clone();
+        for i in 0..old.len() {
+            let Some(a) = away(i).filter(|_| !inside[i] && self.was[i].is_finite()) else {
+                self.h[i] = f32::NAN;
+                continue;
+            };
+            if self.held[i] {
+                continue;
+            }
+            let p = self.point(i);
+            let t = ((a - 1.0) / (reach * (0.7 + 0.6 * wobble(p, reach.max(6.0) * 0.8, seed)))).clamp(0.0, 1.0);
+            let k = t * t * (3.0 - 2.0 * t);
+            // Small rises and dips keep the slope from looking machined, but not right at the edge.
+            let rough = (wobble(p, 6.0, seed ^ 11) - 0.5) * 2.4 * (4.0 * k * (1.0 - k));
+            self.h[i] = y + (old[i] - y) * k + rough;
+        }
+        // Untouched columns stay exactly as they are.
+        let mut n = 0;
+        for i in 0..old.len() {
+            if self.h[i].round() == old[i].round() {
+                self.h[i] = f32::NAN;
+            } else if self.h[i].is_finite() {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Takes over the blocks the ground is covered with now.
+    pub fn keep_skin(&mut self, reg: &Registry, world: &World, place: &dyn Fn(IVec3) -> IVec3) {
+        for i in 0..self.h.len() {
+            if self.was[i].is_finite() && self.h[i].is_finite() {
+                let p = self.point(i);
+                let s = world.get(place(IVec3::new(p.x as i32, self.was[i] as i32, p.y as i32)));
+                if reg.info(s).full_cube && !reg.block(s).is("LiquidBlock") {
+                    self.skin[i] = s;
+                }
+            }
         }
     }
 
@@ -672,6 +742,8 @@ impl Land {
                                 bed.pick(w)
                             } else if depth > 0 {
                                 soil.pick(w)
+                            } else if self.skin[i] != StateId::AIR {
+                                self.skin[i]
                             } else if self.paint[i] > 0 {
                                 paints[self.paint[i] as usize - 1].pick(w)
                             } else {

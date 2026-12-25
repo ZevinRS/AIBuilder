@@ -85,7 +85,8 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
     placed(reg, models, world, before, &keys, &mut more, &mut out.reach);
     // Only posts, banners and signs can be wrong here.
     let posts: Vec<bool> = (0..reg.states.len() as u16).map(StateId).map(|s| { let b = reg.block(s); ["FenceBlock", "WallBlock", "BannerBlock", "WallBannerBlock", "WallSignBlock"].iter().any(|c| b.is(c)) || b.short().ends_with("_log") }).collect();
-    let mut places: Vec<IVec3> = keys.par_iter().filter_map(|k| Some((*k, world.section(*k)?))).flat_map_iter(|(k, sec)| { let posts = &posts; (0..4096).filter(move |i| posts[sec.get(*i).0 as usize]).map(move |i| k * 16 + aib_core::world::local_pos(i)) }).collect();
+    let cube = |k: IVec3, sec: &aib_core::world::Section, i: usize| reg.info(sec.get(i)).full_cube && world.get(k * 16 + aib_core::world::local_pos(i) + IVec3::Y) == StateId::AIR;
+    let mut places: Vec<IVec3> = keys.par_iter().filter_map(|k| Some((*k, world.section(*k)?))).flat_map_iter(|(k, sec)| { let posts = &posts; (0..4096).filter(move |i| posts[sec.get(*i).0 as usize] || cube(k, sec, *i)).map(move |i| k * 16 + aib_core::world::local_pos(i)) }).collect();
     places.sort_by_key(|p| (p.y, p.z, p.x));
     {
         for p in places {
@@ -97,6 +98,7 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
             }
         }
     }
+    buried(reg, world, before, &keys, &mut more);
     tick("posts");
     dead_ends(reg, models, world, before, &mut more);
     tick("stairs");
@@ -108,6 +110,28 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
         }
     }
     out
+}
+
+/// Steps and other shaped blocks with ground on top and nothing open beside them, so nobody ever sees them.
+fn buried(reg: &Registry, world: &World, before: Option<&World>, keys: &[IVec3], out: &mut Vec<(String, IVec3)>) {
+    let shaped: Vec<bool> = (0..reg.states.len() as u16).map(StateId).map(|s| ["StairBlock", "SlabBlock", "LadderBlock", "TrapDoorBlock"].iter().any(|c| reg.block(s).is(c)) && !reg.info(s).full_cube).collect();
+    let soil = |s: StateId| { let n = reg.block(s).short(); reg.info(s).full_cube && (earth(n) || matches!(n, "sandstone" | "red_sandstone" | "stone" | "andesite" | "granite" | "diorite" | "tuff" | "deepslate" | "calcite")) };
+    let hidden = |w: &World, p: IVec3| {
+        shaped[w.get(p).0 as usize]
+            && soil(w.get(p + IVec3::Y))
+            && [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z].iter().all(|d| {
+                let n = w.get(p + *d);
+                reg.info(n).full_cube || shaped[n.0 as usize] && soil(w.get(p + *d + IVec3::Y))
+            })
+    };
+    let found: Vec<(String, IVec3)> = keys
+        .par_iter()
+        .filter_map(|k| Some((*k, world.section(*k)?)))
+        .flat_map_iter(|(k, sec)| (0..4096).filter(|i| shaped[sec.get(*i).0 as usize]).map(move |i| k * 16 + aib_core::world::local_pos(i)))
+        .filter(|p| hidden(world, *p) && before.is_none_or(|b| !hidden(b, *p)))
+        .map(|p| (format!("{} buried in {}", reg.block(world.get(p)).short(), reg.block(world.get(p + IVec3::Y)).short()), p))
+        .collect();
+    out.extend(found);
 }
 
 /// Misplaced props, gaps in walls and panes on their own.
@@ -405,11 +429,36 @@ fn dead_ends(reg: &Registry, models: &aib_assets::BlockModels, world: &World, be
     }
 }
 
+/// A column of full blocks that rises towards something and stops before it gets there.
+fn short_support(reg: &Registry, world: &World, p: IVec3) -> Option<String> {
+    let s = world.get(p);
+    let same = |q: IVec3| reg.block(world.get(q)).id == reg.block(s).id;
+    if !reg.info(s).full_cube || !reg.info(world.get(p + IVec3::Y)).air || !(1..4).all(|k| same(p - IVec3::Y * k)) {
+        return None;
+    }
+    let sides = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z];
+    let bare = |q: IVec3| sides.iter().all(|d| !reg.info(world.get(q + *d)).blocks_motion);
+    if !(0..4).all(|k| bare(p - IVec3::Y * k)) {
+        return None;
+    }
+    let holds = |s: StateId| reg.info(s).blocks_motion && loose::counts(reg, s) && !reg.block(s).is("LeavesBlock") && !reg.block(s).is("LanternBlock");
+    // Straight above first, then just beside, where a leaning or curved thing was missed.
+    let (gap, over) = (1..12).find_map(|k| {
+        let q = p + IVec3::Y * (k + 1);
+        let wide = if k <= 6 { 2 } else { 0 };
+        iter_box(q - IVec3::new(wide, 0, wide), q + IVec3::new(wide, 0, wide)).map(|q| world.get(q)).find(|s| holds(*s)).map(|s| (k, s))
+    })?;
+    Some(format!("{} support ending {gap} short of {}", reg.block(s).short(), reg.block(over).short()))
+}
+
 /// A post that ends just below what it should hold up.
 fn short_post(parts: &mut Parts, world: &World, p: IVec3) -> Option<String> {
     let reg = parts.reg;
     let s = world.get(p);
     let b = reg.block(s);
+    if let Some(what) = short_support(reg, world, p) {
+        return Some(what);
+    }
     let log = b.short().ends_with("_log") && reg.get(s, "axis") == Some("y");
     if !(b.is("FenceBlock") || b.is("WallBlock") || log) || reg.block(world.get(p - IVec3::Y)).id != b.id {
         return None;
@@ -607,6 +656,22 @@ pub fn detailed(reg: &Registry, world: &World, before: Option<&World>, cell: i32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notices_buried_steps_and_supports_that_stop_short() {
+        let assets = aib_assets::Assets::load(aib_assets::setup::DEFAULT_VERSION).unwrap();
+        let reg = std::sync::Arc::clone(&assets.registry);
+        let go = |code: &str| {
+            let w = aib_build::run(&reg, &World::default(), &Default::default(), code, true, std::time::Duration::from_secs(5)).unwrap().world;
+            find(&reg, &assets.models, &w, None).loose.into_iter().map(|l| l.what).collect::<Vec<_>>()
+        };
+        let steps = "for i=0,3 do fill(i,3-i,-1,i,3-i,1,'birch_stairs[facing=west]') end";
+        assert!(go(&format!("fill(-8,-3,-8,12,8,8,'sand') {steps}")).iter().any(|w| w == "birch_stairs buried in sand"));
+        assert!(!go(&format!("fill(-8,-3,-8,12,-1,8,'sand') {steps}")).iter().any(|w| w.contains("buried")));
+        let slide = |top: i32| format!("fill(-8,0,-8,8,0,8,'stone') fill(-6,12,0,6,12,0,'yellow_concrete') fill(-6,0,0,-6,12,0,'stone') fill(3,1,0,3,{top},0,'white_concrete')");
+        assert!(go(&slide(9)).iter().any(|w| w.contains("white_concrete support ending")), "{:?}", go(&slide(9)));
+        assert!(!go(&slide(11)).iter().any(|w| w.contains("support")));
+    }
 
     #[test]
     fn finds_floating_parts_short_posts_and_bad_banners() {

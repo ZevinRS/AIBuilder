@@ -33,6 +33,9 @@ pub struct Item {
     /// Unique, such as "castle". Build it in a piece of the same name, and the result is compared with the map.
     pub name: String,
     pub kind: What,
+    /// For landmarks: what players do there, or the job it does on the map, such as "buy items" or "marks the end of the pier". If nothing comes to mind, leave the landmark out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
     /// A rectangle: [x1, z1, x2, z2]. Include roofs, eaves and tree crowns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub area: Option<[i32; 4]>,
@@ -287,6 +290,24 @@ impl Map {
                 out.hints.push(format!("no path reaches \"{}\" at {}.", t.name, at(f.middle())));
             }
         }
+        let idle: Vec<String> = self.of(&[What::Landmark]).iter().filter(|t| t.purpose.as_ref().is_none_or(|p| p.trim().is_empty())).map(|t| format!("\"{}\"", t.name)).collect();
+        if !idle.is_empty() {
+            out.hints.push(format!("no purpose given for {}. Say what players do there or why it stands there. Without a good answer, drop it, or make it scenery beside a place that has one.", idle.join(", ")));
+        }
+        // Paths that stop in the middle of nowhere.
+        let places = self.of(&[What::Landmark, What::Scenery, What::Water, What::Clear]);
+        for p in &paths {
+            for f in p.forms() {
+                let Form::Route(l, w) = f else { continue };
+                for end in [l.first(), l.last()].into_iter().flatten() {
+                    let reach = w / 2.0 + 4.0;
+                    let edge = self.of(&[What::Zone]).iter().any(|z| z.distance(*end).abs() < reach);
+                    if l.len() > 1 && !edge && !places.iter().any(|t| t.distance(*end) < reach) && !paths.iter().any(|o| !std::ptr::eq(*o, *p) && o.distance(*end) < reach) {
+                        out.hints.push(format!("the path \"{}\" ends at {} without reaching anything.", p.name, at(*end)));
+                    }
+                }
+            }
+        }
         let zones = self.of(&[What::Zone]);
         if !zones.is_empty() {
             for t in &things {
@@ -364,6 +385,8 @@ impl Map {
                 out.push(format!("\"{}\" is {} tall instead of {h}", mine[&id].name, hi - mine[&id].y.map_or(lo, |y| y + 1) + 1));
             }
         }
+        out.extend(self.flooded(reg, w));
+        out.extend(self.unplanned(w, &names));
         for c in self.of(&[What::Clear]) {
             let own = names.iter().position(|n| same(n, &c.name) && n != aib_core::world::MAIN).map(|i| i as u8);
             let forms = c.forms();
@@ -388,6 +411,87 @@ impl Map {
             }
             if let Some(p) = met.first() {
                 out.push(format!("\"{}\" should stay clear, but {} covers it at ({}, {}, {}); {} columns in all", c.name, reg.block(w.get(*p)).short(), p.x, p.y, p.z, met.len()));
+            }
+        }
+        out
+    }
+
+    /// Paths that water cuts through.
+    fn flooded(&self, reg: &Registry, w: &World) -> Vec<String> {
+        let (low, high) = w.sections().fold((i32::MAX, i32::MIN), |a, (k, _)| (a.0.min(k.y * 16), a.1.max(k.y * 16 + 15)));
+        // Water with nothing to walk on over it, looking past what hangs above.
+        let wet = |p: Vec2| {
+            let (x, z) = (p.x.round() as i32, p.y.round() as i32);
+            for y in (low..=high).rev() {
+                let s = w.get(IVec3::new(x, y, z));
+                if reg.block(s).is("LiquidBlock") {
+                    return true;
+                }
+                // Sheets of blue glass are drawn as water too.
+                let n = reg.block(s).short();
+                if ["blue_stained_glass", "light_blue_stained_glass", "cyan_stained_glass"].contains(&n) {
+                    return [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z].iter().all(|d| reg.block(w.get(IVec3::new(x, y, z) + *d)).is("LiquidBlock") || reg.block(w.get(IVec3::new(x, y, z) + *d)).short().ends_with("stained_glass"));
+                }
+                if firm(reg, s) {
+                    return false;
+                }
+            }
+            false
+        };
+        let mut out = vec![];
+        for p in self.of(&[What::Path]) {
+            for f in p.forms() {
+                let Form::Route(l, wide) = f else { continue };
+                let (mut run, mut worst) = (0, (0, Vec2::ZERO));
+                for s in l.windows(2) {
+                    let n = s[0].distance(s[1]).ceil().max(1.0) as i32;
+                    let side = (s[1] - s[0]).normalize_or_zero().perp();
+                    for i in 0..n {
+                        let q = s[0].lerp(s[1], i as f32 / n as f32);
+                        let half = (wide / 2.0).max(1.0).ceil() as i32;
+                        run = if (-half..=half).all(|k| wet(q + side * k as f32)) { run + 1 } else { 0 };
+                        if run > worst.0 {
+                            worst = (run, q);
+                        }
+                    }
+                }
+                if worst.0 >= 2 {
+                    out.push(format!("water cuts the path \"{}\" for {} blocks, up to ({}, {}). Bridge it, raise it or carry it further", p.name, worst.0, worst.1.x.round(), worst.1.y.round()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Large things built without a place on the map and without a path.
+    fn unplanned(&self, w: &World, names: &[String]) -> Vec<String> {
+        let paths = self.of(&[What::Path]);
+        if paths.is_empty() {
+            return vec![];
+        }
+        let mut spans: BTreeMap<u8, (IVec3, IVec3, usize)> = BTreeMap::new();
+        let free = |id: u8| id != 0 && names.get(id as usize).is_some_and(|n| !self.items.iter().any(|t| same(&t.name, n)));
+        for (key, sec) in w.sections() {
+            if sec.only_piece().is_some_and(|p| !free(p)) {
+                continue;
+            }
+            for i in (0..4096).filter(|i| sec.get(*i) != aib_core::StateId::AIR && free(sec.piece(*i))) {
+                let p = key * 16 + local_pos(i);
+                let s = spans.entry(sec.piece(i)).or_insert((p, p, 0));
+                *s = (s.0.min(p), s.1.max(p), s.2 + 1);
+            }
+        }
+        let mut out = vec![];
+        for (id, (lo, hi, n)) in spans {
+            let size = hi - lo + 1;
+            // Wide pieces are ground or scattered scenery rather than one thing.
+            if n < 300 || size.y < 8 || size.x.max(size.z) < 8 || size.x.max(size.z) > 90 {
+                continue;
+            }
+            let m = Vec2::new((lo.x + hi.x) as f32, (lo.z + hi.z) as f32) / 2.0;
+            let near = paths.iter().map(|p| p.distance(m)).fold(f32::MAX, f32::min) - size.x.max(size.z) as f32 / 2.0;
+            if near > 6.0 {
+                out.push(format!("\"{}\" at ({}, {}) is not on the map, and the nearest path is {} blocks away. Give it a purpose and a path, move it beside something it belongs to, or remove it", names[id as usize], m.x.round(), m.y.round(), near.round()));
             }
         }
         out
@@ -445,6 +549,24 @@ mod tests {
         assert_eq!((l.distance(v([5, 5])), l.distance(v([5, 13]))), (-5.0, 3.0));
         let r = Form::Ring(Vec2::ZERO, 10.0, 8.0);
         assert!(r.distance(v([9, 0])) < 0.0 && r.distance(v([5, 0])) > 0.0 && r.distance(v([12, 0])) > 0.0);
+    }
+
+    #[test]
+    fn notices_things_without_a_reason_and_broken_paths() {
+        let f = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("AIBuilder/26.4.1/blocks.json");
+        let reg = std::sync::Arc::new(Registry::load(&f).unwrap());
+        let mut m = Map::default();
+        m.change(items(r#"[{"name":"shop","kind":"landmark","purpose":"buy items","at":[[-30,0]],"radius":5},{"name":"dock","kind":"landmark","at":[[30,0]],"radius":5},
+            {"name":"main","kind":"path","points":[[-25,0],[25,0]]},{"name":"stub","kind":"path","points":[[0,0],[0,30]]}]"#), &[]).unwrap();
+        let h = m.check().hints;
+        assert!(h.iter().any(|h| h.starts_with("no purpose given for \"dock\".")), "{h:?}");
+        assert!(h.iter().any(|h| h.contains("\"stub\" ends at (0, 30)")) && !h.iter().any(|h| h.contains("\"main\" ends")), "{h:?}");
+        let go = |code: &str| m.compare(&reg, &crate::run(&reg, &World::default(), &Default::default(), &format!("fill(-60,0,-60,60,0,60,'sand') {code}"), true, std::time::Duration::from_secs(5)).unwrap().world);
+        let lolly = "piece('lolly') fill(40,1,40,49,14,49,'orange_concrete')";
+        assert_eq!(go("fill(5,0,-9,12,0,9,'water') fill(5,1,-1,12,1,1,'oak_slab') piece('kiosk') fill(-9,1,5,-2,12,12,'stone')"), Vec::<String>::new());
+        let bad = go(&format!("fill(5,0,-9,12,0,9,'water') {lolly}"));
+        assert_eq!(bad.len(), 2, "{bad:?}");
+        assert!(bad[0].starts_with("water cuts the path \"main\" for 8 blocks") && bad[1].starts_with("\"lolly\" at (45, 45) is not on the map"), "{bad:?}");
     }
 
     #[test]

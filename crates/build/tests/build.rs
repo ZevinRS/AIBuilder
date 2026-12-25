@@ -211,7 +211,11 @@ fn kit_plants_and_cloth_build() {
             let o = exec(&format!("tree{{x=0,y=0,z=0,kind='{kind}',height={height}}}")).unwrap();
             let (lo, hi) = o.world.bounds().unwrap();
             // All the wood is one piece, touching face to face.
-            let wood = |p: IVec3| at(&o, p.x, p.y, p.z).contains("_wood");
+            let wood = |p: IVec3| {
+                let n = at(&o, p.x, p.y, p.z);
+                // Palm trunks have mud bricks and stairs in them, and dark oak coconuts beside them.
+                (n.contains("_wood") || n.contains("mud_brick") || n.contains("jungle_stairs")) && !n.contains("stripped_dark_oak")
+            };
             let all: Vec<IVec3> = (lo.x..=hi.x).flat_map(|x| (lo.y..=hi.y).flat_map(move |y| (lo.z..=hi.z).map(move |z| IVec3::new(x, y, z)))).filter(|&p| wood(p)).collect();
             let (mut seen, mut next) = (std::collections::HashSet::from([all[0]]), vec![all[0]]);
             while let Some(p) = next.pop() {
@@ -438,4 +442,44 @@ fn biomes_bands_and_snow() {
     let q = Project::open(reg, &dir, "b").unwrap();
     assert!((-30..70).all(|x| (-30..40).all(|z| q.world.biome_at(x, z) == o.world.biome_at(x, z))));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Blocks that stick out alone from a surface, or gaps one block wide in it.
+fn rough(w: &World) -> usize {
+    let cells: Vec<IVec3> = w.sections().flat_map(|(k, s)| (0..4096).filter(|i| s.get(*i) != aib_core::StateId::AIR).map(move |i| k * 16 + aib_core::world::local_pos(i))).collect();
+    let solid = |p: IVec3| w.get(p) != aib_core::StateId::AIR;
+    let sides = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z];
+    cells.iter().flat_map(|p| sides.map(|d| *p + d)).filter(|q| !solid(*q) && [(IVec3::X), (IVec3::Z)].iter().any(|d| solid(*q + *d) && solid(*q - *d))).count()
+}
+
+#[test]
+fn turned_shapes_stay_smooth_and_tidy_cleans() {
+    need_data!();
+    let ball = |deg: i32| exec(&format!("at(0,0,0,{{rotate={deg}}},function() place(shape.ellipsoid(0,0,0,9,7,13),'yellow_concrete') end)")).unwrap().world;
+    let (straight, turned) = (rough(&ball(0)), rough(&ball(35)));
+    assert!(turned <= straight + 4, "{turned} rough spots after turning, {straight} before");
+    let dug = "fill(0,0,0,12,8,8,'stone') fill(5,0,8,5,8,8,'air')";
+    assert!(rough(&exec(dug).unwrap().world) > 0);
+    assert_eq!(rough(&exec(&format!("{dug} tidy{{x1=0,y1=0,z1=0,x2=12,y2=8,z2=9}}")).unwrap().world), 0);
+}
+
+#[test]
+fn supports_meet_what_they_hold_and_ground_blends() {
+    need_data!();
+    let o = exec("fill(-5,0,-5,20,0,5,'stone') place(shape.curve({{-4,6,0},{8,12,0},{19,5,0}},1.5),'yellow_concrete') for x=0,16,4 do support{x=x,z=0,block='white_concrete'} end").unwrap().world;
+    for x in (0..=16).step_by(4) {
+        let first = (1..30).find(|y| o.get(IVec3::new(x, *y, 0)) == aib_core::StateId::AIR);
+        let (reg, top) = (REG.as_ref().unwrap(), first.unwrap());
+        assert_eq!(reg.block(o.get(IVec3::new(x, 1, 0))).short(), "white_concrete");
+        assert_eq!(reg.block(o.get(IVec3::new(x, top - 1, 0))).short(), "yellow_concrete", "gap at {x}, {top}");
+    }
+    let hill = "local l=terrain{x1=-40,z1=-40,x2=40,z2=40,y=10} l:raise{x=0,z=0,r=30,height=12} l:build{top=function(x,z) return x>0 and 'sand' or 'grass_block' end}";
+    let site = "piece('fort') fill(-8,11,-8,8,40,8,'air') fill(-8,10,-8,8,10,8,'cut_sandstone') walls(-8,11,-8,8,15,8,'cut_sandstone')";
+    let cut = exec(&format!("{hill} {site}")).unwrap().world;
+    let done = exec(&format!("{hill} {site} blend{{piece='fort',y=10}}")).unwrap().world;
+    let top = |w: &World, x: i32| (0..40).rev().find(|y| w.get(IVec3::new(x, *y, 0)) != aib_core::StateId::AIR).unwrap();
+    assert!(top(&cut, 9) >= 17, "{}", top(&cut, 9));
+    assert!((9..=11).contains(&top(&done, 9)) && (9..=12).contains(&top(&done, -9)), "{} {}", top(&done, 9), top(&done, -9));
+    let reg = REG.as_ref().unwrap();
+    assert_eq!((reg.block(done.get(IVec3::new(12, top(&done, 12), 0))).short(), reg.block(done.get(IVec3::new(-12, top(&done, -12), 0))).short()), ("sand", "grass_block"));
 }

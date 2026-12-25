@@ -15,7 +15,9 @@ Coordinates: +x east, +y up, +z south. Boxes include both corners. Blocks are wr
 ## Shapes
 `shape.box(x1,y1,z1,x2,y2,z2)`, `shape.sphere(x,y,z,r)`, `shape.ellipsoid(x,y,z,rx,ry,rz)`, `shape.dome(x,y,z,r,[height])`, `shape.cylinder(x,y,z,r,height)`, `shape.cone(x,y,z,r,height,[top_r])`, `shape.torus(x,y,z,major,minor)`, `shape.prism({{x,z},...}, y1, y2)`, `shape.path({{x,y,z,[r]},...}, r)`, `shape.curve(...)` (smooth path).
 
-Combine: `a:union(b,[blend])`, `a:subtract(b,[blend])`, `a:intersect(b)`, `a:shell([thickness])`, `a:move(x,y,z)`, `a:rotate("x"|"y"|"z", degrees, [cx,cy,cz])`. `blend` rounds the join by that many blocks. Positions and sizes can be fractions: a 10-wide circle has centre x+0.5 and radius 4.5.
+`tidy{piece="duck"}`, or `tidy{x1,y1,z1,x2,y2,z2}`, cleans up a rough surface: it fills one-wide grooves and takes off one-wide ridges and bumps. Use it on organic things that look ragged, not on buildings or fine detail.
+
+Combine: `a:union(b,[blend])`, `a:subtract(b,[blend])`, `a:intersect(b)`, `a:shell([thickness])` (hollow without holes, unlike subtracting a slightly smaller shape), `a:move(x,y,z)`, `a:rotate("x"|"y"|"z", degrees, [cx,cy,cz])`. `blend` rounds the join by that many blocks. Positions and sizes can be fractions: a 10-wide circle has centre x+0.5 and radius 4.5.
 
 ## Block choices
 Anywhere a block goes:
@@ -33,7 +35,7 @@ Use the `waxed_` form of copper blocks, so they keep their color. Leave it off o
 ## Reuse
 `at(x,y,z, {rotate=90, mirror=true}, function() ... end)` runs with a new origin; rotation is clockwise from above, and stairs, signs and the rest turn too. Nests freely. Write a part once around (0,0,0), then stamp it.
 
-`rotate` takes any angle, so repeated statues, boulders, boats and tents need not all face along the grid. Angles that are not a multiple of 90 suit solid shapes about 6 blocks wide or more; thin walls and rows of stairs come out jagged. Inside them the build cannot be read, entities are not allowed, and air only carves the part itself.
+`rotate` takes any angle, so repeated statues, boulders, boats and tents need not all face along the grid. Shapes made with `place` stay smooth at every angle. Boxes, thin walls and rows of stairs come out jagged unless the angle is a multiple of 90, so build turned statues, boats and boulders from `shape` functions. Inside them the build cannot be read, entities are not allowed, and air only carves the part itself.
 
 Whatever one `at()` or saved function places counts as one object. If it goes partly through something already built, the result says which blocks it cut into and pictures them. Move the object, or restore the blocks it damaged.
 
@@ -46,11 +48,15 @@ Save anything you will use in more than one script with the build tool's `functi
 Check work in the normal style: it is exact, and dramatic light hides mistakes. Once a build is done, or when the user wants a nice picture, use `render` with `style="sunny"` (open sky) or `style="studio"` (plain backdrop and reflecting floor, good for props and statues). `sun=[direction, height]`: height 10 for golden hour, -30 for night, which shows off lanterns and lit windows. One large view from an `eye:` position usually looks best.
 
 ## Ready-made parts
+These are a starting point, not the finished thing. Compare each with the closest reference, then vary its size, materials and shape and dress it. A tree gets roots, fruit, vines or ground cover; an awning gets goods, a sign and a lantern. Things you repeat with your own function are seen most often, so give that function more care than a one-off: picture one close up, refine it, and only then place the rest with varied sizes, angles and colors.
+
 Each takes a table; only the options shown before `|` are required. Use them for the bulk of the shape, then add your own detail. A material is any family name such as `"dark_oak"` or `"stone_brick"`, or a mix such as `{dark_oak=3, spruce=1}`; stairs and slabs are found for you.
 - `curved_roof{x1,x2,z1,z2,y,block | trim, gable, height, overhang=2, ends=1, ridge="x"|"z", ribs=3, shape="flare"|"swell"|"straight"}` steep near the ridge and shallow at the eaves. `y` is the top row of the walls. `trim` frames the gable ends and ridge. Returns the y of the ridge.
 - `spire{x,y,z,r,block | height, trim, sides="round"|"square"|"octagon", overhang=1, shape, finial={"stone_brick_wall","waxed_lightning_rod"}}` for towers and turrets. `y` is the top row of the walls. Returns the y of the tip.
 - `surface{x1,x2,z1,z2,block,height=function(x,z) return y end | thickness=1}` turns any height formula into stairs and slabs: hills, domed or sagging roofs, tents. Halves give slabs, nil leaves a gap. `block` may be a function of x,z for patterns.
 - `awning{x1,x2,z1,z2,y,facing | colors={"mangrove","birch"}, stripe=1, drop, hem=true, post, ground}` slopes from `y` at the wall towards `facing`.
+- `parasol{x,y,z | r=3, height, rise, colors={"red_wool","white_wool"}, segments=8, post="birch_fence"}` an umbrella with no gaps, standing at `y`.
+- `support{x,z | y, block="oak_fence", width=1, foot, cap}` a post from the ground up to whatever is above it. Use it for slides, piers, balconies and anything raised, after the thing it holds, so no post stops short.
 - `canopy{x1,x2,z1,z2,y | height=4, colors, stripe=2, sag, lift, post="spruce_fence"}` cloth on four posts standing at `y`.
 - `tree{x,y,z | kind="round"|"pads"|"birch"|"acacia"|"jungle"|"conifer"|"palm"|"mushroom"|"dead", height, spread, lean=0..0.8, log, leaves, tufts, snow=false, seed}` `jungle` is a giant with tall roots, best from 24 high. `mushroom` takes its cap from `leaves`, such as `brown_mushroom_block`. `snow=true` dusts the leaves. `y` is the first block above ground. `lean` is how far the top moves sideways as a share of the height: 0.4 is a normal palm. Trunks stop at anything built, and say so. Every position gives a different tree; inside `at`, pass a `seed`. `pads` has separate flat clumps with hanging strands.
 - `swirl{x,y,z,r | block={...}, spark, arms=3, turns=1, depth=0, width, gaps, hole, upright=true, seed}` spiral of torn strands for portals and magic. `depth` makes it a funnel; `upright` stands it up facing north and south.
@@ -81,6 +87,10 @@ Scenery, all of which stops at anything built:
 - `scatter{x1,x2,z1,z2,count | gap=4, on="grass_block", clump=0.6, flat=1, above, below, avoid=function(x,z) return true end}` finds spots: `for _, p in scatter{...} do tree{x=p.x,y=p.y,z=p.z, height=10+p.r*8} end`. `p.r` is a random 0 to 1.
 - Any shape takes `:rough(blocks, [scale], [seed])` for an uneven, natural surface.
 
+Fit every building into its ground. Digging a square hole or standing it on a square platform makes it look pasted in. After placing it, `blend{piece="fort", y=20}` reshapes the land around it so it runs into the building at `y`, the top ground block, whether that means cutting a hill back or filling a slope up. The site can also be `x1,z1,x2,z2` or `x,z,r`. `reach` is how far it spreads, and is worked out from the height when left out. Afterwards add what gathers at an edge: grass, stones, drifts of sand against a wall, a worn path to the door.
+
+`land:build{top=function(x,z,y) return "sand" end}` chooses the surface column by column.
+
 ## Landscape themes
 Give every landscape one clear theme, or a few with their own areas. Biomes set the colour of grass, leaves and water: `biome("savanna")` covers everything, and `biome("swamp", {x=0,z=0,r=40,rough=8})` takes any area the land tools do. Edges blend by themselves. Set one whenever the ground is not ordinary green meadow.
 `bands{{4,"brown_terracotta"},{1,"white_terracotta"}, wander=1}` is a rock with level layers that line up across the whole map, from the bottom up.
@@ -107,9 +117,17 @@ Once a plan is drawn with the blueprint tool, scripts can use it, so nothing has
 - `raise_plan{| walls="stone_bricks", floors="oak_planks", stairs, doors="oak_door", yard="grass_block", only="ground"}` builds floors, walls, doorways and stairs exactly as planned. Without `doors`, doorways stay open. `only` limits it to one floor. The roof, ceilings above the top floor and everything else are yours to add.
 - `plan.rooms["shop"]` has `x1,z1,x2,z2` (walls included), `y` (floor blocks) and `top` (last block below the ceiling). `plan.doors` and `plan.stairs` list positions: `for _, d in plan.doors do local x, z = d.cells[1][1], d.cells[1][2] ... end`.
 
+## A layout with a reason
+A map is not better for having more on it. Before adding something, answer three questions: what do players do there, how do they get there, and what does it belong to?
+- **Places** people go to get a path that arrives at an entrance, with room to stand. Few and strong beats many: 5 to 8 on a 300-block map.
+- **Set dressing** gives a path nothing to lead to, so it gets none. Group it beside a place or along a route where it tells the same story: balls and towels by the volleyball court, not alone on a hill. A giant prop with no use is either given one (a lookout, a parkour, a shop inside) or left out.
+- **Paths** form one connected network from the spawn. Each ends at something, and is carried over water by a bridge or pier that joins the path on land.
+- **Empty ground** is fine. Fill it with terrain and planting that suit the place, not with another object.
+- If a gap bothers you late in the build, enrich the nearest place instead of inventing a new one.
+
 ## From the map
 Once a layout is drawn with the map tool, scripts read positions from it, so moving something on the map moves it everywhere.
-- `map["castle"]` has `x,z` (its middle), `x1,z1,x2,z2`, and whatever it was given: `at`, `radius`, `size`, `points`, `width`, `height`, `y`, `facing`. `for _, p in map["palms"].at do tree{x=p[1], y=ground(p[1],p[2])+1, z=p[2], kind="palm"} end`
+- `map["castle"]` has `x,z` (its middle), `x1,z1,x2,z2`, and whatever it was given: `purpose`, `at`, `radius`, `size`, `points`, `width`, `height`, `y`, `facing`. `for _, p in map["palms"].at do tree{x=p[1], y=ground(p[1],p[2])+1, z=p[2], kind="palm"} end`
 - `on_map(name, x, z, [margin])` tells whether a spot lies in it, or within `margin` blocks: `not on_map("main path", x, z, 2)` keeps scattered grass off the path.
 
 Build each thing in a `piece` of the same name. The app then says when it leaves its place, grows too tall, or covers something that should stay clear.

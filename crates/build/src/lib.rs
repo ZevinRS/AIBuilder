@@ -20,7 +20,9 @@ pub mod plan;
 pub mod project;
 pub mod script;
 pub mod shape;
+pub mod seams;
 pub mod terrain;
+pub mod tidy;
 
 
 pub use project::Project;

@@ -54,6 +54,10 @@ pub fn find(reg: &Registry, was: &World, now: &World, any_size: bool) -> Vec<Cut
                 }
                 let names = (reg.block(old).short(), reg.block(new).short());
                 let at = key * 16 + local_pos(i);
+                // A sheet of glass stands for water, and things may float in it.
+                if names.0.ends_with("stained_glass") && [IVec3::X, IVec3::Z].iter().all(|d| was.get(at + *d) == old && was.get(at - *d) == old) {
+                    return None;
+                }
                 (firm(reg, old) && !terrain(names.0) && material(names.0) != material(names.1)).then_some((at, Cut { at, old, new }))
             })
         })

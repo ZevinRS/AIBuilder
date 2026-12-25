@@ -75,6 +75,15 @@ struct Frame {
     turn: Turn,
 }
 
+/// Shapes keep their exact form when turned, so they are drawn a second time at their final angle.
+/// Everything else is turned block by block from the straight copy.
+struct Spin {
+    m: DMat3,
+    turned: World,
+    /// The straight copy when the turned one last matched it.
+    synced: World,
+}
+
 struct Ctx {
     limits: Limits,
     reg: Arc<Registry>,
@@ -104,6 +113,8 @@ struct Ctx {
     guards: Vec<Guard>,
     /// How deep inside turns that are not a multiple of 90 degrees.
     free: usize,
+    /// The turned copy of what is being made, inside such a turn.
+    spin: Option<Spin>,
     /// Lowest and highest y that may hold blocks.
     tall: Option<(i32, i32)>,
     masks: HashMap<String, Rc<Mask>>,
@@ -232,8 +243,42 @@ impl Ctx {
         self.touch(q, q, 1);
     }
 
-    /// Fills a shape given in world coordinates. Sections are worked out in parallel.
-    fn place(&mut self, shape: &Shape, brush: &Palette, mask: Option<&Mask>) -> mlua::Result<u64> {
+    /// Brings the turned copy up to date.
+    fn sync_spin(&mut self) -> mlua::Result<()> {
+        let Some(s) = &mut self.spin else { return Ok(()) };
+        self.world.piece_names().for_each(|n| {
+            s.turned.add_piece(n);
+        });
+        s.turned.piece = self.world.piece;
+        turn_blocks(&self.world, &s.synced, &mut s.turned, s.m)?;
+        s.synced = self.world.clone();
+        Ok(())
+    }
+
+    fn place(&mut self, shape: &Arc<Shape>, brush: &Palette, mask: Option<&Mask>) -> mlua::Result<u64> {
+        // Flat sides look the same either way, and single blocks must not fall between two places.
+        let flat = |s: &Shape| matches!(s, Shape::Box { .. });
+        let boxy = flat(shape) || matches!(&**shape, Shape::Transform { shape, .. } if flat(shape));
+        if self.spin.is_none() || boxy {
+            return self.carve(shape, brush, mask, None);
+        }
+        self.sync_spin()?;
+        let n = self.carve(shape, brush, mask, None)?;
+        let mut spin = self.spin.take().unwrap();
+        let kept = (self.bounds, self.placed, self.tall, std::mem::take(&mut self.pins), std::mem::take(&mut self.dry));
+        std::mem::swap(&mut self.world, &mut spin.turned);
+        let turned = shape.transformed(Mat4::from_mat3(spin.m.as_mat3()));
+        let r = self.carve(&turned, brush, mask, Some(spin.m.transpose()));
+        std::mem::swap(&mut self.world, &mut spin.turned);
+        (self.bounds, self.placed, self.tall, self.pins, self.dry) = kept;
+        spin.synced = self.world.clone();
+        self.spin = Some(spin);
+        r.map(|_| n)
+    }
+
+    /// Fills a shape given in world coordinates. Sections are worked out in parallel. `back` turns
+    /// positions to where the block is looked up.
+    fn carve(&mut self, shape: &Shape, brush: &Palette, mask: Option<&Mask>, back: Option<DMat3>) -> mlua::Result<u64> {
         let (lo, hi) = shape.bounds();
         if !(lo.is_finite() && hi.is_finite()) || lo.cmpgt(hi).any() {
             return Ok(0);
@@ -261,7 +306,7 @@ impl Ctx {
                     }
                     let i = local_index(p);
                     if mask.is_none_or(|m| m.has(sec.map_or(StateId::AIR, |s| s.get(i)))) {
-                        out.push((i as u16, brush.pick(p)));
+                        out.push((i as u16, brush.pick(back.map_or(p, |b| (b * p.as_dvec3()).round().as_ivec3()))));
                     }
                 }
                 (!out.is_empty()).then_some((key, out))
@@ -464,12 +509,35 @@ impl UserData for LuaLand {
             }
             Ok(())
         });
+        // Used by blend: the site is a list of x, z, x, z and so on.
+        m.add_method_mut("meet", |_, s, (columns, y, reach, seed): (Vec<i32>, f32, Option<f32>, u32)| {
+            let site: FxHashSet<(i32, i32)> = columns.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
+            let n = s.land.meet(&|x, z| site.contains(&(x, z)), y, reach, seed);
+            let c = s.ctx.borrow();
+            s.land.keep_skin(&c.reg, &c.world, &|p| c.to_world(p));
+            Ok(n)
+        });
         m.add_method("height", |_, s, (x, z): (f64, f64)| Ok(s.land.height(whole(x), whole(z)).map(|h| h.round())));
         m.add_method("slope", |_, s, (x, z): (f64, f64)| Ok(s.land.index(whole(x), whole(z)).map(|i| s.land.slope(i))));
         m.add_method("build", |lua, s, t: Option<Table>| {
             let t = t.map_or_else(|| lua.create_table(), Ok)?;
+            let mut skinned = None;
+            if let Value::Function(f) = t.get::<Value>("top")? {
+                let mut land = s.land.clone();
+                for i in (0..land.h.len()).filter(|&i| s.land.h[i].is_finite()) {
+                    let p = land.point(i);
+                    let v: Value = f.call((p.x, p.y, land.h[i].round()))?;
+                    if !v.is_nil() {
+                        let at = s.ctx.borrow().to_world(IVec3::new(p.x as i32, land.h[i].round() as i32, p.y as i32));
+                        land.skin[i] = fixed(&s.ctx, &v)?.pick(at);
+                    }
+                }
+                skinned = Some(land);
+            }
+            let land = skinned.as_ref().unwrap_or(&s.land);
             let block = |k: &str, or: &str| -> mlua::Result<Palette> {
                 match t.get::<Value>(k)? {
+                    Value::Function(_) if k == "top" => Palette::parse(&s.ctx.borrow().reg, or).map_err(err),
                     Value::Nil => Palette::parse(&s.ctx.borrow().reg, or).map_err(err),
                     v => fixed(&s.ctx, &v),
                 }
@@ -510,7 +578,7 @@ impl UserData for LuaLand {
             (c.pinning, c.drying) = (false, false);
             let (reg, origin, turn) = (c.reg.clone(), c.frame().origin, c.frame().turn);
             let site = Site { reg: &reg, origin, turn, may: &s.may };
-            let Some((n, lo, hi)) = s.land.build(&mut c.world, &site, &cover) else { return Ok(0) };
+            let Some((n, lo, hi)) = land.build(&mut c.world, &site, &cover) else { return Ok(0) };
             c.touch(lo, hi, n);
             c.grown = Some(c.world.clone());
             Ok(n)
@@ -569,6 +637,7 @@ fn place(ctx: &Shared, shape: Arc<Shape>, block: &Value, opts: Option<Table>) ->
             c.place(&shape, &p, mask.as_deref())
         }
         Brush::Call(f) => {
+            // Blocks chosen one at a time are turned with the rest, block by block.
             let (lo, hi) = shape.bounds();
             let mut n = 0;
             for p in iter_box(lo.floor().as_ivec3(), hi.ceil().as_ivec3()) {
@@ -625,6 +694,13 @@ pub fn run(reg: &Arc<Registry>, world: &World, setup: &Setup, code: &str, auto_c
     after.piece = 0;
     let mut notes: Vec<String> = c.guards.iter().filter_map(|g| g.enforce(&mut after)).collect();
     notes.extend(leftovers(reg, &after, &c.swapped));
+    if c.grown.is_none() {
+        let banks = crate::seams::find(reg, world, &after);
+        if let Some(b) = banks.first() {
+            let more = if banks.len() > 1 { format!(", and {} more like it", banks.len() - 1) } else { String::new() };
+            notes.push(format!("The ground ends in a straight bank {} long and {} tall at {}{more}, so it looks cut out or pasted in. Ease it into its surroundings with blend{{...}}, or cover it with a wall or rocks if it is meant.", b.long, b.tall, b.at));
+        }
+    }
     let mut cuts = std::mem::take(&mut c.cuts);
     cuts.extend(cuts::find(reg, world, &after, false));
     tick("cuts");
@@ -694,6 +770,7 @@ impl Ctx {
             drying: false,
             guards: vec![],
             free: 0,
+            spin: None,
             tall: None,
             masks: HashMap::new(),
             swapped: vec![],
@@ -791,40 +868,10 @@ fn object(ctx: &Shared, f: impl FnOnce() -> mlua::Result<MultiValue>) -> mlua::R
     r
 }
 
-/// Runs `f` on an empty grid, then turns what it placed by any angle and adds it to the build.
-fn free_turn(ctx: &Shared, o: IVec3, turn: Turn, degrees: f64, f: &Function) -> mlua::Result<MultiValue> {
-    let (world, frames, bounds, placed, pins, dry, tall) = {
-        let mut c = ctx.borrow_mut();
-        if c.bench.is_some() {
-            return Err(mlua::Error::runtime("at places blocks; in a model use group{rotate=...}"));
-        }
-        if c.free > 3 {
-            return Err(mlua::Error::runtime("at is nested too deeply"));
-        }
-        c.free += 1;
-        let blank = c.world.blank();
-        let frame = vec![Frame { origin: IVec3::ZERO, turn: Turn::default() }];
-        (std::mem::replace(&mut c.world, blank), std::mem::replace(&mut c.frames, frame), c.bounds.take(), c.placed, std::mem::take(&mut c.pins), std::mem::take(&mut c.dry), c.tall.take())
-    };
-    let r = f.call::<MultiValue>(());
-    let mut c = ctx.borrow_mut();
-    let made = std::mem::replace(&mut c.world, world);
-    c.free -= 1;
-    (c.frames, c.bounds, c.placed, c.pins, c.dry, c.tall) = (frames, bounds, placed, pins, dry, tall);
-    (c.pinning, c.drying) = (false, false);
-    let r = r?;
-    if made.entities().next().is_some() {
-        return Err(mlua::Error::runtime("entities cannot go inside a turn that is not a multiple of 90. Place them outside at(); place_model takes any angle itself"));
-    }
-    let Some((lo, hi)) = made.bounds() else { return Ok(r) };
-
-    let outer = c.frame().turn;
-    let base = c.to_world(o);
-    let col = |v: IVec3| outer.pos(v).as_dvec3();
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    let spin = DMat3::from_cols(DVec3::new(cos, 0.0, sin), DVec3::Y, DVec3::new(-sin, 0.0, cos));
-    let flip = DMat3::from_diagonal(DVec3::new(if turn.mirror { -1.0 } else { 1.0 }, 1.0, 1.0));
-    let m = DMat3::from_cols(col(IVec3::X), col(IVec3::Y), col(IVec3::Z)) * spin * flip;
+/// Copies what changed between two grids into the turned one, block by block.
+fn turn_blocks(made: &World, synced: &World, turned: &mut World, m: DMat3) -> mlua::Result<()> {
+    let keys = made.changed_sections(synced);
+    let Some((lo, hi)) = keys.iter().map(|k| (*k, *k)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).map(|(a, b)| (a * SIZE, b * SIZE + SIZE - 1)) else { return Ok(()) };
     let back = m.transpose();
     let near = |v: DVec3| (v + 0.5).floor().as_ivec3();
     let ends: Vec<DVec3> = [lo.x, hi.x].into_iter().flat_map(|x| [lo.z, hi.z].map(|z| m * DVec3::new(x as f64, 0.0, z as f64))).collect();
@@ -834,30 +881,31 @@ fn free_turn(ctx: &Shared, o: IVec3, turn: Turn, degrees: f64, f: &Function) -> 
     if size.x * size.z * (hi.y - lo.y + 1) as i64 > 60_000_000 {
         return Err(mlua::Error::runtime("that is too large to turn by an angle that is not a multiple of 90"));
     }
-    let mut count: FxHashMap<StateId, u32> = FxHashMap::default();
-    for (_, sec) in made.sections() {
-        (0..4096).map(|i| sec.get(i)).filter(|s| *s != StateId::AIR).for_each(|s| *count.entry(s).or_default() += 1);
-    }
+    let changed = |q: IVec3| made.get(q) != synced.get(q);
     // Look up each target column, so nothing has holes.
     let mut stamp: Vec<(IVec3, IVec3)> = vec![];
     let mut taken: FxHashMap<(i32, i32), IVec3> = FxHashMap::default();
     let mut used: FxHashSet<(i32, i32)> = FxHashSet::default();
-    for t in iter_box(a, b) {
+    for t in iter_box(a.with_y(0), b.with_y(0)) {
         let q = near(back * t.as_dvec3());
         if q.x >= lo.x && q.x <= hi.x && q.z >= lo.z && q.z <= hi.z {
             taken.insert((t.x, t.z), q);
             used.insert((q.x, q.z));
-            stamp.extend((lo.y..=hi.y).map(|y| IVec3::new(q.x, y, q.z)).filter(|q| made.get(*q) != StateId::AIR).map(|q| (IVec3::new(t.x, q.y, t.z), q)));
+            stamp.extend((lo.y..=hi.y).map(|y| IVec3::new(q.x, y, q.z)).filter(|q| changed(*q)).map(|q| (IVec3::new(t.x, q.y, t.z), q)));
         }
     }
+    let mut count: FxHashMap<StateId, u32> = FxHashMap::default();
+    for (_, sec) in made.sections() {
+        (0..4096).map(|i| sec.get(i)).filter(|s| *s != StateId::AIR).for_each(|s| *count.entry(s).or_default() += 1);
+    }
     // Columns that were missed may hold an eye, a post or a tip. Those matter more than what is around them.
-    for q in iter_box(IVec3::new(lo.x, 0, lo.z), IVec3::new(hi.x, 0, hi.z)).filter(|q| !used.contains(&(q.x, q.z))) {
+    for q in iter_box(lo.with_y(0), hi.with_y(0)).filter(|q| !used.contains(&(q.x, q.z))) {
         let t = near(m * q.as_dvec3());
         let there = taken.get(&(t.x, t.z));
         for y in lo.y..=hi.y {
             let q = IVec3::new(q.x, y, q.z);
             let s = made.get(q);
-            if s == StateId::AIR {
+            if s == StateId::AIR || !changed(q) {
                 continue;
             }
             let other = there.map_or(StateId::AIR, |o| made.get(IVec3::new(o.x, y, o.z)));
@@ -867,17 +915,71 @@ fn free_turn(ctx: &Shared, o: IVec3, turn: Turn, degrees: f64, f: &Function) -> 
             }
         }
     }
+    let piece = turned.piece;
+    for (t, q) in stamp {
+        turned.piece = made.section(section_of(q)).map_or(piece, |s| s.piece(local_index(q)));
+        turned.set(t, made.get(q));
+        if let Some(v) = made.block_entity(q) {
+            turned.set_block_entity(t, Some((**v).clone()));
+        }
+    }
+    turned.piece = piece;
+    Ok(())
+}
+
+/// Runs `f` on an empty grid, then turns what it placed by any angle and adds it to the build.
+fn free_turn(ctx: &Shared, o: IVec3, turn: Turn, degrees: f64, f: &Function) -> mlua::Result<MultiValue> {
+    let (world, frames, bounds, placed, pins, dry, tall, spin) = {
+        let mut c = ctx.borrow_mut();
+        if c.bench.is_some() {
+            return Err(mlua::Error::runtime("at places blocks; in a model use group{rotate=...}"));
+        }
+        if c.free > 3 {
+            return Err(mlua::Error::runtime("at is nested too deeply"));
+        }
+        c.free += 1;
+        let blank = c.world.blank();
+        let outer = c.frame().turn;
+        let col = |v: IVec3| outer.pos(v).as_dvec3();
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let spin = DMat3::from_cols(DVec3::new(cos, 0.0, sin), DVec3::Y, DVec3::new(-sin, 0.0, cos));
+        let flip = DMat3::from_diagonal(DVec3::new(if turn.mirror { -1.0 } else { 1.0 }, 1.0, 1.0));
+        let m = DMat3::from_cols(col(IVec3::X), col(IVec3::Y), col(IVec3::Z)) * spin * flip;
+        let spin = c.spin.replace(Spin { m, turned: blank.clone(), synced: blank.clone() });
+        let frame = vec![Frame { origin: IVec3::ZERO, turn: Turn::default() }];
+        (std::mem::replace(&mut c.world, blank), std::mem::replace(&mut c.frames, frame), c.bounds.take(), c.placed, std::mem::take(&mut c.pins), std::mem::take(&mut c.dry), c.tall.take(), spin)
+    };
+    let r = f.call::<MultiValue>(());
+    let mut c = ctx.borrow_mut();
+    let synced = c.sync_spin();
+    let made = std::mem::replace(&mut c.world, world);
+    let turned = std::mem::replace(&mut c.spin, spin).unwrap().turned;
+    c.free -= 1;
+    (c.frames, c.bounds, c.placed, c.pins, c.dry, c.tall) = (frames, bounds, placed, pins, dry, tall);
+    (c.pinning, c.drying) = (false, false);
+    let r = r?;
+    synced?;
+    if made.entities().next().is_some() {
+        return Err(mlua::Error::runtime("entities cannot go inside a turn that is not a multiple of 90. Place them outside at(); place_model takes any angle itself"));
+    }
+    let outer = c.frame().turn;
+    let base = c.to_world(o);
     let reg = c.reg.clone();
     let whole = outer.after(turn);
     // Signs, banners and heads turn in finer steps.
     let quarter = (degrees / 90.0).round() * 90.0;
     let fine = ((degrees - quarter) / 22.5).round() as i32 * if outer.mirror { -1 } else { 1 };
-    let names: Vec<String> = made.piece_names().map(String::from).collect();
+    let names: Vec<String> = turned.piece_names().map(String::from).collect();
     let ids: Vec<u8> = names.iter().map(|n| c.world.add_piece(n).unwrap_or(0)).collect();
     let piece = c.world.piece;
-    for (t, q) in stamp {
-        let t = t + base;
-        let mut s = whole.state(&reg, made.get(q));
+    let mut keys: Vec<IVec3> = turned.sections().map(|(k, _)| k).collect();
+    keys.sort_by_key(|k| (k.y, k.z, k.x));
+    for q in keys.into_iter().flat_map(|k| (0..4096).map(move |i| k * SIZE + aib_core::world::local_pos(i))) {
+        if turned.get(q) == StateId::AIR {
+            continue;
+        }
+        let t = q + base;
+        let mut s = whole.state(&reg, turned.get(q));
         let old = c.world.get(t);
         if reg.block(s).is("LeavesBlock") && old != StateId::AIR && !reg.info(old).replaceable {
             continue;
@@ -885,10 +987,10 @@ fn free_turn(ctx: &Shared, o: IVec3, turn: Turn, degrees: f64, f: &Function) -> 
         if let Some(v) = reg.get(s, "rotation").and_then(|v| v.parse::<i32>().ok()) {
             s = reg.with(s, "rotation", &(v + fine).rem_euclid(16).to_string()).unwrap_or(s);
         }
-        c.world.piece = made.section(section_of(q)).map_or(piece, |sec| ids[sec.piece(local_index(q)) as usize]);
+        c.world.piece = turned.section(section_of(q)).map_or(piece, |sec| ids[sec.piece(local_index(q)) as usize]);
         c.world.set(t, s);
         c.pin(t);
-        if let Some(v) = made.block_entity(q) {
+        if let Some(v) = turned.block_entity(q) {
             c.world.set_block_entity(t, Some((**v).clone()));
         }
         c.touch(t, t, 1);
@@ -1126,6 +1228,42 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
             }
         }
         Ok((None, None))
+    });
+    // Columns in which a piece has blocks between two heights.
+    def!(g, "columns_of", c, move |_, (name, low, high): (String, i32, i32)| {
+        let mut c = c.borrow_mut();
+        if c.free > 0 || c.frame().turn != Turn::default() || c.frame().origin != IVec3::ZERO {
+            return Err(mlua::Error::runtime("use this outside at()"));
+        }
+        let c = &mut *c;
+        let id = c.world.find_piece(&name).ok_or_else(|| mlua::Error::runtime(format!("there is no piece \"{name}\"")))?;
+        let mut out: Vec<(i32, i32)> = c.world.sections().filter(|(k, _)| k.y * SIZE <= high && k.y * SIZE + 15 >= low).flat_map(|(k, s)| {
+            (0..4096).filter(move |&i| s.get(i) != StateId::AIR && s.piece(i) == id).map(move |i| k * SIZE + aib_core::world::local_pos(i))
+        }).filter(|p| p.y >= low && p.y <= high).map(|p| (p.x, p.z)).collect();
+        out.sort_unstable();
+        out.dedup();
+        Ok(out.into_iter().flat_map(|(x, z)| [x, z]).collect::<Vec<i32>>())
+    });
+    def!(g, "tidy", c, move |_, t: Table| {
+        let only = mask(&c, &Some(t.clone()))?;
+        let passes = opt(&t, "passes", 3u32)?.clamp(1, 8);
+        let mut c = c.borrow_mut();
+        let c = &mut *c;
+        let piece = t.get::<Option<String>>("piece")?.map(|n| c.world.find_piece(&n).ok_or_else(|| mlua::Error::runtime(format!("there is no piece \"{n}\"")))).transpose()?;
+        let area = if t.contains_key("x1")? {
+            let v = |k: &str| t.get::<f64>(k);
+            let (a, b) = cube([v("x1")?, v("y1")?, v("z1")?, v("x2")?, v("y2")?, v("z2")?]);
+            let (a, b) = (c.to_world(a), c.to_world(b));
+            Some((a.min(b), a.max(b)))
+        } else {
+            None
+        };
+        if piece.is_none() && area.is_none() {
+            return Err(mlua::Error::runtime("tidy needs piece=\"name\", or x1,y1,z1,x2,y2,z2"));
+        }
+        let (n, lo, hi) = crate::tidy::tidy(&c.reg, &mut c.world, piece, area, only.as_deref(), passes);
+        c.touch(lo, hi, n);
+        Ok(n)
     });
     def!(g, "lock", c, move |_, (name, o): (String, Option<Table>)| {
         let above = o.map(|o| o.get::<Option<i32>>("above")).transpose()?.flatten().unwrap_or(0).clamp(0, 64);

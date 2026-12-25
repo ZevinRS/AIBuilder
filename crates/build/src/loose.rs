@@ -94,7 +94,8 @@ fn slip(reg: &Registry, world: &World, p: IVec3) -> Option<String> {
         return None;
     }
     // Stone is often mixed on purpose, but timber in a roof of something else is a post that came through.
-    let timber = ["_log", "_wood", "_planks", "_stem", "_hyphae"].iter().any(|e| b.short().ends_with(e));
+    // Bark on every side means a tree trunk, where steps of other woods are part of it.
+    let timber = ["_log", "_planks", "_stem"].iter().any(|e| b.short().ends_with(e));
     if !timber || get(p - IVec3::Y) != s {
         return None;
     }

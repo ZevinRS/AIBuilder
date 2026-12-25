@@ -210,6 +210,38 @@ pub fn interior(app: &mut App, floors: &[crate::inside::Floor]) -> Result<RgbaIm
     Ok(out)
 }
 
+/// The edges of the shape that boxes make together, so blocks side by side share one outline.
+fn edges(marks: &[(IVec3, IVec3)]) -> Vec<(IVec3, IVec3)> {
+    let mut cells = std::collections::HashSet::new();
+    let mut out = vec![];
+    for (a, b) in marks {
+        let size = (*b - *a + 1).as_i64vec3();
+        if size.element_product() > 30_000 {
+            // Too large to go through block by block.
+            let corner = |i: i32| *a + IVec3::new(i & 1, i >> 1 & 1, i >> 2) * (*b - *a + 1);
+            out.extend((0..8).flat_map(|i| [1, 2, 4].into_iter().filter(move |d| i & d == 0).map(move |d| (i, i | d))).map(|(i, j)| (corner(i), corner(j))));
+        } else {
+            cells.extend(aib_core::world::iter_box(*a, *b));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    for c in &cells {
+        for (along, u, v) in [(IVec3::X, IVec3::Y, IVec3::Z), (IVec3::Y, IVec3::X, IVec3::Z), (IVec3::Z, IVec3::X, IVec3::Y)] {
+            for p in [*c, *c + u, *c + v, *c + u + v] {
+                if !seen.insert((p, along)) {
+                    continue;
+                }
+                // The four blocks around this edge. Two side by side make a flat face, which needs no line.
+                let [a, b, c, d] = [p, p - u, p - v, p - u - v].map(|q| cells.contains(&q));
+                if (a ^ b ^ c ^ d) || (a && d && !b && !c) || (b && c && !a && !d) {
+                    out.push((p, p + along));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Close views of single spots, three to a row, with the flagged ones outlined.
 pub fn closeups(app: &mut App, world: &World, spots: &[crate::checks::Spot]) -> Result<RgbaImage> {
     let (w, h) = (480, 360);
@@ -224,12 +256,9 @@ pub fn closeups(app: &mut App, world: &World, spots: &[crate::checks::Spot]) -> 
         let cam = Camera { eye: s.eye, target: (a + b) / 2.0, up: Vec3::Y, projection: aib_render::camera::Projection::Perspective { fov: 65.0 } };
         let mut img = app.gpu.as_ref().unwrap().lock().unwrap().render(&cam, w, h, SKY)?;
         let matrix = cam.matrix(w as f32 / h as f32);
-        for (a, b) in s.marks.iter().take(80).map(|m| (m.0.as_vec3(), m.1.as_vec3() + 1.0)) {
-            let corner = |i: usize| project(matrix, Vec3::new([a.x, b.x][i & 1], [a.y, b.y][i >> 1 & 1], [a.z, b.z][i >> 2]), w, h);
-            for (p, q) in (0..8).flat_map(|i| [1, 2, 4].into_iter().filter(move |d| i & d == 0).map(move |d| (i, i | d))) {
-                if let (Some(p), Some(q)) = (corner(p), corner(q)) {
-                    line(&mut img, p, q, [255, 40, 40]);
-                }
+        for (p, q) in edges(&s.marks) {
+            if let (Some(p), Some(q)) = (project(matrix, p.as_vec3(), w, h), project(matrix, q.as_vec3(), w, h)) {
+                line(&mut img, p, q, [255, 40, 40]);
             }
         }
         let p = s.marks.first().unwrap_or(&s.area).0;
@@ -369,5 +398,21 @@ impl Font {
                 cx += self.advance(c) * scale;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neighbours_share_an_outline() {
+        let one = |x: i32, y: i32| (IVec3::new(x, y, 0), IVec3::new(x, y, 0));
+        assert_eq!(edges(&[one(0, 0)]).len(), 12);
+        // Two in a row: a 2x1x1 box, its long edges in two pieces each.
+        assert_eq!(edges(&[one(0, 0), one(1, 0)]).len(), 16);
+        assert_eq!(edges(&[one(0, 0), one(5, 0)]).len(), 24);
+        // An L keeps its inner corner.
+        assert_eq!(edges(&[one(0, 0), one(1, 0), one(0, 1)]).len(), 22);
     }
 }
