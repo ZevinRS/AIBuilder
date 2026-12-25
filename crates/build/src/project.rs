@@ -24,6 +24,8 @@ pub struct Project {
     pub checkpoints: Vec<Step>,
     /// Texture values of custom heads by name.
     pub heads: HashMap<String, String>,
+    /// Only blocks players can obtain may be placed.
+    pub survival: bool,
     pub path: PathBuf,
 }
 
@@ -35,6 +37,8 @@ struct File {
     sections: Vec<FileSection>,
     #[serde(default)]
     heads: HashMap<String, String>,
+    #[serde(default)]
+    survival: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,7 +72,7 @@ impl Project {
     pub fn new(dir: &Path, name: &str) -> Result<Project> {
         valid_name(name)?;
         let path = dir.join(format!("{name}.aib"));
-        Ok(Project { name: name.into(), world: World::default(), undo: vec![], redo: vec![], checkpoints: vec![], heads: HashMap::new(), path })
+        Ok(Project { name: name.into(), world: World::default(), undo: vec![], redo: vec![], checkpoints: vec![], heads: HashMap::new(), survival: false, path })
     }
 
     /// Replaces the world, keeping the previous one for undo.
@@ -116,7 +120,7 @@ impl Project {
                 data: s.block_entities.iter().map(|(i, v)| (i.to_string(), (**v).clone())).collect(),
             })
             .collect();
-        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.clone(), palette };
+        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.clone(), survival: self.survival, palette };
         std::fs::create_dir_all(self.path.parent().context("bad project path")?)?;
         // Write beside the old file and swap, so a crash never leaves a half-written project.
         let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
@@ -156,6 +160,7 @@ impl Project {
             result?;
         }
         p.heads = file.heads;
+        p.survival = file.survival;
         Ok(p)
     }
 

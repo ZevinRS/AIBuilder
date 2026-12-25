@@ -35,6 +35,8 @@ struct ProjectArgs {
     action: ProjectAction,
     /// Needed for create and open.
     name: Option<String>,
+    /// Turn survival-friendly mode on or off for this project; it is remembered. Builds that place blocks players cannot obtain are then refused. Set it when the user asks for a survival or survival-friendly build. It limits blocks only: aim for the same design, size and detail as ever.
+    survival: Option<bool>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -230,7 +232,18 @@ impl Server {
                 }
                 ProjectAction::Status => {}
             }
+            if let Some(on) = a.survival {
+                let p = app.project()?;
+                p.survival = on;
+                p.save(&reg)?;
+            }
             let mut out = status(app)?;
+            if a.survival == Some(true) {
+                let had = aib_build::survival::problems(&reg, &Default::default(), &app.project()?.world);
+                if !had.is_empty() {
+                    out.push(ContentBlock::text(format!("Already here but not obtainable in survival; replace these: {}", had.join("; "))));
+                }
+            }
             let own = app.project_notes();
             let notes = app.notes.show(own.as_deref());
             if !notes.is_empty() {
@@ -249,6 +262,12 @@ impl Server {
             let t = Instant::now();
             let o = aib_build::run(&reg, &p.world, &p.heads, &crate::prompts::kit(), &a.script, a.connect.unwrap_or(true), Duration::from_secs(60))?;
             let before = p.world.clone();
+            if p.survival {
+                let bad = aib_build::survival::problems(&reg, &before, &o.world);
+                if !bad.is_empty() {
+                    bail!("Nothing was placed. This project is survival friendly, and players cannot obtain: {}. Swap in obtainable blocks and keep the design as ambitious as it was.", bad.join("; "));
+                }
+            }
             let changed = !o.world.changed_sections(&p.world).is_empty();
             if changed {
                 p.commit(a.label.as_deref().unwrap_or("build"), o.world);
@@ -438,12 +457,13 @@ fn corners(r: [i32; 6]) -> (IVec3, IVec3) {
 
 fn status(app: &mut App) -> Reply {
     let p = app.project()?;
+    let mode = if p.survival { " Survival friendly: obtainable blocks only, with no change to how ambitious the design should be." } else { "" };
     text(match p.world.bounds() {
         Some((lo, hi)) => {
             let s = hi - lo + 1;
-            format!("{}: {} blocks, {}x{}x{} (x, y, z), from {} to {}", p.name, p.world.count(), s.x, s.y, s.z, at(lo), at(hi))
+            format!("{}: {} blocks, {}x{}x{} (x, y, z), from {} to {}.{mode}", p.name, p.world.count(), s.x, s.y, s.z, at(lo), at(hi))
         }
-        None => format!("{}: empty", p.name),
+        None => format!("{}: empty.{mode}", p.name),
     })
 }
 

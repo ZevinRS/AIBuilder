@@ -43,9 +43,11 @@ pub fn search(app: &App, query: Option<&str>, near: Option<&str>, full_only: boo
     let reg = &app.assets.registry;
     let words: Vec<String> = query.unwrap_or("").to_lowercase().split_whitespace().map(|w| w.trim_end_matches('s').to_string()).collect();
     let target = near.map(parse_color).transpose()?;
+    let survival = app.project.as_ref().is_some_and(|p| p.survival);
     let mut hits: Vec<(f32, &Block, Option<[f32; 3]>)> = reg
         .blocks
         .iter()
+        .filter(|b| !survival || aib_build::survival::obtainable(reg, b.default))
         .filter(|b| words.iter().all(|w| b.short().contains(w)) && (!full_only || reg.info(b.default).full_cube))
         .filter_map(|b| {
             let c = color(app, b);
@@ -58,7 +60,10 @@ pub fn search(app: &App, query: Option<&str>, near: Option<&str>, full_only: boo
         .collect();
     if hits.is_empty() {
         return Ok(match query {
-            Some(q) => format!("No blocks match \"{q}\". Similar: {}", reg.suggest(q).join(", ")),
+            Some(q) => {
+                let near: Vec<String> = reg.suggest(q).into_iter().filter(|n| !survival || reg.find(n).is_some_and(|b| aib_build::survival::obtainable(reg, b.default))).collect();
+                format!("No blocks match \"{q}\". Similar: {}", near.join(", "))
+            }
             None => "No blocks match.".into(),
         });
     }
