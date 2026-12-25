@@ -9,6 +9,30 @@ pub fn folder() -> Result<PathBuf> {
     Ok(data_dir()?.join("exports"))
 }
 
+/// Shows the exports folder in Explorer.
+#[cfg(windows)]
+pub fn open_folder() -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(window: isize, verb: *const u16, file: *const u16, args: *const u16, dir: *const u16, show: i32) -> isize;
+    }
+    let dir = folder()?;
+    std::fs::create_dir_all(&dir)?;
+    let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    // Starting explorer.exe as a child fails here: the viewer has dropped the console its handles came from.
+    // SAFETY: the path ends with a zero and outlives the call; the other pointers may be null.
+    let r = unsafe { ShellExecuteW(0, std::ptr::null(), path.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
+    anyhow::ensure!(r > 32, "Windows error {r} for {}", dir.display());
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn open_folder() -> Result<()> {
+    std::process::Command::new("xdg-open").arg(folder()?).spawn()?;
+    Ok(())
+}
+
 /// Exports to a new file, never over an old one.
 pub fn export(reg: &Registry, world: &World, name: &str, format: Format, origin: Option<IVec3>, version: Option<&str>) -> Result<(PathBuf, IVec3, Exported)> {
     let origin = origin.or_else(|| default_origin(world)).context("there is nothing to export")?;

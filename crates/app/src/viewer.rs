@@ -408,10 +408,9 @@ impl Viewer {
                 }
             }
             if ui.button("Open folder").clicked()
-                && let Ok(dir) = files::folder()
+                && let Err(e) = files::open_folder()
             {
-                _ = std::fs::create_dir_all(&dir);
-                _ = std::process::Command::new("explorer").arg(dir).spawn();
+                self.exported = format!("Could not open the folder: {e:#}");
             }
         });
         if let Some(done) = self.exporting.as_ref().and_then(|r| r.try_recv().ok()) {
