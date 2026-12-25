@@ -29,6 +29,9 @@ pub struct App {
     pub notes: Notes,
     /// The world the GPU currently holds.
     scene: Option<World>,
+    /// Its light, and the sections holding anything drawn for entities.
+    light: Light,
+    extras: std::collections::HashSet<IVec3>,
     /// The world shader mode currently holds.
     lit: Option<World>,
     /// Cameras of the last picture, for looking up blocks by pixel.
@@ -47,7 +50,7 @@ impl App {
         special.plain_banners(&mut assets)?;
         let data = data_dir()?;
         let colors = BiomeColors::load(&mut assets.source)?;
-        Ok(App { assets, special, colors, gpu: None, project: None, projects: data.join("projects"), references: data.join("references"), packs: data.join("packs"), notes: Notes::new(&data), scene: None, lit: None, shots: vec![], last_edit: None, worn: Default::default(), no_skin: Default::default() })
+        Ok(App { assets, special, colors, gpu: None, project: None, projects: data.join("projects"), references: data.join("references"), packs: data.join("packs"), notes: Notes::new(&data), scene: None, light: Light::default(), extras: Default::default(), lit: None, shots: vec![], last_edit: None, worn: Default::default(), no_skin: Default::default() })
     }
 
     pub fn project(&mut self) -> Result<&mut Project> {
@@ -83,11 +86,23 @@ impl App {
         if self.gpu.is_none() {
             self.gpu = Some(Arc::new(Mutex::new(Renderer::new()?)));
         }
-        let light = Light::compute(&self.assets.registry, world);
+        let t = std::time::Instant::now();
+        let tick = |n: &str| if std::env::var_os("AIB_TIME").is_some() { eprintln!("{n}: {:?}", t.elapsed()) };
+        // Taken, so a failure below makes the next picture start over.
+        let was = self.scene.take().filter(|w| w.same_biomes(world));
+        let old = if was.is_some() { std::mem::take(&mut self.light) } else { Light::default() };
+        let light = old.update(&self.assets.registry, world, was.as_ref().unwrap_or(&World::default()));
+        tick("light");
         let extra = self.special.entities(&mut self.assets, world, &light);
         let a = &self.assets;
         let mesher = Mesher::new(a, &self.special, &self.colors, world);
-        let keys: Vec<IVec3> = world.sections().map(|(k, _)| k).chain(extra.keys().copied()).collect::<std::collections::HashSet<_>>().into_iter().collect();
+        // A section looks one block into its neighbours, for shading and for faces they hide.
+        let mut keys: std::collections::HashSet<IVec3> = match &was {
+            Some(w) => world.changed_sections(w).into_iter().chain(light.changed_sections(&old)).flat_map(|k| aib_core::world::iter_box(k - 1, k + 1)).collect(),
+            None => world.sections().map(|(k, _)| k).collect(),
+        };
+        keys.extend(extra.keys().chain(&self.extras));
+        let keys: Vec<IVec3> = keys.into_iter().collect();
         let meshes = keys
             .par_iter()
             .map(|k| {
@@ -96,10 +111,14 @@ impl App {
                 (*k, m)
             })
             .collect();
+        tick("faces");
         let mut gpu = self.gpu.as_ref().unwrap().lock().unwrap();
         gpu.sync_atlas(&mut self.assets.atlas);
-        gpu.set_sections(meshes);
+        if was.is_some() { gpu.update_sections(meshes) } else { gpu.set_sections(meshes) }
         drop(gpu);
+        tick("upload");
+        self.extras = extra.into_keys().collect();
+        self.light = light;
         self.scene = Some(world.clone());
         Ok(())
     }

@@ -368,6 +368,8 @@ fn area(t: &Table, soft: f32) -> mlua::Result<Area> {
         Form::Box { lo: a.min(b), hi: a.max(b) }
     } else if has("x")? || has("z")? {
         return Err(mlua::Error::runtime("a round area needs x, z and r"));
+    } else if t.raw_len() > 0 {
+        return Err(mlua::Error::runtime("an area needs names: {x1=,z1=,x2=,z2=} for a box, {x=,z=,r=} for a circle, or {points={{x,z},...}}"));
     } else {
         Form::All
     };

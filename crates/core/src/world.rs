@@ -207,7 +207,11 @@ impl World {
 
     /// Whether both worlds would look the same.
     pub fn looks_like(&self, other: &World) -> bool {
-        (Arc::ptr_eq(&self.biomes, &other.biomes) || self.biomes == other.biomes) && self.changed_sections(other).is_empty()
+        self.same_biomes(other) && self.changed_sections(other).is_empty()
+    }
+
+    pub fn same_biomes(&self, other: &World) -> bool {
+        Arc::ptr_eq(&self.biomes, &other.biomes) || self.biomes == other.biomes
     }
 
     /// An empty world with the same pieces and biomes.

@@ -22,6 +22,8 @@ const MSAA: u32 = 4;
 const FROM_PICTURE: &str = "@group(0) @binding(1) var picture: texture_2d<f32>;\nfn pixel(q: vec2<i32>) -> vec4<f32> { return textureLoad(picture, q, 0); }";
 
 struct Baked {
+    /// The sections these corners came from.
+    revision: u64,
     corners: wgpu::Buffer,
     total: wgpu::Buffer,
     ids: wgpu::Buffer,
@@ -159,7 +161,7 @@ impl Renderer {
         if live.screen.as_ref().is_none_or(|c| c.size != size) {
             live.screen = Some(screen(d, size));
         }
-        if live.baked.is_none() {
+        if live.baked.as_ref().is_none_or(|b| b.revision != self.revision) {
             live.baked = Some(self.corners_to_bake(scene));
         }
         let (baked, screen) = (live.baked.as_mut().unwrap(), live.screen.as_ref().unwrap());
@@ -169,23 +171,24 @@ impl Renderer {
         let pages = pages.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         let view = |v| wgpu::BindingResource::TextureView(v);
-        let n = self.sections.len() as u32;
-        let (order, blended) = self.back_to_front(camera.eye);
+        // The studio floor also shows what the camera itself cannot see.
+        let seen = (!look.studio).then(|| camera.matrix(size.0 as f32 / size.1 as f32));
+        let order = self.back_to_front(camera.eye, seen);
+        let n = order.len() as u32;
         // Where each section stands and where its corners start, for opaque faces and then blended ones.
-        let places: Vec<[i32; 4]> = [0, 1].iter().flat_map(|k| order.iter().map(|b| b.origin.extend(b.first[*k] as i32).to_array())).chain([[0; 4]]).collect();
+        let places: Vec<[i32; 4]> = [0, 1].iter().flat_map(|k| order.iter().map(|(b, _)| b.origin.extend(b.first[*k] as i32).to_array())).chain([[0; 4]]).collect();
         let places = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&places), usage: wgpu::BufferUsages::VERTEX });
         let build = |pass: &mut wgpu::RenderPass, pipelines: &[wgpu::RenderPipeline; 2], blend: bool| {
             pass.set_pipeline(&pipelines[blend as usize]);
-            pass.set_index_buffer(if blend { &blended } else { &self.indices.0 }.slice(..), wgpu::IndexFormat::Uint32);
-            let mut first = 0;
-            for (i, b) in order.iter().enumerate() {
+            pass.set_index_buffer(self.indices.0.slice(..), wgpu::IndexFormat::Uint32);
+            for (i, (b, sorted)) in order.iter().enumerate() {
                 if let Some((buf, count)) = if blend { &b.translucent } else { &b.opaque } {
                     let place = i as u32 + if blend { n } else { 0 };
-                    pass.set_vertex_buffer(0, buf.slice(..));
-                    pass.draw_indexed(first..first + count, 0, place..place + 1);
-                    if blend {
-                        first += count;
+                    if let (true, Some(s)) = (blend, sorted) {
+                        pass.set_index_buffer(s.slice(..), wgpu::IndexFormat::Uint32);
                     }
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw_indexed(0..*count, 0, place..place + 1);
                 }
             }
         };
@@ -296,7 +299,7 @@ impl Renderer {
         let d = &self.device;
         let mut seen: FxHashMap<[u32; 4], u32> = FxHashMap::default();
         let mut list = vec![];
-        let mut ids: Vec<u32> = self.corners.iter().map(|c| *seen.entry(*c).or_insert_with(|| {
+        let mut ids: Vec<u32> = self.sections.iter().flat_map(|s| &s.corners).map(|c| *seen.entry(*c).or_insert_with(|| {
             list.push(*c);
             list.len() as u32 - 1
         })).collect();
@@ -315,6 +318,7 @@ impl Renderer {
             count: list.len() as u32,
             ground: [0.0, 0.0, apart, GROUND as f32],
             look: None,
+            revision: self.revision,
             samples: 0,
             done: 0,
         }

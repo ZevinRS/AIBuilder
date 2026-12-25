@@ -5,7 +5,7 @@ use aib_assets::{Atlas, atlas::PAGE};
 use aib_core::IVec3;
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
-use glam::Vec3;
+use glam::{Mat4, Vec3, Vec4};
 use image::RgbaImage;
 use rayon::prelude::*;
 use wgpu::util::DeviceExt;
@@ -33,7 +33,11 @@ pub(crate) struct Buffers {
     pub(crate) translucent: Option<(wgpu::Buffer, u32)>,
     /// Middle of each blended quad, for sorting.
     centers: Vec<Vec3>,
-    /// Where its corners start in [`Renderer::corners`], opaque then blended.
+    /// Its blended faces from back to front, and the eye they were sorted for.
+    sorted: std::sync::Mutex<Option<(Vec3, wgpu::Buffer)>>,
+    /// Every corner's place and direction, for baking light: opaque faces, then blended ones.
+    pub(crate) corners: Vec<[u32; 4]>,
+    /// Where its corners start among those of all sections, opaque then blended.
     pub(crate) first: [u32; 2],
 }
 
@@ -59,8 +63,8 @@ pub struct Renderer {
     pub(crate) pages: Option<(wgpu::Texture, u32)>,
     pub(crate) indices: (wgpu::Buffer, u32),
     pub(crate) sections: Vec<Buffers>,
-    /// Every corner in the build, for shader mode: position bits, then the packed direction.
-    pub(crate) corners: Vec<[u32; 4]>,
+    /// Goes up whenever the sections change.
+    pub(crate) revision: u64,
     pub(crate) shader: Option<crate::shade::Shader>,
     pub adapter: String,
 }
@@ -123,7 +127,7 @@ impl Renderer {
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, mipmap_filter: wgpu::MipmapFilterMode::Linear, ..Default::default() });
         let indices = index_buffer(&device, 4096);
         let info = adapter.get_info();
-        Ok(Renderer { layout, opaque, translucent, frame, sampler, pages: None, indices, sections: vec![], corners: vec![], shader: None, adapter: format!("{} ({:?})", info.name, info.backend), instance, gpu: adapter, device, queue })
+        Ok(Renderer { layout, opaque, translucent, frame, sampler, pages: None, indices, sections: vec![], revision: 0, shader: None, adapter: format!("{} ({:?})", info.name, info.backend), instance, gpu: adapter, device, queue })
     }
 
     /// Uploads changed texture pages with their mipmaps.
@@ -162,29 +166,44 @@ impl Renderer {
         atlas.dirty.fill(false);
     }
 
+    /// Replaces every section.
     pub fn set_sections(&mut self, meshes: Vec<(IVec3, Mesh)>) {
+        self.sections.clear();
+        self.update_sections(meshes);
+    }
+
+    /// Replaces the sections given and keeps the rest. An empty mesh removes one.
+    pub fn update_sections(&mut self, mut meshes: Vec<(IVec3, Mesh)>) {
+        let given: rustc_hash::FxHashSet<IVec3> = meshes.iter().map(|(k, _)| *k * 16).collect();
+        self.sections.retain(|s| !given.contains(&s.origin));
+        meshes.retain(|(_, m)| !m.opaque.is_empty() || !m.translucent.is_empty());
         let quads = meshes.iter().map(|(_, m)| m.opaque.len().max(m.translucent.len()) as u32 / 4).max().unwrap_or(0);
         if quads > self.indices.1 {
             self.indices = index_buffer(&self.device, quads.next_power_of_two());
         }
         let buffer = |v: &[Vertex]| (!v.is_empty()).then(|| (self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(v), usage: wgpu::BufferUsages::VERTEX }), v.len() as u32 / 4 * 6));
+        let made: Vec<Buffers> = meshes
+            .par_iter()
+            .map(|(k, m)| Buffers {
+                first: [0; 2],
+                sorted: Default::default(),
+                origin: *k * 16,
+                opaque: buffer(&m.opaque),
+                translucent: buffer(&m.translucent),
+                centers: m.translucent.chunks_exact(4).map(|q| {
+                    let sum = q.iter().fold(Vec3::ZERO, |s, v| s + Vec3::new(v.pos[0] as f32, v.pos[1] as f32, v.pos[2] as f32));
+                    sum / 4.0 / STEPS - 8.0 + (*k * 16).as_vec3()
+                }).collect(),
+                corners: m.opaque.chunks_exact(4).chain(m.translucent.chunks_exact(4)).flat_map(|q| corners(*k * 16, q)).collect(),
+            })
+            .collect();
+        self.sections.extend(made);
         let mut total = 0;
-        let first: Vec<[u32; 2]> = meshes.iter().map(|(_, m)| {
-            let a = total;
-            total += (m.opaque.len() + m.translucent.len()) as u32;
-            [a, a + m.opaque.len() as u32]
-        }).collect();
-        self.corners = meshes.par_iter().flat_map_iter(|(k, m)| m.opaque.chunks_exact(4).chain(m.translucent.chunks_exact(4)).flat_map(|q| corners(*k * 16, q))).collect();
-        self.sections = meshes.iter().zip(first).map(|((k, m), first)| Buffers {
-            first,
-            origin: *k * 16,
-            opaque: buffer(&m.opaque),
-            translucent: buffer(&m.translucent),
-            centers: m.translucent.chunks_exact(4).map(|q| {
-                let sum = q.iter().fold(Vec3::ZERO, |s, v| s + Vec3::new(v.pos[0] as f32, v.pos[1] as f32, v.pos[2] as f32));
-                sum / 4.0 / STEPS - 8.0 + (*k * 16).as_vec3()
-            }).collect(),
-        }).collect();
+        for s in &mut self.sections {
+            s.first = [total, total + s.opaque.as_ref().map_or(0, |o| o.1 / 6 * 4)];
+            total += s.corners.len() as u32;
+        }
+        self.revision += 1;
     }
 
     pub fn target(&self, width: u32, height: u32) -> Target {
@@ -194,23 +213,32 @@ impl Renderer {
         Target { color: make(COLOR, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING), depth: make(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), width, height }
     }
 
-    /// Blended faces need drawing back to front: the sections in that order, and an index buffer
-    /// holding every section's faces one after another.
-    pub(crate) fn back_to_front(&self, eye: Vec3) -> (Vec<&Buffers>, wgpu::Buffer) {
-        let mut order: Vec<&Buffers> = self.sections.iter().collect();
-        let distance = |b: &Buffers| (b.origin.as_vec3() + 8.0).distance_squared(eye);
+    /// Sections in the order blended faces need drawing, back to front, each with an index buffer
+    /// putting its own blended faces in that order. Given a camera matrix, sections it cannot see
+    /// are left out.
+    pub(crate) fn back_to_front(&self, eye: Vec3, seen: Option<Mat4>) -> Vec<(&Buffers, Option<wgpu::Buffer>)> {
+        let distance = |b: &Buffers| (b.origin.as_vec3() + 8.0).distance(eye);
+        let mut order: Vec<&Buffers> = self.sections.iter().filter(|s| seen.is_none_or(|m| in_view(m, s.origin.as_vec3()))).collect();
         order.sort_by(|a, b| distance(b).total_cmp(&distance(a)));
-        let sorted: Vec<Vec<u32>> = order
-            .par_iter()
+        order
+            .into_par_iter()
             .map(|s| {
+                if s.centers.is_empty() {
+                    return (s, None);
+                }
+                let mut kept = s.sorted.lock().unwrap();
+                // Far away, a small move hardly changes which face is in front.
+                if let Some((from, b)) = &*kept && from.distance(eye) <= (distance(s) - 24.0).max(0.0) / 16.0 {
+                    return (s, Some(b.clone()));
+                }
                 let mut quads: Vec<(f32, u32)> = s.centers.iter().enumerate().map(|(i, c)| (c.distance_squared(eye), i as u32 * 4)).collect();
                 quads.sort_by(|a, b| b.0.total_cmp(&a.0));
-                quads.iter().flat_map(|(_, i)| [0, 1, 2, 0, 2, 3].map(|n| i + n)).collect()
+                let list: Vec<u32> = quads.iter().flat_map(|(_, i)| [0, 1, 2, 0, 2, 3].map(|n| i + n)).collect();
+                let b = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&list), usage: wgpu::BufferUsages::INDEX });
+                *kept = Some((eye, b.clone()));
+                (s, Some(b))
             })
-            .collect();
-        let blended: Vec<u32> = sorted.iter().flatten().copied().chain([0]).collect();
-        let blended = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&blended), usage: wgpu::BufferUsages::INDEX });
-        (order, blended)
+            .collect()
     }
 
     /// Draws the current sections into `target`.
@@ -236,8 +264,8 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         });
-        let (order, blended) = self.back_to_front(camera.eye);
-        let origins: Vec<[i32; 3]> = order.iter().map(|b| b.origin.to_array()).chain([[0; 3]]).collect();
+        let order = self.back_to_front(camera.eye, Some(camera.matrix(target.width as f32 / target.height as f32)));
+        let origins: Vec<[i32; 3]> = order.iter().map(|(b, _)| b.origin.to_array()).chain([[0; 3]]).collect();
         let origins = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&origins), usage: wgpu::BufferUsages::VERTEX });
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
@@ -253,15 +281,14 @@ impl Renderer {
             pass.set_vertex_buffer(1, origins.slice(..));
             for blend in [false, true] {
                 pass.set_pipeline(if blend { &self.translucent } else { &self.opaque });
-                pass.set_index_buffer(if blend { &blended } else { &self.indices.0 }.slice(..), wgpu::IndexFormat::Uint32);
-                let mut first = 0;
-                for (i, s) in order.iter().enumerate() {
+                pass.set_index_buffer(self.indices.0.slice(..), wgpu::IndexFormat::Uint32);
+                for (i, (s, sorted)) in order.iter().enumerate() {
                     if let Some((buf, n)) = if blend { &s.translucent } else { &s.opaque } {
-                        pass.set_vertex_buffer(0, buf.slice(..));
-                        pass.draw_indexed(first..first + n, 0, i as u32..i as u32 + 1);
-                        if blend {
-                            first += n;
+                        if let (true, Some(b)) = (blend, sorted) {
+                            pass.set_index_buffer(b.slice(..), wgpu::IndexFormat::Uint32);
                         }
+                        pass.set_vertex_buffer(0, buf.slice(..));
+                        pass.draw_indexed(0..*n, 0, i as u32..i as u32 + 1);
                     }
                 }
             }
@@ -314,6 +341,13 @@ impl Renderer {
 }
 
 /// The corners of one face as shader mode lights them.
+/// Whether any of a section could be on screen. Its faces reach up to 8 blocks past it.
+fn in_view(m: Mat4, origin: Vec3) -> bool {
+    let at: [Vec4; 8] = std::array::from_fn(|i| m * (origin - 8.0 + 32.0 * Vec3::new((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2) as f32)).extend(1.0));
+    let beyond = |f: fn(&Vec4) -> bool| at.iter().all(f);
+    !(beyond(|p| p.x > p.w) || beyond(|p| p.x < -p.w) || beyond(|p| p.y > p.w) || beyond(|p| p.y < -p.w))
+}
+
 fn corners(origin: IVec3, q: &[Vertex]) -> [[u32; 4]; 4] {
     let p: [Vec3; 4] = std::array::from_fn(|i| Vec3::from_array(std::array::from_fn(|a| q[i].pos[a] as f32)) / STEPS - 8.0 + origin.as_vec3());
     let plant = q[0].light[2] & 15 == crate::mesh::material::PLANT;
