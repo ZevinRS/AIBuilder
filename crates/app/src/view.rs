@@ -173,6 +173,26 @@ pub fn render(app: &mut App, o: &Options) -> Result<RgbaImage> {
     Ok(out)
 }
 
+/// A row for each floor: from above with the ceiling off, then standing in its largest room.
+pub fn interior(app: &mut App, floors: &[crate::inside::Floor]) -> Result<RgbaImage> {
+    let (w, h) = (700, 480);
+    let mut out = RgbaImage::new(w * 2, h * floors.len() as u32);
+    let mut shots = vec![];
+    for (row, f) in floors.iter().enumerate() {
+        let y = row as u32 * h;
+        let around = (f.lo - IVec3::ONE, f.hi + IVec3::new(1, 2, 1));
+        for (x, view, region) in [(0, "orbit:20,62".to_string(), Some(around)), (w, f.eye.clone(), None)] {
+            let labels = region.is_some();
+            let img = render(app, &Options { views: vec![view], region, cut: None, width: w, height: h, labels, look: None })?;
+            image::imageops::replace(&mut out, &img, x as i64, y as i64);
+            shots.extend(app.shots.drain(..).map(|s| Shot { x: s.x + x, y: s.y + y, ..s }));
+        }
+        Font::new(app)?.draw(&mut out, 6, y as i32 + 28, &format!("floor y={}", f.y - 1), 2);
+    }
+    app.shots = shots;
+    Ok(out)
+}
+
 /// Small versions of several pictures with their names, three to a row.
 pub fn sheet(app: &mut App, pictures: &[(String, image::DynamicImage)]) -> Result<RgbaImage> {
     let (w, h) = (460, 300);

@@ -107,6 +107,7 @@ dependencies = [
  "image",
  "rayon",
  "rmcp",
+ "rustc-hash 2.1.5",
  "serde",
  "tokio",
  "wgpu",

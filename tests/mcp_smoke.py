@@ -120,6 +120,10 @@ for style, sun in [("sunny", None), ("sunny", [-40, -30]), ("studio", [30, 40])]
     call("render", image="shaded", views=["iso"], style=style, width=600, height=500, **({"sun": sun} if sun else {}))
     assert call.pictures == 1
 
+call("project", action="create", name="Two floors")
+r = call("build", script='''fill(0,0,0,12,10,12,"stone") fill(1,1,1,11,4,11,"air") fill(1,6,1,11,9,11,"air") fill(3,5,3,4,5,4,"air")''')
+assert "floor y=5: x 3 to 4, z 3 to 4" in str(r), "the hole in the floor was not reported"
+call("render", inside=True, image="inside.png")
 p.stdin.close()
 p.wait(10)
 os._exit(0)

@@ -1,6 +1,6 @@
 //! The MCP tools.
 use crate::state::App;
-use crate::{catalog, notes, references, view};
+use crate::{catalog, inside, notes, references, view};
 use aib_build::Project;
 use aib_core::IVec3;
 use aib_core::world::iter_box;
@@ -45,7 +45,7 @@ struct BuildArgs {
     label: Option<String>,
     /// Join fences, walls, panes and stair corners automatically. On by default.
     connect: Option<bool>,
-    /// Views to picture afterwards, as in the render tool. Defaults to iso and northwest, which show opposite corners. Aim them at the part being worked on. Pass an empty list to skip pictures.
+    /// Views to picture afterwards, as in the render tool. Defaults to iso and northwest, which show opposite corners. Floors changed inside the build are pictured as well. Aim them at the part being worked on. Pass an empty list to skip pictures.
     render: Option<Vec<String>>,
 }
 
@@ -53,6 +53,8 @@ struct BuildArgs {
 struct RenderArgs {
     /// Up to 6 of: iso, southwest, northeast, northwest, north, south, east, west (each seen from that side), top, bottom, "orbit:yaw,pitch", "eye:x,y,z>x,y,z" (standing at a point, looking at another). Defaults to iso and northwest.
     views: Option<Vec<String>>,
+    /// Picture every floor inside the build instead of the views: from above with the ceiling off, and from standing height. Also lists openings in floors. Combine with region to pick out one part of a large build.
+    inside: Option<bool>,
     /// Show only this box: [x1,y1,z1,x2,y2,z2].
     region: Option<[i32; 6]>,
     /// Slice the build open to see inside, such as "y<=5", "x>=10" or "z<=3".
@@ -246,6 +248,7 @@ impl Server {
             let p = app.project()?;
             let t = Instant::now();
             let o = aib_build::run(&reg, &p.world, &p.heads, &crate::prompts::kit(), &a.script, a.connect.unwrap_or(true), Duration::from_secs(60))?;
+            let before = p.world.clone();
             let changed = !o.world.changed_sections(&p.world).is_empty();
             if changed {
                 p.commit(a.label.as_deref().unwrap_or("build"), o.world);
@@ -269,9 +272,13 @@ impl Server {
             let views = a.render.unwrap_or_else(|| if changed { vec!["iso".into(), "northwest".into()] } else { vec![] });
             if !views.is_empty() {
                 // The blocks are already placed, so a failed picture must not look like a failed build.
-                match picture(app, RenderArgs { views: Some(views), region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
+                match picture(app, RenderArgs { views: Some(views), inside: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
                     Ok(p) => out.extend(p),
                     Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
+                }
+                match interior(app, o.bounds, Some(&before)) {
+                    Ok(p) => out.extend(p),
+                    Err(e) => out.push(ContentBlock::text(format!("No interior picture: {e:#}"))),
                 }
             }
             Ok(out)
@@ -440,7 +447,54 @@ fn status(app: &mut App) -> Reply {
     })
 }
 
+/// Pictures of the floors inside, and any holes in them. With `before`, only floors that changed.
+fn interior(app: &mut App, area: Option<(IVec3, IVec3)>, before: Option<&aib_core::World>) -> Reply {
+    let world = app.project()?.world.clone();
+    let (floors, mut openings) = inside::find(&app.assets.registry, &world, area);
+    let mut floors = inside::storeys(floors);
+    if let Some(b) = before {
+        floors.retain(|f| inside::touched(f, b, &world));
+        openings.retain(|o| floors.iter().any(|f| f.y == o.lo.y && (f.lo - 1).cmple(o.hi).all() && (f.hi + 1).cmpge(o.lo).all()));
+    }
+    let most = if before.is_some() { 3 } else { 4 };
+    let mut left_out = vec![];
+    if floors.len() > most {
+        // Keep the largest, still lowest first.
+        let mut sizes: Vec<usize> = floors.iter().map(|f| f.cells.len()).collect();
+        sizes.sort_unstable_by(|a, b| b.cmp(a));
+        let mut kept = 0;
+        floors.retain(|f| {
+            let keep = f.cells.len() >= sizes[most - 1] && kept < most;
+            kept += usize::from(keep);
+            if !keep {
+                left_out.push(format!("y={} at x {} to {}, z {} to {}", f.y - 1, f.lo.x, f.hi.x, f.lo.z, f.hi.z));
+            }
+            keep
+        });
+    }
+    let mut out = vec![];
+    if !floors.is_empty() {
+        out.push(png(view::interior(app, &floors)?)?);
+    }
+    if !left_out.is_empty() {
+        left_out.truncate(12);
+        out.push(ContentBlock::text(format!("Floors not pictured (use render with inside and a region): {}", left_out.join("; "))));
+    }
+    out.extend(inside::describe(&openings).map(ContentBlock::text));
+    Ok(out)
+}
+
+fn png(img: image::RgbaImage) -> Result<ContentBlock> {
+    let mut png = vec![];
+    image::DynamicImage::ImageRgba8(img).to_rgb8().write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+    Ok(ContentBlock::image(base64::prelude::BASE64_STANDARD.encode(png), "image/png"))
+}
+
 fn picture(app: &mut App, a: RenderArgs) -> Reply {
+    if a.inside == Some(true) {
+        let out = interior(app, a.region.map(corners), None)?;
+        return if out.is_empty() { text("No enclosed floors found. Use cut or an eye view to look inside.") } else { Ok(out) };
+    }
     let views = a.views.filter(|v| !v.is_empty()).unwrap_or_else(|| vec!["iso".into(), "northwest".into()]);
     if views.len() > 6 {
         bail!("ask for up to 6 views at once");
@@ -469,9 +523,7 @@ fn picture(app: &mut App, a: RenderArgs) -> Reply {
     };
     let height = a.height.unwrap_or((width / columns * rows * 4 / 5).max(500)).clamp(200, 2000);
     let img = view::render(app, &view::Options { views, region: a.region.map(corners), cut, width, height, labels: a.labels.unwrap_or(style == Style::Game), look })?;
-    let mut png = vec![];
-    image::DynamicImage::ImageRgba8(img).to_rgb8().write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
-    Ok(vec![ContentBlock::image(base64::prelude::BASE64_STANDARD.encode(png), "image/png")])
+    Ok(vec![png(img)?])
 }
 
 fn jpeg(bytes: Vec<u8>) -> ContentBlock {

@@ -1,0 +1,263 @@
+//! Finds the floors inside a build, so interiors get pictured and holes in floors get reported
+//! without anyone having to look for them.
+use aib_core::{IVec3, Registry, StateId, World};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+const SOLID: u8 = 1;
+/// Counts as a ceiling. Leaves do not, or every tree would be a room.
+const COVER: u8 = 2;
+/// How far a wall can be from a spot that still counts as indoors.
+const REACH: i32 = 24;
+/// Smaller patches are table tops and ledges.
+const SMALLEST: usize = 12;
+/// Bigger areas would take too long to search after every build.
+const LARGEST: i64 = 60_000_000;
+
+/// Connected walkable space at one height. `y` is where feet are; the floor is one below.
+pub struct Floor {
+    pub y: i32,
+    pub lo: IVec3,
+    pub hi: IVec3,
+    pub cells: Vec<IVec3>,
+    /// Cells in the largest single room, when several were joined.
+    room: usize,
+    /// A standing view along the longest clear line in that room.
+    pub eye: String,
+}
+
+/// A gap in a floor with a drop below and nothing to climb.
+pub struct Opening {
+    pub lo: IVec3,
+    pub hi: IVec3,
+    pub size: usize,
+}
+
+struct Grid<'a> {
+    reg: &'a Registry,
+    world: &'a World,
+    lo: IVec3,
+    size: IVec3,
+    cells: Vec<u8>,
+}
+
+impl Grid<'_> {
+    fn at(&self, p: IVec3) -> u8 {
+        let q = p - self.lo;
+        if q.cmplt(IVec3::ZERO).any() || q.cmpge(self.size).any() {
+            return 0;
+        }
+        self.cells[((q.y * self.size.z + q.z) * self.size.x + q.x) as usize]
+    }
+    fn solid(&self, p: IVec3) -> bool {
+        self.at(p) & SOLID != 0
+    }
+    /// Under a ceiling, with walls in at least seven of eight directions.
+    fn indoors(&self, p: IVec3) -> bool {
+        let top = self.lo.y + self.size.y;
+        if !(p.y + 1..top).any(|y| self.at(IVec3::new(p.x, y, p.z)) & COVER != 0) {
+            return false;
+        }
+        let mut open = 0;
+        for d in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)] {
+            let d = IVec3::new(d.0, 0, d.1);
+            // Head height sees over tables and beds.
+            open += u8::from(!(1..=REACH).any(|n| self.solid(p + IVec3::Y + d * n)));
+            if open > 1 {
+                return false;
+            }
+        }
+        true
+    }
+    fn eye(&self, cells: &[IVec3]) -> String {
+        let mut best = (0.0, cells[0], IVec3::X);
+        for c in cells.iter().step_by(cells.len().div_ceil(400)) {
+            for d in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)] {
+                let d = IVec3::new(d.0, 0, d.1);
+                let run = (1..=REACH).take_while(|n| !self.solid(c + IVec3::Y + d * n)).count() as f32 * d.as_vec3().length();
+                // Prefer diagonals, which show two walls.
+                let run = run * if d.x != 0 && d.z != 0 { 1.2 } else { 1.0 };
+                if run > best.0 {
+                    best = (run, *c, d);
+                }
+            }
+        }
+        let from = best.1.as_vec3() + glam::Vec3::new(0.5, 1.62, 0.5);
+        let to = from + best.2.as_vec3() * 6.0 - glam::Vec3::Y;
+        format!("eye:{:.1},{:.1},{:.1}>{:.1},{:.1},{:.1}", from.x, from.y, from.z, to.x, to.y, to.z)
+    }
+    fn climbable(&self, cells: &[IVec3]) -> bool {
+        let mut steps = FxHashSet::default();
+        for c in cells {
+            for y in c.y - 4..c.y {
+                let b = self.reg.block(self.world.get(IVec3::new(c.x, y, c.z)));
+                if b.is("LadderBlock") || b.is("ScaffoldingBlock") || b.is("VineBlock") {
+                    return true;
+                }
+                if b.is("StairBlock") || b.is("SlabBlock") {
+                    steps.insert(y);
+                }
+            }
+        }
+        // One height could be a chair; a staircase has several.
+        steps.len() > 1
+    }
+}
+
+const SIDES: [IVec3; 4] = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z];
+
+fn spread(start: IVec3, mut take: impl FnMut(IVec3) -> bool) -> Vec<IVec3> {
+    let mut out = vec![start];
+    let mut i = 0;
+    while i < out.len() {
+        for d in SIDES {
+            let n = out[i] + d;
+            if take(n) {
+                out.push(n);
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn bounds(cells: &[IVec3]) -> (IVec3, IVec3) {
+    cells.iter().fold((cells[0], cells[0]), |(a, b), c| (a.min(*c), b.max(*c)))
+}
+
+/// Floors from the lowest up, and suspicious openings in them. `area` limits the search.
+pub fn find(reg: &Registry, world: &World, area: Option<(IVec3, IVec3)>) -> (Vec<Floor>, Vec<Opening>) {
+    let Some((mut lo, mut hi)) = world.bounds() else { return Default::default() };
+    if let Some((a, b)) = area {
+        let margin = IVec3::new(REACH, 0, REACH);
+        lo = IVec3::new((a - margin).x.max(lo.x), lo.y, (a - margin).z.max(lo.z));
+        hi = IVec3::new((b + margin).x.min(hi.x), hi.y, (b + margin).z.min(hi.z));
+    }
+    let size = hi - lo + 1;
+    if size.cmple(IVec3::ZERO).any() || size.as_i64vec3().element_product() > LARGEST {
+        return Default::default();
+    }
+    let mut g = Grid { reg, world, lo, size, cells: vec![0; size.element_product() as usize] };
+    let mut kinds: FxHashMap<StateId, u8> = FxHashMap::default();
+    for (k, s) in world.sections() {
+        for i in 0..4096 {
+            let p = k * 16 + aib_core::world::local_pos(i) - lo;
+            if p.cmplt(IVec3::ZERO).any() || p.cmpge(size).any() {
+                continue;
+            }
+            let state = s.get(i);
+            g.cells[((p.y * size.z + p.z) * size.x + p.x) as usize] = *kinds.entry(state).or_insert_with(|| {
+                if !reg.states[state.0 as usize].blocks_motion {
+                    0
+                } else if reg.block(state).is("LeavesBlock") {
+                    SOLID
+                } else {
+                    SOLID | COVER
+                }
+            });
+        }
+    }
+    let stands = |p: IVec3| !g.solid(p) && !g.solid(p + IVec3::Y) && g.solid(p - IVec3::Y) && g.indoors(p);
+    let mut seen = FxHashSet::default();
+    let mut floors = vec![];
+    for p in aib_core::world::iter_box(lo + IVec3::Y, hi) {
+        if seen.contains(&p) || !stands(p) {
+            continue;
+        }
+        seen.insert(p);
+        let cells = spread(p, |n| stands(n) && seen.insert(n));
+        if cells.len() >= SMALLEST {
+            let (lo, hi) = bounds(&cells);
+            floors.push(Floor { y: p.y, lo, hi, room: cells.len(), eye: g.eye(&cells), cells });
+        }
+    }
+    let gap = |p: IVec3| (0..3).all(|d| !g.solid(p - IVec3::Y * d)) && g.indoors(p);
+    let mut seen = FxHashSet::default();
+    let mut openings = vec![];
+    for f in &floors {
+        for p in f.cells.iter().flat_map(|c| SIDES.map(|d| *c + d)) {
+            if seen.contains(&p) || !gap(p) {
+                continue;
+            }
+            seen.insert(p);
+            let cells = spread(p, |n| gap(n) && seen.insert(n));
+            if !g.climbable(&cells) {
+                let (lo, hi) = bounds(&cells);
+                openings.push(Opening { lo, hi, size: cells.len() });
+            }
+        }
+    }
+    (floors, openings)
+}
+
+/// Rooms at the same height, close enough to share a picture.
+pub fn storeys(floors: Vec<Floor>) -> Vec<Floor> {
+    let mut out: Vec<Floor> = vec![];
+    for mut f in floors {
+        while let Some(i) = out.iter().position(|o| o.y == f.y && (o.lo - 3).cmple(f.hi).all() && (o.hi + 3).cmpge(f.lo).all()) {
+            let mut o = out.swap_remove(i);
+            // The largest room stays first, since that is where the eye-level view stands.
+            if o.room < f.room {
+                std::mem::swap(&mut o, &mut f);
+            }
+            (o.lo, o.hi) = (o.lo.min(f.lo), o.hi.max(f.hi));
+            o.cells.extend(f.cells);
+            f = o;
+        }
+        out.push(f);
+    }
+    out.sort_by_key(|f| (f.y, f.lo.x, f.lo.z));
+    out
+}
+
+/// Whether anything changed in or right around a floor.
+pub fn touched(f: &Floor, before: &World, after: &World) -> bool {
+    let (lo, hi) = (f.lo - 1, f.hi + IVec3::new(1, 3, 1));
+    after.changed_sections(before).into_iter().any(|k| {
+        let (a, b) = (lo.max(k * 16), hi.min(k * 16 + 15));
+        a.cmple(b).all() && aib_core::world::iter_box(a, b).any(|p| after.get(p) != before.get(p))
+    })
+}
+
+pub fn describe(openings: &[Opening]) -> Option<String> {
+    if openings.is_empty() {
+        return None;
+    }
+    let mut s = String::from("Openings in upper floors with no stairs or ladder below. Fill any that are not deliberate:");
+    for o in openings.iter().take(8) {
+        s += &format!("\n- floor y={}: x {} to {}, z {} to {} ({} blocks)", o.lo.y - 1, o.lo.x, o.hi.x, o.lo.z, o.hi.z, o.size);
+    }
+    if openings.len() > 8 {
+        s += &format!("\n- and {} more", openings.len() - 8);
+    }
+    Some(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_floors_and_holes() {
+        let reg = Registry::load(&aib_assets::setup::Paths::new("26.2").unwrap().blocks()).unwrap();
+        let s = |n: &str| reg.parse_state(n).unwrap();
+        let v = IVec3::new;
+        let mut w = World::default();
+        // Two storeys: floors at y 0 and 5, ceiling at y 10.
+        w.fill(v(0, 0, 0), v(12, 10, 12), s("stone"));
+        w.fill(v(1, 1, 1), v(11, 4, 11), StateId::AIR);
+        w.fill(v(1, 6, 1), v(11, 9, 11), StateId::AIR);
+        let (floors, openings) = find(&reg, &w, None);
+        assert_eq!((floors.iter().map(|f| f.y).collect::<Vec<_>>(), openings.len()), (vec![1, 6], 0));
+        let whole = w.clone();
+        w.fill(v(1, 5, 3), v(2, 5, 6), StateId::AIR);
+        let (floors, openings) = find(&reg, &w, None);
+        assert_eq!((openings.len(), openings[0].lo, openings[0].hi, openings[0].size), (1, v(1, 6, 3), v(2, 6, 6), 8));
+        assert_eq!(floors.iter().map(|f| touched(f, &whole, &w)).collect::<Vec<_>>(), [false, true]);
+        // A ladder makes it a way up; a single stair block below is only a chair.
+        let mut chair = w.clone();
+        chair.set(v(1, 2, 4), s("oak_stairs"));
+        assert_eq!(find(&reg, &chair, None).1.len(), 1);
+        w.fill(v(1, 1, 3), v(1, 5, 3), s("ladder[facing=east]"));
+        assert_eq!(find(&reg, &w, None).1.len(), 0);
+    }
+}
