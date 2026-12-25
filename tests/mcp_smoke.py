@@ -1,0 +1,95 @@
+"""Drives the server over stdio as an MCP client would. Usage: python tests/mcp_smoke.py [exe] [output dir]"""
+import base64, json, os, subprocess, sys, tempfile, threading, time
+
+exe = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "target/debug/aibuilder.exe")
+out = sys.argv[2] if len(sys.argv) > 2 else "target/smoke"
+os.makedirs(out, exist_ok=True)
+data = tempfile.TemporaryDirectory()
+p = subprocess.Popen([exe, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={**os.environ, "AIBUILDER_DATA": data.name})
+threading.Timer(80, p.kill).start()  # never hang
+n = 0
+
+
+def send(method, params=None, notify=False):
+    global n
+    m = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+    if not notify:
+        n += 1
+        m["id"] = n
+    p.stdin.write((json.dumps(m) + "\n").encode())
+    p.stdin.flush()
+    while not notify:
+        line = p.stdout.readline()
+        if not line:
+            sys.exit("server closed the connection")
+        r = json.loads(line)
+        if r.get("id") == n:
+            return r
+
+
+def call(tool, /, image=None, fails=False, **args):
+    t = time.time()
+    r = send("tools/call", {"name": tool, "arguments": args})
+    if "error" in r:
+        sys.exit(f"{tool}: {r['error']}")
+    r = r["result"]
+    text = "\n".join(c["text"] for c in r["content"] if c["type"] == "text")
+    print(f"[{time.time() - t:.2f}s] {tool}: {text[:700]}")
+    for c in r["content"]:
+        if c["type"] == "image":
+            with open(os.path.join(out, (image or tool) + ".png"), "wb") as f:
+                f.write(base64.b64decode(c["data"]))
+    assert bool(r.get("isError")) == fails, "unexpected result"
+    return text
+
+
+r = send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}})
+assert "instructions" in r["result"]
+send("notifications/initialized", notify=True)
+print("tools:", [t["name"] for t in send("tools/list")["result"]["tools"]])
+
+call("build", fails=True, script="set(0,0,0,'stone')")
+call("project", action="create", name="Smoke")
+call("project", fails=True, action="create", name="Smoke")
+house = """
+fill(-4,0,-4, 14,0,12, "grass_block")
+fill(0,0,0, 10,0,8, "spruce_planks")
+walls(0,1,0, 10,4,8, "3 white_terracotta, 1 calcite")
+for _, x in {0,10} do for _, z in {0,8} do fill(x,1,z, x,4,z, "stripped_oak_log") end end
+fill(0,5,0, 10,5,8, "oak_planks")
+roof{x1=0,x2=10,z1=0,z2=8,y=5,stairs="dark_oak_stairs",gable="white_terracotta"}
+for _, x in {2,8} do fill(x,2,8, x,3,8, "glass_pane") fill(x,2,0, x,3,0, "glass_pane") end
+set(5,1,8,"oak_door[facing=north,half=lower]") set(5,2,8,"oak_door[facing=north,half=upper]")
+set(3,3,9,"red_wall_banner[facing=south]",{patterns={{"creeper","black"},{"border","yellow"}}})
+fill(-4,1,-4, 14,1,-4, "oak_fence") fill(-4,1,-4, -4,1,12, "oak_fence") fill(14,1,-4, 14,1,12, "oak_fence")
+set(7,1,9,"lantern") set(5,4,4,"lantern[hanging=true]") set(2,1,2,"crafting_table") set(3,1,2,"chest[facing=south]")
+set(12,1,3,"player_head[rotation=4]")
+"""
+call("build", script=house, label="house", render=["iso", "northwest"], image="house")
+call("render", views=["orbit:20,45", "eye:5.5,2.6,12>5.5,2.5,0"], cut="y<=3", image="cut")
+call("render", views=["south", "west", "top", "iso"], image="ortho")
+call("inspect", pixel=[1050, 300])
+call("inspect", layer=2)
+call("inspect", at=[14, 1, 0])
+call("inspect", area=[0, 0, 0, 10, 10, 8])
+call("blocks", query="dark oak stair")
+call("blocks", color="#c06030", full=True, limit=8)
+call("build", fails=True, script="fill(0,0,0,5,5,5,'glas')")
+call("history", action="undo")
+call("history", action="redo")
+call("history", action="list")
+call("notes", action="add", scope="general", text="No diorite")
+call("notes", action="add", scope="project", text="Desert theme")
+call("notes", fails=True, action="remove", scope="general", text="marble")
+assert "No diorite" not in call("build", script="set(0,20,0,'stone')")
+with open(os.path.join(data.name, "style.md"), "a") as f:
+    f.write("Deep windows\n")
+assert "Deep windows" in call("build", script="set(0,21,0,'stone')")
+opened = call("project", action="open", name="Smoke")
+assert all(t in opened for t in ("No diorite", "Desert theme", "Deep windows"))
+call("project", action="create", name="Other")
+assert "Desert theme" not in call("notes", action="read")
+print("OK", flush=True)
+p.stdin.close()
+p.wait(10)
+os._exit(0)

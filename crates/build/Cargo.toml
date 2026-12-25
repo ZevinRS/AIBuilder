@@ -1,0 +1,15 @@
+[package]
+name = "aib-build"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+aib-core.workspace = true
+anyhow.workspace = true
+fastnbt.workspace = true
+flate2.workspace = true
+glam.workspace = true
+mlua.workspace = true
+rayon.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true

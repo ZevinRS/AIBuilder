@@ -1,0 +1,360 @@
+//! Blocks the game draws in code rather than from block models.
+use crate::mesh::{Mesh, Mesher, Quad, rgb};
+use crate::text::Font;
+use aib_assets::{Assets, Atlas, Layer, Layers, Part, Source, SpriteId};
+use aib_core::{IVec3, StateId};
+use anyhow::{Context, Result, bail};
+use fastnbt::Value as Nbt;
+use glam::{Mat4, Vec3};
+use image::RgbaImage;
+use rustc_hash::FxHashMap;
+use serde_json::Value;
+
+struct Face {
+    pos: [Vec3; 4],
+    uv: [[f32; 2]; 4],
+    shade: f32,
+}
+
+struct Group {
+    faces: Vec<Face>,
+    texture: Texture,
+    /// Drawn from behind as well.
+    two_sided: bool,
+    layer: Layer,
+    glow: bool,
+}
+
+enum Texture {
+    Fixed(SpriteId),
+    /// The dyed cloth, which depends on the block's patterns.
+    Banner(String),
+    /// A pot side, by index into its `sherds` list.
+    Sherd(usize),
+    /// A skin chosen by the block's profile.
+    Skin,
+}
+
+pub struct Special {
+    models: Vec<Vec<Group>>,
+    skins: FxHashMap<String, SpriteId>,
+    banners: FxHashMap<String, SpriteId>,
+    sherds: FxHashMap<String, SpriteId>,
+    pot_side: SpriteId,
+    default_skin: SpriteId,
+    pub(crate) font: Font,
+}
+
+pub const DYES: [(&str, u32); 16] = [
+    ("white", 0xf9fffe),
+    ("orange", 0xf9801d),
+    ("magenta", 0xc74ebd),
+    ("light_blue", 0x3ab3da),
+    ("yellow", 0xfed83d),
+    ("lime", 0x80c71f),
+    ("pink", 0xf38baa),
+    ("gray", 0x474f52),
+    ("light_gray", 0x9d9d97),
+    ("cyan", 0x169c9c),
+    ("purple", 0x8932b8),
+    ("blue", 0x3c44aa),
+    ("brown", 0x835432),
+    ("green", 0x5e7c16),
+    ("red", 0xb02e26),
+    ("black", 0x1d1d21),
+];
+
+fn dye(name: &str) -> u32 {
+    DYES.iter().find(|(n, _)| *n == name).map_or(0xffffff, |d| d.1)
+}
+
+/// The game's two fixed lights for entity-style models.
+fn entity_shade(n: Vec3) -> f32 {
+    let (a, b) = (Vec3::new(0.2, 1.0, -0.7).normalize(), Vec3::new(-0.2, 1.0, 0.7).normalize());
+    ((n.dot(a).max(0.0) + n.dot(b).max(0.0)) * 0.6 + 0.4).min(1.0)
+}
+
+struct Builder<'a> {
+    layers: &'a Layers,
+    source: &'a mut Source,
+    atlas: &'a mut Atlas,
+}
+
+impl Builder<'_> {
+    fn sprite(&mut self, path: &str) -> Result<SpriteId> {
+        let name = format!("minecraft:{path}");
+        if let Some(id) = self.atlas.find(&name) {
+            return Ok(id);
+        }
+        let img = self.source.texture(&name)?;
+        Ok(self.atlas.insert(&name, &img))
+    }
+
+    fn faces(&self, layer: &str, m: Mat4, pose: &dyn Fn(&str, &mut Part) -> bool) -> Result<Vec<Face>> {
+        let mut faces = vec![];
+        self.layers.get(layer)?.visit(m, pose, &mut |pos, uv| {
+            let n = (pos[1] - pos[0]).cross(pos[2] - pos[0]);
+            if n.length_squared() > 1e-12 {
+                faces.push(Face { pos, uv, shade: entity_shade(n.normalize()) });
+            }
+        });
+        // Mirroring transforms turn quads inside out, so restore the winding.
+        if m.determinant() < 0.0 {
+            for f in &mut faces {
+                f.pos.reverse();
+                f.uv.reverse();
+                f.shade = entity_shade((f.pos[1] - f.pos[0]).cross(f.pos[2] - f.pos[0]).normalize());
+            }
+        }
+        Ok(faces)
+    }
+
+    fn model(&mut self, v: &Value) -> Result<Vec<Group>> {
+        let v = v.get("custom").unwrap_or(v);
+        let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
+        let short = |s: &str| s.trim_start_matches("minecraft:").to_string();
+        let m = match v.get("matrix").and_then(Value::as_array) {
+            Some(a) => Mat4::from_cols_array(&std::array::from_fn(|i| a[i].as_f64().unwrap_or(0.0) as f32)),
+            None => Mat4::IDENTITY,
+        };
+        let all = |_: &str, _: &mut Part| true;
+        let one = |faces, texture| vec![Group { faces, texture, two_sided: false, layer: Layer::Cutout, glow: false }];
+        Ok(match text("type") {
+            "minecraft:chest" => {
+                let (mut tex, side) = (short(text("texture")), text("chest_type"));
+                let layer = if side == "left" || tex.ends_with("_left") {
+                    "double_chest_left#main"
+                } else if side == "right" || tex.ends_with("_right") {
+                    "double_chest_right#main"
+                } else {
+                    "chest#main"
+                };
+                if matches!(side, "left" | "right") && !tex.ends_with(side) {
+                    tex = format!("{tex}_{side}");
+                }
+                one(self.faces(layer, m, &all)?, Texture::Fixed(self.sprite(&format!("entity/chest/{tex}"))?))
+            }
+            "minecraft:head" | "minecraft:player_head" => {
+                let (layer, tex) = match text("kind") {
+                    "skeleton" => ("skeleton_skull", "skeleton/skeleton"),
+                    "wither_skeleton" => ("wither_skeleton_skull", "skeleton/wither_skeleton"),
+                    "zombie" => ("zombie_head", "zombie/zombie"),
+                    "creeper" => ("creeper_head", "creeper/creeper"),
+                    "dragon" => ("dragon_skull", "enderdragon/dragon"),
+                    "piglin" => ("piglin_head", "piglin/piglin"),
+                    "player" | "" => ("player_head", ""),
+                    k => bail!("unknown head \"{k}\""),
+                };
+                let texture = if tex.is_empty() { Texture::Skin } else { Texture::Fixed(self.sprite(&format!("entity/{tex}"))?) };
+                vec![Group { faces: self.faces(&format!("{layer}#main"), m, &all)?, texture, two_sided: true, layer: Layer::Cutout, glow: false }]
+            }
+            "minecraft:banner" => {
+                let kind = if text("attachment") == "wall" { "wall_banner" } else { "standing_banner" };
+                let base = self.sprite("entity/banner/banner_base")?;
+                let hang = |n: &str, p: &mut Part| {
+                    if n == "flag" {
+                        p.pose[3] = (-0.0125 + 0.01 * 0.5) * std::f32::consts::PI; // mid-sway
+                    }
+                    true
+                };
+                let mut g = one(self.faces(&format!("{kind}#main"), m, &all)?, Texture::Fixed(base));
+                g.extend(one(self.faces(&format!("{kind}#flag"), m, &hang)?, Texture::Banner(short(text("color")))));
+                g
+            }
+            "minecraft:shulker_box" => {
+                let t = self.sprite(&format!("entity/shulker/{}", short(text("texture"))))?;
+                vec![Group { faces: self.faces("shulker_box#main", m, &all)?, texture: Texture::Fixed(t), two_sided: true, layer: Layer::Cutout, glow: false }]
+            }
+            "minecraft:bell" => one(self.faces("bell#main", m, &all)?, Texture::Fixed(self.sprite("entity/bell/bell_body")?)),
+            "minecraft:conduit" => one(self.faces("conduit#shell", m, &all)?, Texture::Fixed(self.sprite("entity/conduit/base")?)),
+            "minecraft:book" => {
+                let open = v.get("open_angle").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let pose = move |n: &str, p: &mut Part| {
+                    match n {
+                        "left_lid" => p.pose[4] = std::f32::consts::PI + open,
+                        "right_lid" => p.pose[4] = -open,
+                        "left_pages" | "flip_page1" | "flip_page2" => p.pose[4] = open,
+                        "right_pages" => p.pose[4] = -open,
+                        _ => {}
+                    }
+                    true
+                };
+                one(self.faces("book#main", m, &pose)?, Texture::Fixed(self.sprite("entity/enchantment/enchanting_table_book")?))
+            }
+            "minecraft:decorated_pot" => {
+                let mut g = one(self.faces("decorated_pot_base#main", m, &all)?, Texture::Fixed(self.sprite("entity/decorated_pot/decorated_pot_base")?));
+                for (i, side) in ["back", "left", "right", "front"].into_iter().enumerate() {
+                    g.extend(one(self.faces("decorated_pot_sides#main", m, &|n, _| n == side)?, Texture::Sherd(i)));
+                }
+                g
+            }
+            "minecraft:copper_golem_statue" => {
+                let tex = short(text("texture"));
+                let tex = tex.trim_start_matches("textures/").trim_end_matches(".png").to_string();
+                let layer = match text("pose") {
+                    "standing" => "copper_golem#main".to_string(),
+                    p => format!("copper_golem_{p}#main"),
+                };
+                // Entity models are upside down in block space.
+                let m = m * Mat4::from_translation(Vec3::new(0.0, 1.5, 0.0)) * Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0));
+                one(self.faces(&layer, m, &all)?, Texture::Fixed(self.sprite(&tex)?))
+            }
+            "minecraft:end_cube" => {
+                let t = self.sprite("entity/end_portal/end_portal")?;
+                let flat = text("effect") == "portal";
+                let mut faces = vec![];
+                for (n, u, v) in [(Vec3::Y, Vec3::X, Vec3::NEG_Z), (Vec3::NEG_Y, Vec3::X, Vec3::Z), (Vec3::Z, Vec3::X, Vec3::Y), (Vec3::NEG_Z, Vec3::NEG_X, Vec3::Y), (Vec3::X, Vec3::NEG_Z, Vec3::Y), (Vec3::NEG_X, Vec3::Z, Vec3::Y)] {
+                    if flat && n.y == 0.0 {
+                        continue;
+                    }
+                    let at = |a: f32, b: f32| m.transform_point3((n + u * a + v * b) / 2.0 + 0.5);
+                    faces.push(Face { pos: [at(-1., 1.), at(-1., -1.), at(1., -1.), at(1., 1.)], uv: [[0., 0.], [0., 0.25], [0.25, 0.25], [0.25, 0.]], shade: 1.0 });
+                }
+                vec![Group { faces, texture: Texture::Fixed(t), two_sided: false, layer: Layer::Solid, glow: true }]
+            }
+            t => bail!("no renderer for special model \"{t}\""),
+        })
+    }
+}
+
+impl Special {
+    pub fn new(a: &mut Assets) -> Result<Special> {
+        let font = Font::load(a)?;
+        let json = a.registry.special_models.clone();
+        let mut b = Builder { layers: &a.layers, source: &mut a.source, atlas: &mut a.atlas };
+        let models = json.iter().map(|v| b.model(v).with_context(|| format!("special model {v}"))).collect::<Result<_>>()?;
+        Ok(Special {
+            models,
+            skins: FxHashMap::default(),
+            banners: FxHashMap::default(),
+            sherds: FxHashMap::default(),
+            pot_side: b.sprite("entity/decorated_pot/decorated_pot_side")?,
+            default_skin: b.sprite("entity/player/wide/steve")?,
+            font,
+        })
+    }
+
+    /// Makes textures for banner patterns and pot sherds a block needs. Call before meshing it.
+    pub fn prepare(&mut self, a: &mut Assets, s: StateId, data: &Nbt) -> Result<()> {
+        let mut b = Builder { layers: &a.layers, source: &mut a.source, atlas: &mut a.atlas };
+        for name in sherd_names(data) {
+            if !self.sherds.contains_key(&name) {
+                let path = match name.trim_start_matches("minecraft:").strip_suffix("_pottery_sherd") {
+                    Some(p) => format!("entity/decorated_pot/{p}_pottery_pattern"),
+                    None => "entity/decorated_pot/decorated_pot_side".into(),
+                };
+                let id = b.sprite(&path)?;
+                self.sherds.insert(name, id);
+            }
+        }
+        if a.registry.block(s).is("AbstractBannerBlock") {
+            let id = a.registry.block(s).short();
+            let color = id.trim_end_matches("_banner").trim_end_matches("_wall");
+            let key = banner_key(color, Some(data));
+            self.banner(&mut b, &key)?;
+        }
+        Ok(())
+    }
+
+    /// Paints a banner's cloth: the base colour, then each pattern dyed and layered on top.
+    fn banner(&mut self, b: &mut Builder, key: &str) -> Result<()> {
+        if self.banners.contains_key(key) {
+            return Ok(());
+        }
+        let mut img = b.source.texture("minecraft:entity/banner/banner_base")?;
+        for (i, layer) in key.split(';').enumerate() {
+            let (pattern, color) = if i == 0 { ("base", layer) } else { layer.split_once('=').context("bad banner pattern")? };
+            let mask = b.source.texture(&format!("minecraft:entity/banner/{}", pattern.trim_start_matches("minecraft:"))).with_context(|| format!("unknown banner pattern \"{pattern}\""))?;
+            blend(&mut img, &mask, rgb(dye(color)));
+        }
+        let id = b.atlas.insert(&format!("banner/{key}"), &img);
+        self.banners.insert(key.to_string(), id);
+        Ok(())
+    }
+
+    /// Prepares plain banners of every colour, so undecorated ones need no extra data.
+    pub fn plain_banners(&mut self, a: &mut Assets) -> Result<()> {
+        let mut b = Builder { layers: &a.layers, source: &mut a.source, atlas: &mut a.atlas };
+        DYES.iter().try_for_each(|(c, _)| self.banner(&mut b, c))
+    }
+
+    /// Registers a 64x64 skin under a texture key, for player heads.
+    pub fn add_skin(&mut self, atlas: &mut Atlas, key: &str, skin: &RgbaImage) {
+        let id = atlas.insert(&format!("skin/{key}"), skin);
+        self.skins.insert(key.to_string(), id);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit(&self, mesher: &Mesher, mesh: &mut Mesh, model: u16, _s: StateId, at: Vec3, _world: IVec3, data: Option<&Nbt>, light: [f32; 2]) {
+        for g in &self.models[model as usize] {
+            let sprite = match &g.texture {
+                Texture::Fixed(t) => *t,
+                Texture::Skin => skin_key(data).and_then(|k| self.skins.get(&k)).copied().unwrap_or(self.default_skin),
+                Texture::Banner(c) => self.banners.get(&banner_key(c, data)).or_else(|| self.banners.get(c)).copied().unwrap_or(Atlas::MISSING),
+                Texture::Sherd(i) => data.and_then(|d| sherd_names(d).get(*i).and_then(|n| self.sherds.get(n)).copied()).unwrap_or(self.pot_side),
+            };
+            for f in &g.faces {
+                let mut q = Quad {
+                    pos: f.pos.map(|p| p + at),
+                    uv: f.uv,
+                    sprite,
+                    color: [[f.shade, f.shade, f.shade, 1.0]; 4],
+                    light: [if g.glow { [15.0, 15.0] } else { light }; 4],
+                    layer: g.layer,
+                };
+                mesh.push(mesher.atlas, &q);
+                if g.two_sided {
+                    q.pos.reverse();
+                    q.uv.reverse();
+                    mesh.push(mesher.atlas, &q);
+                }
+            }
+        }
+    }
+}
+
+fn blend(img: &mut RgbaImage, mask: &RgbaImage, tint: [f32; 3]) {
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let m = mask.get_pixel(x * mask.width() / 64, y * mask.height() / 64).0;
+        let a = m[3] as f32 / 255.0;
+        for i in 0..3 {
+            p.0[i] = (p.0[i] as f32 * (1.0 - a) + m[i] as f32 * tint[i] * a).round() as u8;
+        }
+        p.0[3] = p.0[3].max(m[3]);
+    }
+}
+
+fn field<'a>(v: &'a Nbt, k: &str) -> Option<&'a Nbt> {
+    if let Nbt::Compound(c) = v { c.get(k) } else { None }
+}
+
+fn string(v: &Nbt) -> Option<&str> {
+    if let Nbt::String(s) = v { Some(s) } else { None }
+}
+
+fn sherd_names(data: &Nbt) -> Vec<String> {
+    match field(data, "sherds") {
+        Some(Nbt::List(l)) => l.iter().filter_map(string).map(String::from).collect(),
+        _ => vec![],
+    }
+}
+
+/// `red;creeper=black;border=white`: the cloth colour, then patterns from the bottom up.
+fn banner_key(color: &str, data: Option<&Nbt>) -> String {
+    let mut key = color.to_string();
+    if let Some(Nbt::List(l)) = data.and_then(|d| field(d, "patterns")) {
+        for p in l {
+            if let (Some(n), Some(c)) = (field(p, "pattern").and_then(string), field(p, "color").and_then(string)) {
+                key += &format!(";{}={c}", n.trim_start_matches("minecraft:"));
+            }
+        }
+    }
+    key
+}
+
+/// The profile's texture value, which identifies a skin.
+fn skin_key(data: Option<&Nbt>) -> Option<String> {
+    let profile = field(data?, "profile")?;
+    let Nbt::List(props) = field(profile, "properties")? else { return None };
+    props.iter().find(|p| field(p, "name").and_then(string) == Some("textures")).and_then(|p| field(p, "value")).and_then(string).map(String::from)
+}

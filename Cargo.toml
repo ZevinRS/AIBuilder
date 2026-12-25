@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+aib-core = { path = "crates/core" }
+aib-assets = { path = "crates/assets" }
+aib-render = { path = "crates/render" }
+aib-build = { path = "crates/build" }
+anyhow = "1"
+flate2 = "1"
+mlua = { version = "0.12", features = ["luau", "vendored"] }
+bytemuck = { version = "1", features = ["derive"] }
+base64 = "0.22"
+pollster = "0.4"
+rmcp = { version = "3.17", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+wgpu = { version = "30", default-features = false, features = ["std", "dx12", "vulkan", "wgsl", "parking_lot"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+rayon = "1.12"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+fastnbt = "2.6"
+glam = "0.34"
+rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+# Voxel work is unusably slow unoptimised, so optimise dev builds too.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+
+# MSVC takes many minutes on Luau's interpreter loop at full optimisation. Scripts only describe
+# work that Rust carries out, so a lighter setting costs nothing noticeable.
+[profile.dev.package.mlua-sys]
+opt-level = 1
+[profile.release.package.mlua-sys]
+opt-level = 1

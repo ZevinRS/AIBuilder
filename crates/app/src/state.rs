@@ -1,0 +1,95 @@
+//! The open project, and the cached scene used to draw it.
+use crate::notes::Notes;
+use aib_assets::{Assets, setup};
+use aib_build::Project;
+use aib_core::{IVec3, StateId, World};
+use aib_render::{Light, Renderer, mesh::{Mesher, Tints}, special::Special};
+use anyhow::{Context, Result};
+use glam::Vec3;
+use rayon::prelude::*;
+use std::path::PathBuf;
+
+pub struct App {
+    pub assets: Assets,
+    pub special: Special,
+    pub gpu: Option<Renderer>,
+    pub project: Option<Project>,
+    pub projects: PathBuf,
+    pub notes: Notes,
+    /// The world the GPU currently holds.
+    scene: Option<World>,
+    /// Cameras of the last picture, for looking up blocks by pixel.
+    pub shots: Vec<crate::view::Shot>,
+    pub last_edit: Option<(IVec3, IVec3)>,
+}
+
+impl App {
+    pub fn load() -> Result<App> {
+        let mut assets = Assets::load(setup::DEFAULT_VERSION)?;
+        let mut special = Special::new(&mut assets)?;
+        special.plain_banners(&mut assets)?;
+        let data = std::env::var_os("AIBUILDER_DATA").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("APPDATA")?).join("AIBuilder"))).context("APPDATA is not set")?;
+        Ok(App { assets, special, gpu: None, project: None, projects: data.join("projects"), notes: Notes::new(&data), scene: None, shots: vec![], last_edit: None })
+    }
+
+    pub fn project(&mut self) -> Result<&mut Project> {
+        self.project.as_mut().context("no project is open; use the project tool to create or open one")
+    }
+
+    /// Where the open project's own style notes live, beside its save file.
+    pub fn project_notes(&self) -> Option<PathBuf> {
+        self.project.as_ref().map(|p| p.path.with_extension("md"))
+    }
+
+    /// Makes the GPU hold `world`, redoing work only when it changed.
+    pub fn show(&mut self, world: &World) -> Result<()> {
+        if self.scene.as_ref().is_some_and(|s| s.changed_sections(world).is_empty()) {
+            return Ok(());
+        }
+        for (key, sec) in world.sections() {
+            let _ = key;
+            for (i, data) in &sec.block_entities {
+                self.special.prepare(&mut self.assets, sec.get(*i as usize), data)?;
+            }
+        }
+        if self.gpu.is_none() {
+            self.gpu = Some(Renderer::new()?);
+        }
+        let gpu = self.gpu.as_mut().unwrap();
+        gpu.sync_atlas(&mut self.assets.atlas);
+        let a = &self.assets;
+        let light = Light::compute(&a.registry, world);
+        let mesher = Mesher { reg: &a.registry, models: &a.models, atlas: &a.atlas, special: &self.special, tints: Tints::default() };
+        let keys: Vec<IVec3> = world.sections().map(|(k, _)| k).collect();
+        gpu.set_sections(keys.par_iter().map(|k| (*k, mesher.section(world, &light, *k))).collect());
+        self.scene = Some(world.clone());
+        Ok(())
+    }
+}
+
+/// Walks along a ray to the first block it meets.
+pub fn raycast(world: &World, bounds: (IVec3, IVec3), from: Vec3, dir: Vec3) -> Option<(IVec3, StateId)> {
+    let (lo, hi) = (bounds.0.as_vec3(), bounds.1.as_vec3() + 1.0);
+    // Jump straight to the edge of the build.
+    let inv = dir.recip();
+    let (a, b) = ((lo - from) * inv, (hi - from) * inv);
+    let (near, far) = (a.min(b).max_element().max(0.0), a.max(b).min_element());
+    if near > far {
+        return None;
+    }
+    let start = (from + dir * (near + 1e-4)).clamp(lo, hi - 1e-3);
+    let mut p = start.floor().as_ivec3();
+    let step = dir.signum().as_ivec3();
+    let delta = inv.abs();
+    let mut next = Vec3::from_array(std::array::from_fn(|i| if dir[i] == 0.0 { f32::INFINITY } else { ((p[i] + i32::from(step[i] > 0)) as f32 - start[i]) * inv[i] }));
+    while p.cmpge(bounds.0).all() && p.cmple(bounds.1).all() {
+        let s = world.get(p);
+        if s != StateId::AIR {
+            return Some((p, s));
+        }
+        let axis = if next.x <= next.y && next.x <= next.z { 0 } else if next.y <= next.z { 1 } else { 2 };
+        p[axis] += step[axis];
+        next[axis] += delta[axis];
+    }
+    None
+}

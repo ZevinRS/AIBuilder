@@ -1,0 +1,440 @@
+//! The MCP tools.
+use crate::state::App;
+use crate::{catalog, notes, view};
+use aib_build::Project;
+use aib_core::IVec3;
+use aib_core::world::iter_box;
+use anyhow::{Context, Result, bail};
+use base64::Engine;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig};
+use rmcp::{ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
+use serde::Deserialize;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const INSTRUCTIONS: &str = "Build in Minecraft blocks and see the result. This app stores and renders builds itself; it does not connect to the game.
+
+Workflow: open or create a project, read the guide tool once, then build in stages (outline, structure, roof, detail, surroundings). Render after each stage, look closely at the picture, and fix what looks wrong before moving on. Prefer one script that builds a whole stage over many small calls. Check more than one angle before calling a build finished.
+
+The user's style notes come back when a project is opened, and again if they change. Follow them over the guide's general advice. When the user states a lasting preference, save it with the notes tool.";
+
+#[derive(Clone)]
+pub struct Server {
+    /// Loading takes a few seconds, so it happens in the background while this is locked.
+    app: Arc<Mutex<Option<Result<App, String>>>>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum ProjectAction {
+    Create,
+    Open,
+    Save,
+    List,
+    Status,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct ProjectArgs {
+    action: ProjectAction,
+    /// Needed for create and open.
+    name: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct BuildArgs {
+    /// Luau script. See the guide tool for its functions.
+    script: String,
+    /// Short name for this step in the undo history.
+    label: Option<String>,
+    /// Join fences, walls, panes and stair corners automatically. On by default.
+    connect: Option<bool>,
+    /// Views to picture afterwards, as in the render tool. Saves a separate call.
+    render: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct RenderArgs {
+    /// Up to 6 of: iso, southwest, northeast, northwest, north, south, east, west (each seen from that side), top, bottom, "orbit:yaw,pitch", "eye:x,y,z>x,y,z" (standing at a point, looking at another). Defaults to iso and northwest.
+    views: Option<Vec<String>>,
+    /// Show only this box: [x1,y1,z1,x2,y2,z2].
+    region: Option<[i32; 6]>,
+    /// Slice the build open to see inside, such as "y<=5", "x>=10" or "z<=3".
+    cut: Option<String>,
+    /// Draw coordinate rulers. On by default.
+    labels: Option<bool>,
+    /// Picture width in pixels, up to 2000. Defaults to 1400.
+    width: Option<u32>,
+    /// Picture height in pixels, up to 2000. Chosen to suit the views by default.
+    height: Option<u32>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct InspectArgs {
+    /// Name the block at [x,y,z].
+    at: Option<[i32; 3]>,
+    /// Name the block shown at pixel [x,y] of the last picture.
+    pixel: Option<[u32; 2]>,
+    /// Count the blocks in [x1,y1,z1,x2,y2,z2].
+    area: Option<[i32; 6]>,
+    /// Map one horizontal layer as text. Combine with area to limit it.
+    layer: Option<i32>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct BlocksArgs {
+    /// Words the name must contain, such as "spruce stairs".
+    query: Option<String>,
+    /// Sort by closeness to a color: #rrggbb or a dye name.
+    color: Option<String>,
+    /// Only full cubes, for walls and gradients.
+    full: Option<bool>,
+    /// Defaults to 30.
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum HistoryAction {
+    Undo,
+    Redo,
+    List,
+    /// Remember the current state under a name.
+    Checkpoint,
+    /// Go back to a checkpoint. This can be undone.
+    Restore,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct HistoryArgs {
+    action: HistoryAction,
+    /// Checkpoint name.
+    name: Option<String>,
+    /// How many steps to undo or redo. Defaults to 1.
+    steps: Option<usize>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum NotesAction {
+    Read,
+    Add,
+    /// Remove the one note containing the text.
+    Remove,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum NotesScope {
+    /// Applies to every project.
+    General,
+    /// Applies to the open project only.
+    Project,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct NotesArgs {
+    action: NotesAction,
+    /// Needed for add and remove.
+    scope: Option<NotesScope>,
+    /// The preference to add, or part of the note to remove.
+    text: Option<String>,
+}
+
+type Reply = Result<Vec<ContentBlock>>;
+
+fn text(s: impl Into<String>) -> Reply {
+    Ok(vec![ContentBlock::text(s)])
+}
+
+impl Server {
+    async fn run(&self, f: impl FnOnce(&mut App) -> Reply + Send + 'static) -> CallToolResult {
+        let app = self.app.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            // A crash in one call must not lock out later ones.
+            let mut guard = app.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_mut() {
+                Some(Ok(app)) => f(app),
+                Some(Err(e)) => bail!("{e}"),
+                None => bail!("AIBuilder is still starting; try again in a moment"),
+            }
+        })
+        .await;
+        match result {
+            Ok(Ok(content)) => CallToolResult::success(content),
+            Ok(Err(e)) => CallToolResult::error(vec![ContentBlock::text(format!("{e:#}"))]),
+            Err(_) => CallToolResult::error(vec![ContentBlock::text("AIBuilder hit an internal error. The project was not changed.")]),
+        }
+    }
+}
+
+#[tool_router]
+impl Server {
+    #[tool(description = "Create, open, save or list projects. Work is saved automatically after every change.")]
+    async fn project(&self, Parameters(a): Parameters<ProjectArgs>) -> CallToolResult {
+        self.run(move |app| {
+            let reg = app.assets.registry.clone();
+            let name = || a.name.clone().context("name is needed");
+            match a.action {
+                ProjectAction::Create => {
+                    let p = Project::new(&app.projects, &name()?)?;
+                    if p.path.exists() {
+                        bail!("a project named \"{}\" already exists; open it or pick another name", p.name);
+                    }
+                    p.save(&reg)?;
+                    app.project = Some(p);
+                }
+                ProjectAction::Open => app.project = Some(Project::open(&reg, &app.projects, &name()?)?),
+                ProjectAction::Save => app.project()?.save(&reg)?,
+                ProjectAction::List => {
+                    let l = Project::list(&app.projects);
+                    return text(if l.is_empty() { "No projects yet.".into() } else { l.join("\n") });
+                }
+                ProjectAction::Status => {}
+            }
+            let mut out = status(app)?;
+            let own = app.project_notes();
+            let notes = app.notes.show(own.as_deref());
+            if !notes.is_empty() {
+                out.push(ContentBlock::text(notes));
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    #[tool(description = "Run a Luau script that places blocks. The whole script is one undo step, and nothing changes if it fails. Read the guide tool before the first script.")]
+    async fn build(&self, Parameters(a): Parameters<BuildArgs>) -> CallToolResult {
+        self.run(move |app| {
+            let reg = app.assets.registry.clone();
+            let p = app.project()?;
+            let t = Instant::now();
+            let o = aib_build::run(&reg, &p.world, &p.heads, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60))?;
+            let changed = !o.world.changed_sections(&p.world).is_empty();
+            if changed {
+                p.commit(a.label.as_deref().unwrap_or("build"), o.world);
+                p.save(&reg)?;
+            }
+            let mut s = if changed { format!("Placed {} blocks", o.placed) } else { "Nothing changed".into() };
+            if let Some((lo, hi)) = o.bounds {
+                s += &format!(" from {} to {}", at(lo), at(hi));
+                app.last_edit = o.bounds;
+            }
+            if o.connected > 0 {
+                s += &format!(", joined {}", o.connected);
+            }
+            s += &format!(" ({} ms).", t.elapsed().as_millis());
+            if !o.output.is_empty() {
+                s += &format!("\n{}", o.output);
+            }
+            let mut out = vec![ContentBlock::text(s)];
+            let own = app.project_notes();
+            out.extend(app.notes.changed(own.as_deref()).map(ContentBlock::text));
+            if let Some(views) = a.render {
+                out.extend(picture(app, RenderArgs { views: Some(views), region: None, cut: None, labels: None, width: None, height: None })?);
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    #[tool(description = "Picture the build as it would look in the game. Ask for several views at once to check it from all sides.")]
+    async fn render(&self, Parameters(a): Parameters<RenderArgs>) -> CallToolResult {
+        self.run(move |app| picture(app, a)).await
+    }
+
+    #[tool(description = "Look up exact blocks: at a position, at a pixel of the last picture, counts in an area, or one layer as a text map.")]
+    async fn inspect(&self, Parameters(a): Parameters<InspectArgs>) -> CallToolResult {
+        self.run(move |app| {
+            if let Some([x, y]) = a.pixel {
+                return text(match view::pick(app, x, y)? {
+                    Some((p, s)) => format!("{} at {}", app.assets.registry.format_short(s), at(p)),
+                    None => "Nothing there.".into(),
+                });
+            }
+            let world = app.project()?.world.clone();
+            let reg = &app.assets.registry;
+            if let Some(p) = a.at {
+                return text(reg.format_state(world.get(p.into())));
+            }
+            let Some((mut lo, mut hi)) = world.bounds() else { return text("The build is empty.") };
+            if let Some(r) = a.area {
+                let (l, h) = corners(r);
+                (lo, hi) = (lo.max(l), hi.min(h));
+            }
+            if lo.cmpgt(hi).any() {
+                return text("No blocks there.");
+            }
+            if let Some(y) = a.layer {
+                let size = hi - lo + 1;
+                if size.x > 160 || size.z > 160 {
+                    bail!("that layer is {}x{}; pass an area up to 160 blocks wide", size.x, size.z);
+                }
+                return text(layer(app, &world, lo, hi, y));
+            }
+            let total: i64 = (hi - lo + 1).as_i64vec3().element_product();
+            if total > 100_000_000 {
+                bail!("that area is too large; pass a smaller one");
+            }
+            let counts = catalog::count(app, iter_box(lo, hi).map(|p| world.get(p)));
+            text(format!("{} to {}\n{}", at(lo), at(hi), counts.iter().take(60).map(|(n, c)| format!("{c} {n}")).collect::<Vec<_>>().join("\n")))
+        })
+        .await
+    }
+
+    #[tool(description = "Find blocks by name or color. Lists each block's average color, and its properties when few match.")]
+    async fn blocks(&self, Parameters(a): Parameters<BlocksArgs>) -> CallToolResult {
+        self.run(move |app| text(catalog::search(app, a.query.as_deref(), a.color.as_deref(), a.full.unwrap_or(false), a.limit.unwrap_or(30).min(300))?)).await
+    }
+
+    #[tool(description = "Undo and redo steps, or save and restore named checkpoints. History lasts while the project is open.")]
+    async fn history(&self, Parameters(a): Parameters<HistoryArgs>) -> CallToolResult {
+        self.run(move |app| {
+            let reg = app.assets.registry.clone();
+            let p = app.project()?;
+            let mut done = vec![];
+            match a.action {
+                HistoryAction::Undo => done.extend((0..a.steps.unwrap_or(1)).map_while(|_| p.step_back())),
+                HistoryAction::Redo => done.extend((0..a.steps.unwrap_or(1)).map_while(|_| p.step_forward())),
+                HistoryAction::Checkpoint => {
+                    let name = a.name.context("name is needed")?;
+                    p.checkpoints.retain(|c| c.label != name);
+                    p.checkpoints.push(aib_build::project::Step { label: name.clone(), world: p.world.clone() });
+                    return text(format!("Saved checkpoint \"{name}\"."));
+                }
+                HistoryAction::Restore => {
+                    let name = a.name.context("name is needed")?;
+                    let w = p.checkpoints.iter().find(|c| c.label == name).with_context(|| format!("no checkpoint named \"{name}\""))?.world.clone();
+                    p.commit(&format!("restore {name}"), w);
+                    p.save(&reg)?;
+                    return text(format!("Restored \"{name}\"."));
+                }
+                HistoryAction::List => {
+                    let names = |v: &[aib_build::project::Step]| v.iter().rev().take(20).map(|s| s.label.clone()).collect::<Vec<_>>().join(", ");
+                    return text(format!("Undo: {}\nRedo: {}\nCheckpoints: {}", names(&p.undo), names(&p.redo), names(&p.checkpoints)));
+                }
+            }
+            p.save(&reg)?;
+            text(if done.is_empty() { "Nothing left to change.".into() } else { format!("Done: {}", done.join(", ")) })
+        })
+        .await
+    }
+
+    #[tool(description = "Read or change the user's style notes. Add one when the user states a lasting preference, for every project or only the open one. To reword a note, remove it and add the new version.")]
+    async fn notes(&self, Parameters(a): Parameters<NotesArgs>) -> CallToolResult {
+        self.run(move |app| {
+            let own = app.project_notes();
+            let path = || match a.scope.as_ref().context("scope is needed: general or project")? {
+                NotesScope::General => Ok(app.notes.general()),
+                NotesScope::Project => own.clone().context("no project is open; use the project tool to create or open one"),
+            };
+            let note = a.text.as_deref().unwrap_or("");
+            let done = match a.action {
+                NotesAction::Read => String::new(),
+                NotesAction::Add => {
+                    notes::add(&path()?, note)?;
+                    "Added.\n".into()
+                }
+                NotesAction::Remove => format!("Removed \"{}\".\n", notes::remove(&path()?, note)?),
+            };
+            let all = app.notes.show(own.as_deref());
+            text(done + if all.is_empty() { "There are no style notes." } else { &all })
+        })
+        .await
+    }
+
+    #[tool(description = "How to write build scripts, with every function, plus building advice. Read once per session.")]
+    async fn guide(&self) -> CallToolResult {
+        CallToolResult::success(vec![ContentBlock::text(include_str!("guide.md"))])
+    }
+}
+
+#[tool_handler]
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(INSTRUCTIONS)
+    }
+}
+
+fn at(p: IVec3) -> String {
+    format!("({}, {}, {})", p.x, p.y, p.z)
+}
+
+fn corners(r: [i32; 6]) -> (IVec3, IVec3) {
+    let (a, b) = (IVec3::new(r[0], r[1], r[2]), IVec3::new(r[3], r[4], r[5]));
+    (a.min(b), a.max(b))
+}
+
+fn status(app: &mut App) -> Reply {
+    let p = app.project()?;
+    text(match p.world.bounds() {
+        Some((lo, hi)) => {
+            let s = hi - lo + 1;
+            format!("{}: {} blocks, {}x{}x{} (x, y, z), from {} to {}", p.name, p.world.count(), s.x, s.y, s.z, at(lo), at(hi))
+        }
+        None => format!("{}: empty", p.name),
+    })
+}
+
+fn picture(app: &mut App, a: RenderArgs) -> Reply {
+    let views = a.views.filter(|v| !v.is_empty()).unwrap_or_else(|| vec!["iso".into(), "northwest".into()]);
+    if views.len() > 6 {
+        bail!("ask for up to 6 views at once");
+    }
+    let cut = a
+        .cut
+        .map(|c| {
+            let c = c.replace(' ', "");
+            let parsed = c.split_once("<=").map(|(n, v)| (n.to_string(), true, v.to_string())).or_else(|| c.split_once(">=").map(|(n, v)| (n.to_string(), false, v.to_string())));
+            let (axis, above, v) = parsed.with_context(|| format!("cannot read cut \"{c}\"; use a form like \"y<=5\""))?;
+            Ok::<_, anyhow::Error>((axis.chars().next().context("cut needs an axis")?, above, v.parse::<i32>()?))
+        })
+        .transpose()?;
+    let width = a.width.unwrap_or(1400).clamp(200, 2000);
+    let rows = match views.len() {
+        1 | 2 => 1,
+        3 | 4 => 2,
+        _ => 2,
+    };
+    let columns = match views.len() {
+        1 => 1,
+        2..=4 => 2,
+        _ => 3,
+    };
+    let height = a.height.unwrap_or((width / columns * rows * 4 / 5).max(500)).clamp(200, 2000);
+    let img = view::render(app, &view::Options { views, region: a.region.map(corners), cut, width, height, labels: a.labels.unwrap_or(true) })?;
+    let mut png = vec![];
+    image::DynamicImage::ImageRgba8(img).to_rgb8().write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+    Ok(vec![ContentBlock::image(base64::prelude::BASE64_STANDARD.encode(png), "image/png")])
+}
+
+/// A letter per block, most common first.
+fn layer(app: &App, world: &aib_core::World, lo: IVec3, hi: IVec3, y: i32) -> String {
+    let (lo, hi) = (IVec3::new(lo.x, y, lo.z), IVec3::new(hi.x, y, hi.z));
+    let key = catalog::count(app, iter_box(lo, hi).map(|p| world.get(p)));
+    let letters: Vec<char> = "#abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".chars().collect();
+    let letter = |name: &str| key.iter().position(|(n, _)| n == name).map_or('.', |i| letters.get(i).copied().unwrap_or('?'));
+    let mut out = format!("y={y}, x {} to {} left to right, z {} to {} top to bottom\n", lo.x, hi.x, lo.z, hi.z);
+    for z in lo.z..=hi.z {
+        out += &format!("{z:>5} ");
+        out.extend((lo.x..=hi.x).map(|x| letter(app.assets.registry.block(world.get(IVec3::new(x, y, z))).short())));
+        out.push('\n');
+    }
+    out += &key.iter().map(|(n, _)| format!("{} {n}", letter(n))).collect::<Vec<_>>().join(", ");
+    out
+}
+
+pub async fn serve() -> Result<()> {
+    let app = Arc::new(Mutex::new(None));
+    let (slot, (ready, wait)) = (app.clone(), std::sync::mpsc::channel());
+    std::thread::spawn(move || {
+        let mut guard = slot.lock().unwrap();
+        ready.send(()).ok();
+        *guard = Some(App::load().map_err(|e| format!("{e:#}")));
+    });
+    wait.recv()?; // calls made while loading now wait for the lock
+    let service = Server { app }.serve(rmcp::transport::stdio()).await?;
+    service.waiting().await?;
+    Ok(())
+}

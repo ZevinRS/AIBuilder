@@ -1,0 +1,162 @@
+//! A saved build with its undo history.
+use aib_core::{IVec3, Registry, StateId, World};
+use anyhow::{Context, Result, bail};
+use fastnbt::{IntArray, Value};
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+const UNDO_LIMIT: usize = 200;
+
+#[derive(Clone)]
+pub struct Step {
+    pub label: String,
+    pub world: World,
+}
+
+pub struct Project {
+    pub name: String,
+    pub world: World,
+    pub undo: Vec<Step>,
+    pub redo: Vec<Step>,
+    pub checkpoints: Vec<Step>,
+    /// Texture values of custom heads by name.
+    pub heads: HashMap<String, String>,
+    pub path: PathBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+struct File {
+    format: i32,
+    minecraft: String,
+    palette: Vec<String>,
+    sections: Vec<FileSection>,
+    #[serde(default)]
+    heads: HashMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileSection {
+    pos: IntArray,
+    /// One entry fills the section; otherwise two blocks are packed into each number.
+    blocks: IntArray,
+    data: HashMap<String, Value>,
+}
+
+pub fn valid_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_alphanumeric() || " -_".contains(c)) && name.trim() == name;
+    if !ok {
+        bail!("project names can use letters, numbers, spaces, - and _ (up to 64 characters)");
+    }
+    Ok(())
+}
+
+impl Project {
+    pub fn new(dir: &Path, name: &str) -> Result<Project> {
+        valid_name(name)?;
+        let path = dir.join(format!("{name}.aib"));
+        Ok(Project { name: name.into(), world: World::default(), undo: vec![], redo: vec![], checkpoints: vec![], heads: HashMap::new(), path })
+    }
+
+    /// Replaces the world, keeping the previous one for undo.
+    pub fn commit(&mut self, label: &str, world: World) {
+        let old = std::mem::replace(&mut self.world, world);
+        self.undo.push(Step { label: label.into(), world: old });
+        self.redo.clear();
+        if self.undo.len() > UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+    }
+
+    pub fn step_back(&mut self) -> Option<String> {
+        let s = self.undo.pop()?;
+        let world = std::mem::replace(&mut self.world, s.world);
+        self.redo.push(Step { label: s.label.clone(), world });
+        Some(s.label)
+    }
+
+    pub fn step_forward(&mut self) -> Option<String> {
+        let s = self.redo.pop()?;
+        let world = std::mem::replace(&mut self.world, s.world);
+        self.undo.push(Step { label: s.label.clone(), world });
+        Some(s.label)
+    }
+
+    pub fn save(&self, reg: &Registry) -> Result<()> {
+        let mut index: FxHashMap<StateId, i32> = FxHashMap::default();
+        let mut palette = vec![];
+        let mut id = |s: StateId| {
+            *index.entry(s).or_insert_with(|| {
+                palette.push(reg.format_state(s));
+                palette.len() as i32 - 1
+            })
+        };
+        let sections = self
+            .world
+            .sections()
+            .map(|(k, s)| FileSection {
+                pos: IntArray::new(k.to_array().to_vec()),
+                blocks: IntArray::new(match s.uniform() {
+                    Some(u) => vec![id(u)],
+                    None => (0..2048).map(|i| id(s.get(i * 2)) | id(s.get(i * 2 + 1)) << 16).collect(),
+                }),
+                data: s.block_entities.iter().map(|(i, v)| (i.to_string(), (**v).clone())).collect(),
+            })
+            .collect();
+        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.clone(), palette };
+        std::fs::create_dir_all(self.path.parent().context("bad project path")?)?;
+        // Write beside the old file and swap, so a crash never leaves a half-written project.
+        let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
+        fastnbt::to_writer(GzEncoder::new(std::fs::File::create(&tmp)?, Compression::fast()), &file)?;
+        std::fs::rename(&tmp, &self.path).with_context(|| format!("saving {}", self.path.display()))
+    }
+
+    pub fn open(reg: &Registry, dir: &Path, name: &str) -> Result<Project> {
+        let mut p = Project::new(dir, name)?;
+        let f = std::fs::File::open(&p.path).with_context(|| format!("no project named \"{name}\""))?;
+        let file: File = fastnbt::from_reader(GzDecoder::new(std::io::BufReader::new(f))).with_context(|| format!("reading {}", p.path.display()))?;
+        if file.format != 1 {
+            bail!("this project was saved by a newer version of AIBuilder");
+        }
+        let palette: Vec<StateId> = file.palette.iter().map(|s| reg.parse_state(s)).collect::<Result<_>>()?;
+        let block = |i: i32| palette.get(i as usize).copied().context("damaged project file");
+        for s in &file.sections {
+            let [x, y, z] = s.pos[..] else { bail!("damaged project file") };
+            let mut result: Result<()> = Ok(());
+            p.world.edit_section(IVec3::new(x, y, z), |sec| {
+                result = (|| {
+                    if s.blocks.len() == 1 {
+                        sec.fill(block(s.blocks[0])?);
+                    } else {
+                        for (i, v) in s.blocks.iter().enumerate().take(2048) {
+                            sec.set(i * 2, block(v & 0xffff)?);
+                            sec.set(i * 2 + 1, block(v >> 16 & 0xffff)?);
+                        }
+                    }
+                    for (i, v) in &s.data {
+                        sec.block_entities.insert(i.parse()?, std::sync::Arc::new(v.clone()));
+                    }
+                    Ok(())
+                })();
+            });
+            result?;
+        }
+        p.heads = file.heads;
+        Ok(p)
+    }
+
+    pub fn list(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "aib"))
+            .filter_map(|p| Some(p.file_stem()?.to_str()?.to_string()))
+            .collect();
+        names.sort();
+        names
+    }
+}

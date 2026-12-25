@@ -1,0 +1,12 @@
+[package]
+name = "aib-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+fastnbt.workspace = true
+glam.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true

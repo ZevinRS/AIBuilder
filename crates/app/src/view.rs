@@ -1,0 +1,245 @@
+//! Composes pictures: several views in one image, with coordinates drawn on.
+use crate::state::{App, raycast};
+use aib_core::{IVec3, StateId, World};
+use aib_render::Camera;
+use anyhow::{Context, Result, bail};
+use glam::{Mat4, Vec2, Vec3};
+use image::{Rgba, RgbaImage};
+
+/// Where one view sits in the picture.
+pub struct Shot {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    matrix: Mat4,
+    world: World,
+    bounds: (IVec3, IVec3),
+}
+
+pub struct Options {
+    pub views: Vec<String>,
+    pub region: Option<(IVec3, IVec3)>,
+    pub cut: Option<(char, bool, i32)>,
+    pub width: u32,
+    pub height: u32,
+    pub labels: bool,
+}
+
+const SKY: [f32; 3] = [0.62, 0.75, 1.0];
+
+/// Keeps only the blocks inside a box.
+fn clip(world: &World, lo: IVec3, hi: IVec3) -> World {
+    let mut out = world.clone();
+    let keys: Vec<IVec3> = world.sections().map(|(k, _)| k).collect();
+    for k in keys {
+        let base = k * 16;
+        if base.cmpge(lo).all() && (base + 15).cmple(hi).all() {
+            continue;
+        }
+        out.edit_section(k, |s| {
+            for i in 0..4096 {
+                let p = base + aib_core::world::local_pos(i);
+                if p.cmplt(lo).any() || p.cmpgt(hi).any() {
+                    s.set(i, StateId::AIR);
+                    s.block_entities.remove(&(i as u16));
+                }
+            }
+        });
+    }
+    out
+}
+
+fn numbers<const N: usize>(text: &str) -> Result<[f32; N]> {
+    let v: Vec<f32> = text.split(',').map(|n| n.trim().parse::<f32>()).collect::<Result<_, _>>().with_context(|| format!("expected {N} numbers, found \"{text}\""))?;
+    v.try_into().map_err(|_| anyhow::anyhow!("expected {N} numbers, found \"{text}\""))
+}
+
+fn camera(view: &str, lo: Vec3, hi: Vec3, aspect: f32) -> Result<Camera> {
+    let (name, args) = view.split_once(':').unwrap_or((view, ""));
+    let orbit = |yaw, pitch, ortho| Ok(Camera::orbit(lo, hi, yaw, pitch, ortho, aspect));
+    match name.trim() {
+        "iso" | "southeast" => orbit(35.0, 30.0, false),
+        "southwest" => orbit(-35.0, 30.0, false),
+        "northeast" => orbit(145.0, 30.0, false),
+        "northwest" => orbit(-145.0, 30.0, false),
+        "south" => orbit(0.0, 0.0, true),
+        "east" => orbit(90.0, 0.0, true),
+        "north" => orbit(180.0, 0.0, true),
+        "west" => orbit(270.0, 0.0, true),
+        "top" => orbit(0.0, 90.0, true),
+        "bottom" => orbit(0.0, -90.0, true),
+        "orbit" => {
+            let [yaw, pitch] = numbers(args)?;
+            orbit(yaw, pitch, false)
+        }
+        "eye" => {
+            let (from, to) = args.split_once('>').context("use eye:x,y,z>x,y,z")?;
+            let eye = Vec3::from(numbers::<3>(from)?);
+            let target = Vec3::from(numbers::<3>(to)?);
+            if eye.distance(target) < 0.01 {
+                bail!("the eye and target are in the same place");
+            }
+            Ok(Camera { eye, target, projection: aib_render::camera::Projection::Perspective { fov: 70.0 } })
+        }
+        o => bail!("unknown view \"{o}\"; use iso, southwest, northeast, northwest, north, south, east, west, top, bottom, orbit:yaw,pitch or eye:x,y,z>x,y,z"),
+    }
+}
+
+pub fn render(app: &mut App, o: &Options) -> Result<RgbaImage> {
+    let world = app.project()?.world.clone();
+    let mut shown = world;
+    let Some((mut lo, mut hi)) = shown.bounds() else { bail!("the build is empty") };
+    if let Some((a, b)) = o.region {
+        (lo, hi) = (lo.max(a), hi.min(b));
+    }
+    if let Some((axis, above, at)) = o.cut {
+        let i = "xyz".find(axis).context("cut axis must be x, y or z")?;
+        if above { hi[i] = hi[i].min(at) } else { lo[i] = lo[i].max(at) }
+    }
+    if lo.cmpgt(hi).any() {
+        bail!("there are no blocks in that area");
+    }
+    if o.region.is_some() || o.cut.is_some() {
+        shown = clip(&shown, lo, hi);
+        (lo, hi) = shown.bounds().context("there are no blocks in that area")?;
+    }
+    app.show(&shown)?;
+    let n = o.views.len() as u32;
+    let columns = match n {
+        1 => 1,
+        2..=4 => 2,
+        _ => 3,
+    };
+    let rows = n.div_ceil(columns);
+    let (w, h) = (o.width / columns, o.height / rows);
+    let mut out = RgbaImage::from_pixel(w * columns, h * rows, Rgba([255; 4]));
+    let font = Font::new(app)?;
+    app.shots.clear();
+    let (flo, fhi) = (lo.as_vec3(), hi.as_vec3() + 1.0);
+    for (i, v) in o.views.iter().enumerate() {
+        let cam = camera(v, flo, fhi, w as f32 / h as f32)?;
+        let mut img = app.gpu.as_ref().unwrap().render(&cam, w, h, SKY)?;
+        let matrix = cam.matrix(w as f32 / h as f32);
+        if o.labels {
+            axes(&mut img, &font, matrix, lo, hi);
+        }
+        font.draw(&mut img, 6, 6, v, 2);
+        let (x, y) = (i as u32 % columns * w, i as u32 / columns * h);
+        image::imageops::replace(&mut out, &img, x as i64, y as i64);
+        app.shots.push(Shot { x, y, w, h, matrix, world: shown.clone(), bounds: (lo, hi) });
+    }
+    Ok(out)
+}
+
+/// The block shown at a pixel of the last picture.
+pub fn pick(app: &App, x: u32, y: u32) -> Result<Option<(IVec3, StateId)>> {
+    let s = app.shots.iter().find(|s| (s.x..s.x + s.w).contains(&x) && (s.y..s.y + s.h).contains(&y)).context("that pixel is outside the last picture")?;
+    let ndc = Vec2::new((x - s.x) as f32 + 0.5, (y - s.y) as f32 + 0.5) / Vec2::new(s.w as f32, s.h as f32) * 2.0 - 1.0;
+    let inv = s.matrix.inverse();
+    let near = inv.project_point3(Vec3::new(ndc.x, -ndc.y, 1.0));
+    let far = inv.project_point3(Vec3::new(ndc.x, -ndc.y, 0.001));
+    Ok(raycast(&s.world, s.bounds, near, (far - near).normalize()))
+}
+
+fn project(m: Mat4, p: Vec3, w: u32, h: u32) -> Option<Vec2> {
+    let c = m * p.extend(1.0);
+    (c.w > 0.01).then(|| Vec2::new((c.x / c.w + 1.0) / 2.0 * w as f32, (1.0 - c.y / c.w) / 2.0 * h as f32))
+}
+
+/// Ruled edges around the base of the build, plus one for height.
+fn axes(img: &mut RgbaImage, font: &Font, m: Mat4, lo: IVec3, hi: IVec3) {
+    let (w, h) = img.dimensions();
+    let (l, u) = (lo.as_vec3(), hi.as_vec3() + 1.0);
+    let at = |p: Vec3| project(m, p, w, h);
+    let middle = at((l + u) / 2.0).unwrap_or(Vec2::new(w as f32, h as f32) / 2.0);
+    let dist = |p: Vec3| at(p).map_or(f32::MIN, |q| q.distance(middle));
+    let low = |x: f32, z: f32| Vec3::new(x, l.y, z);
+    // Use whichever parallel edge is drawn lower on screen, so labels stay clear of the build.
+    let below = |a: (Vec3, Vec3), b: (Vec3, Vec3)| {
+        let y = |e: (Vec3, Vec3)| at((e.0 + e.1) / 2.0).map_or(f32::MIN, |p| p.y);
+        if y(a) >= y(b) { a } else { b }
+    };
+    let ex = below((low(l.x, u.z), low(u.x, u.z)), (low(l.x, l.z), low(u.x, l.z)));
+    let ez = below((low(u.x, l.z), low(u.x, u.z)), (low(l.x, l.z), low(l.x, u.z)));
+    let corner = [low(l.x, u.z), low(u.x, u.z), low(l.x, l.z), low(u.x, l.z)].into_iter().filter(|c| at(*c).is_some()).max_by(|a, b| dist(*a).total_cmp(&dist(*b)).then(a.x.total_cmp(&b.x))).unwrap_or(l);
+    let ey = (corner, Vec3::new(corner.x, u.y, corner.z));
+    for (axis, (a, b), color) in [(0, ex, [200, 40, 40]), (1, ey, [30, 130, 30]), (2, ez, [40, 60, 210])] {
+        let (Some(pa), Some(pb)) = (at(a), at(b)) else { continue };
+        let length = pa.distance(pb);
+        if length < 24.0 {
+            continue;
+        }
+        line(img, pa, pb, color);
+        let blocks = (u[axis] - l[axis]) as i32;
+        let gap = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 5000].into_iter().find(|g| length / blocks as f32 * *g as f32 >= 34.0).unwrap_or(10000);
+        let out = ((pa + pb) / 2.0 - middle).normalize_or(Vec2::Y);
+        for v in (lo[axis]..=hi[axis]).filter(|v| v.rem_euclid(gap) == 0) {
+            let mut p = a;
+            p[axis] = v as f32 + 0.5; // centre of the block with this coordinate
+            let Some(q) = at(p) else { continue };
+            line(img, q, q + out * 6.0, color);
+            let text = v.to_string();
+            let t = q + out * 15.0 - Vec2::new(font.width(&text) as f32 / 2.0, 4.0);
+            font.draw(img, t.x as i32, t.y as i32, &text, 1);
+        }
+        let name = ["x", "y", "z"][axis];
+        if let Some(q) = at(b) {
+            let t = q + (pb - pa).normalize_or_zero() * 14.0 - 6.0;
+            font.draw(img, t.x as i32, t.y as i32, name, 2);
+        }
+    }
+}
+
+fn line(img: &mut RgbaImage, a: Vec2, b: Vec2, color: [u8; 3]) {
+    let n = (b - a).abs().max_element().ceil().clamp(1.0, 8000.0);
+    for i in 0..=n as i32 {
+        let p = a + (b - a) * (i as f32 / n);
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            put(img, p.x as i32 + dx, p.y as i32 + dy, color);
+        }
+    }
+}
+
+fn put(img: &mut RgbaImage, x: i32, y: i32, c: [u8; 3]) {
+    if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() {
+        img.put_pixel(x as u32, y as u32, Rgba([c[0], c[1], c[2], 255]));
+    }
+}
+
+/// Minecraft's own text font.
+struct Font {
+    sheet: RgbaImage,
+}
+
+impl Font {
+    fn new(app: &mut App) -> Result<Font> {
+        Ok(Font { sheet: app.assets.source.texture("minecraft:font/ascii")? })
+    }
+    fn on(&self, c: char, x: u32, y: u32) -> bool {
+        let c = if c.is_ascii() { c as u32 } else { '?' as u32 };
+        self.sheet.get_pixel(c % 16 * 8 + x, c / 16 * 8 + y).0[3] > 0
+    }
+    fn advance(&self, c: char) -> i32 {
+        if c == ' ' { 4 } else { (0..8).rev().find(|x| (0..8).any(|y| self.on(c, *x, y))).map_or(4, |x| x as i32 + 2) }
+    }
+    fn width(&self, s: &str) -> i32 {
+        s.chars().map(|c| self.advance(c)).sum()
+    }
+    fn draw(&self, img: &mut RgbaImage, x: i32, y: i32, s: &str, scale: i32) {
+        // A white outline keeps dark text readable on any background.
+        for (pass, color) in [(true, [255; 3]), (false, [20; 3])] {
+            let mut cx = x;
+            for c in s.chars() {
+                for (px, py) in (0..8).flat_map(|px| (0..8).map(move |py| (px, py))).filter(|(px, py)| self.on(c, *px, *py)) {
+                    let (gx, gy) = (cx + px as i32 * scale, y + py as i32 * scale);
+                    let r = if pass { -1..scale + 1 } else { 0..scale };
+                    for (dx, dy) in r.clone().flat_map(|dx| r.clone().map(move |dy| (dx, dy))) {
+                        put(img, gx + dx, gy + dy, color);
+                    }
+                }
+                cx += self.advance(c) * scale;
+            }
+        }
+    }
+}
