@@ -272,9 +272,13 @@ impl Renderer {
 
     /// Draws at twice the size and averages down, for smooth edges.
     pub fn render(&self, camera: &Camera, width: u32, height: u32, background: [f32; 3]) -> Result<RgbaImage> {
+        self.render_lit(camera, width, height, background, false)
+    }
+
+    pub fn render_lit(&self, camera: &Camera, width: u32, height: u32, background: [f32; 3], fullbright: bool) -> Result<RgbaImage> {
         let (w, h) = (width * 2, height * 2);
         let target = self.target(w, h);
-        self.draw(camera, &target, background, false)?;
+        self.draw(camera, &target, background, fullbright)?;
         let (data, stride) = self.read(&target)?;
         let mut img = RgbaImage::new(width, height);
         img.par_chunks_mut(width as usize * 4).enumerate().for_each(|(y, row)| {

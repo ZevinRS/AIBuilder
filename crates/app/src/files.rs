@@ -9,16 +9,20 @@ pub fn folder() -> Result<PathBuf> {
     Ok(data_dir()?.join("exports"))
 }
 
-/// Shows the exports folder in Explorer.
+/// Where the viewer saves pictures.
+pub fn pictures() -> Result<PathBuf> {
+    Ok(data_dir()?.join("pictures"))
+}
+
+/// Shows a folder in Explorer, making it first if needed.
 #[cfg(windows)]
-pub fn open_folder() -> Result<()> {
+pub fn open_folder(dir: &Path) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "shell32")]
     unsafe extern "system" {
         fn ShellExecuteW(window: isize, verb: *const u16, file: *const u16, args: *const u16, dir: *const u16, show: i32) -> isize;
     }
-    let dir = folder()?;
-    std::fs::create_dir_all(&dir)?;
+    std::fs::create_dir_all(dir)?;
     let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
     // Starting explorer.exe as a child fails here: the viewer has dropped the console its handles came from.
     // SAFETY: the path ends with a zero and outlives the call; the other pointers may be null.
@@ -28,8 +32,9 @@ pub fn open_folder() -> Result<()> {
 }
 
 #[cfg(not(windows))]
-pub fn open_folder() -> Result<()> {
-    std::process::Command::new("xdg-open").arg(folder()?).spawn()?;
+pub fn open_folder(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::process::Command::new("xdg-open").arg(dir).spawn()?;
     Ok(())
 }
 
@@ -54,6 +59,16 @@ pub fn export(reg: &Registry, world: &World, name: &str, format: Format, origin:
         }
     }
     unreachable!()
+}
+
+/// Saves a picture from the viewer under the first free name.
+pub fn save_picture(img: &image::RgbaImage, name: &str) -> Result<PathBuf> {
+    let dir = pictures()?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+    let base = name.replace(' ', "_");
+    let path = (1..).map(|n| dir.join(format!("{base}_{n}.png"))).find(|p| !p.exists()).unwrap();
+    img.save(&path).with_context(|| format!("saving {}", path.display()))?;
+    Ok(path)
 }
 
 /// How many blocks would break when they update.

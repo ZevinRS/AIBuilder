@@ -196,6 +196,8 @@ struct Viewer {
     origin: Option<IVec3>,
     exporting: Option<Receiver<String>>,
     exported: String,
+    /// What happened to the last picture taken.
+    photo: String,
     screenshot: Option<PathBuf>,
     frames: u32,
     /// Walking around as a player, instead of flying.
@@ -415,12 +417,28 @@ impl Viewer {
             _ => _ = ui.weak("Click a block"),
         }
 
+        ui.separator();
+        ui.strong("Picture");
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(self.scene.is_some(), egui::Button::new("Save 1920x1080 picture")).on_hover_text("From where you are now, in the style you are using").clicked() {
+                self.take_photo();
+            }
+            if ui.button("Open folder").clicked()
+                && let Err(e) = files::pictures().and_then(|d| files::open_folder(&d))
+            {
+                self.photo = format!("Could not open the folder: {e:#}");
+            }
+        });
+        if !self.photo.is_empty() {
+            ui.add(egui::Label::new(&self.photo).wrap());
+        }
+
         self.export_controls(ui);
 
         ui.separator();
         egui::CollapsingHeader::new("Controls").show(ui, |ui| {
         egui::Grid::new("help").num_columns(2).show(ui, |ui| {
-            for (a, b) in [("Drag", "Orbit"), ("Right-drag", "Look around"), ("Middle-drag", "Slide"), ("Scroll", "Zoom"), ("W A S D", "Fly"), ("Space / Shift", "Up / down"), ("Ctrl", "Faster"), ("Double-click", "Orbit that block"), ("Page Up / Down", "Top layer"), ("H", "Fullbright"), ("G", "Next style"), ("F", "Walk / fly"), ("N", "Walk through walls")] {
+            for (a, b) in [("Drag", "Orbit"), ("Right-drag", "Look around"), ("Middle-drag", "Slide"), ("Scroll", "Zoom"), ("W A S D", "Fly"), ("Space / Shift", "Up / down"), ("Ctrl", "Faster"), ("Double-click", "Orbit that block"), ("Page Up / Down", "Top layer"), ("H", "Fullbright"), ("G", "Next style"), ("F2", "Save picture"), ("F", "Walk / fly"), ("N", "Walk through walls")] {
                 ui.weak(a);
                 ui.weak(b);
                 ui.end_row();
@@ -464,7 +482,7 @@ impl Viewer {
                 }
             }
             if ui.button("Open folder").clicked()
-                && let Err(e) = files::open_folder()
+                && let Err(e) = files::folder().and_then(|d| files::open_folder(&d))
             {
                 self.exported = format!("Could not open the folder: {e:#}");
             }
@@ -589,7 +607,39 @@ impl Viewer {
         }
     }
 
+    /// Saves what the window shows, without the panel or markers.
+    fn take_photo(&mut self) {
+        self.photo = match self.photo_file() {
+            Ok(p) => format!("Saved {}", p.file_name().unwrap_or_default().to_string_lossy()),
+            Err(e) => format!("Not saved: {e:#}"),
+        };
+    }
+
+    fn photo_file(&mut self) -> Result<PathBuf> {
+        const SIZE: (u32, u32) = (1920, 1080);
+        let scene = self.scene.as_ref().context("no project is open")?;
+        let mut camera = self.camera();
+        // A window wider than the picture would lose its sides, so widen the view to keep them.
+        if let (Projection::Perspective { fov }, Some((_, w, h, ..))) = (&mut camera.projection, self.drawn) {
+            let wider = (w as f32 / h as f32) / (SIZE.0 as f32 / SIZE.1 as f32);
+            *fov = 2.0 * ((*fov / 2.0).to_radians().tan() * wider.max(1.0)).atan().to_degrees();
+        }
+        let mut gpu = self.gpu.lock().unwrap();
+        let img = match self.look.filter(|_| scene.lit) {
+            Some(look) => {
+                let target = gpu.target(SIZE.0, SIZE.1);
+                while gpu.draw_live(&camera, &look, &target)? {}
+                gpu.picture(&target)?
+            }
+            None => gpu.render_lit(&camera, SIZE.0, SIZE.1, SKY, self.fullbright)?,
+        };
+        files::save_picture(&img, &scene.name)
+    }
+
     fn switches(&mut self, ui: &egui::Ui) {
+        if ui.input(|i| i.key_pressed(Key::F2)) {
+            self.take_photo();
+        }
         self.fullbright ^= ui.input(|i| i.key_pressed(Key::H));
         if ui.input(|i| i.key_pressed(Key::G)) {
             self.restyle(match self.look.map(|l| l.studio) {
@@ -808,6 +858,11 @@ impl Viewer {
             212 => save(path.with_extension("bright.png")),
             // Turning all the way round shows what a moving view costs.
             301..=330 => self.yaw += 12.0,
+            // Pictures in both styles, only when checking away from the user's own folder.
+            214 | 342 if std::env::var_os("AIBUILDER_DATA").is_some() => {
+                self.take_photo();
+                eprintln!("photo: {}", self.photo);
+            }
             340 => save(path.with_extension("sunny.png")),
             350 => self.distance *= 3.0,
             360 => save(path.with_extension("far.png")),
@@ -892,6 +947,7 @@ pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
             origin: None,
             exporting: None,
             exported: String::new(),
+            photo: String::new(),
                 screenshot,
                 frames: 0,
                 walk: None,
