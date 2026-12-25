@@ -63,6 +63,15 @@ fn vs_live(v: LiveIn) -> Live {
     o.clip = look.view_proj * vec4<f32>(o.local + o.origin, 1.0);
     return o;
 }
+@vertex
+fn vs_live_mirror(v: LiveIn) -> Live {
+    var o = live(v);
+    var p = o.local + o.origin;
+    p.y = 2.0 * look.toward.w - p.y;
+    o.clip = look.view_proj * vec4<f32>(p, 1.0);
+    o.facts.z = 1u;
+    return o;
+}
 
 /// Direct sun with softened shadow edges. The samples lie in the surface, so it never shades itself.
 fn sun_at(pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
@@ -102,8 +111,13 @@ fn shade(v: Live, blended: bool) -> vec4<f32> {
         if (cover <= 0.0) { discard; }
     }
     let pos = v.local + v.origin;
+    var eye = look.eye.xyz;
     var view = look.toward.xyz;
-    if (look.eye.w < 0.5) { view = normalize(pos - look.eye.xyz); }
+    if (v.facts.z == 1u) {
+        eye.y = 2.0 * look.toward.w - eye.y;
+        view.y = -view.y;
+    }
+    if (look.eye.w < 0.5) { view = normalize(pos - eye); }
     if (max(max(abs(n.x), abs(n.y)), abs(n.z)) > 0.995) { n = round(n); }
     if (dot(n, view) > 0.0) { n = -n; }
     let kind = v.facts.y & 15u;
@@ -174,7 +188,7 @@ fn fs_far(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(backdrop(at.xy, ray[1]), 0.0);
 }
 
-/// The studio floor: the backdrop darkened by shadows and lit by lamps.
+/// The studio floor: the backdrop darkened by shadows and lit by lamps, over the mirrored build.
 @fragment
 fn fs_ground(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let ray = ray_from(at.xy);
@@ -194,5 +208,6 @@ fn fs_ground(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         around = mix(around, sum.rgb / max(sum.w, 1e-3), smoothstep(0.0, 0.08, rim) * f32(sum.w > 1e-3));
     }
     let open = look.sun_color.rgb * look.sun.y + look.zenith.rgb;
-    return vec4<f32>(backdrop(at.xy, ray[1]) * (around + sun_at(p, up)) / open, 1.0);
+    let shine = 0.12 + 0.6 * pow(1.0 + ray[1].y, 3.0);
+    return vec4<f32>(backdrop(at.xy, ray[1]) * (around + sun_at(p, up)) / open, 1.0) * (1.0 - shine);
 }

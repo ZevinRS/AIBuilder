@@ -64,6 +64,8 @@ pub struct Shader {
     uniform: wgpu::Buffer,
     solid: wgpu::RenderPipeline,
     clear: wgpu::RenderPipeline,
+    mirror_solid: wgpu::RenderPipeline,
+    mirror_clear: wgpu::RenderPipeline,
     pub(crate) sun: wgpu::RenderPipeline,
     pub(crate) tint: wgpu::RenderPipeline,
     light: wgpu::ComputePipeline,
@@ -222,6 +224,8 @@ impl Shader {
             uniform: d.create_buffer(&wgpu::BufferDescriptor { label: None, size: size_of::<Uniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
             solid: draw("vs", "fs", Some(Face::Back), GreaterEqual, true, &surfaces),
             clear: draw("vs", "fs_clear", Some(Face::Back), GreaterEqual, true, &surfaces),
+            mirror_solid: draw("vs_mirror", "fs", Some(Face::Front), GreaterEqual, true, &surfaces),
+            mirror_clear: draw("vs_mirror", "fs_clear", Some(Face::Front), GreaterEqual, true, &surfaces),
             sun: draw("vs_sun", "fs_sun", None, LessEqual, true, &untouched),
             tint: draw("vs_sun", "fs_tint", None, LessEqual, false, &tinted),
             light: d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &light, entry_point: Some("light"), compilation_options: Default::default(), cache: None }),
@@ -384,6 +388,9 @@ impl Renderer {
                 let [a, b, c] = &canvas.surfaces;
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { color_attachments: &[attach(a, 0.0), attach(b, 0.0), attach(c, 0.0)], depth_stencil_attachment: deep(&canvas.depth, 0.0), ..Default::default() });
                 build(&mut pass, [&s.solid, &s.clear]);
+                if look.studio {
+                    build(&mut pass, [&s.mirror_solid, &s.mirror_clear]);
+                }
             }
             {
                 let mut pass = enc.begin_compute_pass(&Default::default());

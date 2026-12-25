@@ -16,6 +16,7 @@ struct Out {
     @location(3) @interpolate(flat) page: u32,
     @location(4) @interpolate(flat) origin: vec3<f32>,
     @location(5) @interpolate(flat) material: u32,
+    @location(6) @interpolate(flat) mirrored: u32,
     @location(7) @interpolate(flat) slot: vec3<f32>,
 }
 
@@ -29,6 +30,7 @@ fn vertex(v: In) -> Out {
     o.page = v.pos.w;
     o.slot = slot_of(v.uv, v.pos.w, look.extra.x);
     o.material = u32(v.light.z * 255.0 + 0.5);
+    o.mirrored = 0u;
     return o;
 }
 
@@ -36,6 +38,21 @@ fn vertex(v: In) -> Out {
 fn vs(v: In) -> Out {
     var o = vertex(v);
     o.clip = look.view_proj * vec4<f32>(o.local + o.origin, 1.0);
+    return o;
+}
+
+// The build upside down below the studio floor, leaning a little differently in every sample so
+// reflections blur more the higher up they come from.
+@vertex
+fn vs_mirror(v: In) -> Out {
+    var o = vertex(v);
+    var p = o.local + o.origin;
+    let up = p.y - look.toward.w;
+    p.y = look.toward.w - up;
+    p.x += look.extra.y * up;
+    p.z += look.extra.z * up;
+    o.clip = look.view_proj * vec4<f32>(p, 1.0);
+    o.mirrored = 1u;
     return o;
 }
 
@@ -75,7 +92,7 @@ fn surface(v: Out, see_through: bool) -> Surface {
     }
     var o: Surface;
     o.color = vec4<f32>(c.rgb * v.color.rgb, f32(v.material >> 4u) / 15.0);
-    o.pos = vec4<f32>(v.local + v.origin, 1.0);
+    o.pos = vec4<f32>(v.local + v.origin, 1.0 + f32(v.mirrored));
     o.normal = vec4<f32>(n, f32(kind) + min(keep, 0.99));
     return o;
 }

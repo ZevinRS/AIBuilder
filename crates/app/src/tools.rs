@@ -85,7 +85,7 @@ struct RenderArgs {
     region: Option<[i32; 6]>,
     /// Slice the build open to see inside, such as "y<=5", "x>=10" or "z<=3".
     cut: Option<String>,
-    /// "game" (default) looks as it does in Minecraft; use it to check a build. "sunny" and "studio" are for finished pictures, with soft shadows, bounced light and glow: sunny has open sky, studio a plain backdrop.
+    /// "game" (default) looks as it does in Minecraft; use it to check a build. "sunny" and "studio" are for finished pictures, with soft shadows, bounced light and glow: sunny has open sky, studio a plain backdrop with a reflecting floor.
     style: Option<Style>,
     /// Sun position for sunny and studio: [direction it shines from in degrees (0 south, 90 east), degrees above the horizon]. About 10 is golden hour; below 0 is night, lit by the build's own lights. By default it shines from beside the camera.
     sun: Option<[f32; 2]>,

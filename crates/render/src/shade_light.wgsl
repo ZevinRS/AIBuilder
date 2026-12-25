@@ -124,16 +124,22 @@ fn light(@builtin(global_invocation_id) id: vec3<u32>) {
     let back = backdrop(at, ray);
     var out = back;
     var weight = 0.0;
-    let view = ray;
-    let seen = g.w == 1.0;
+    var view = ray;
+    var seen = g.w == 1.0;
     var fade = 1.0;
     let studio = look.size.w > 0.5;
     if (studio && !seen && ray.y < -1e-4 && start_at.y > look.toward.w) {
         // The studio floor is the backdrop itself, darkened by shadows and lit by lamps.
         let floor_at = start_at + ray * ((look.toward.w - start_at.y) / ray.y);
-        let up = vec3<f32>(0.0, 1.0, 0.0);
-        let open = look.sun_color.rgb * look.sun.y + look.zenith.rgb;
-        out = back * gather(floor_at + up * 0.002, up, 1, 1) / open;
+        let shine = 0.12 + 0.6 * pow(1.0 + ray.y, 3.0);
+        if (rnd() < shine) {
+            seen = g.w == 2.0;
+            view.y = -view.y;
+        } else {
+            let up = vec3<f32>(0.0, 1.0, 0.0);
+            let open = look.sun_color.rgb * look.sun.y + look.zenith.rgb;
+            out = back * gather(floor_at + up * 0.002, up, 1, 1) / open;
+        }
     }
     if (seen) {
         weight = 1.0;
