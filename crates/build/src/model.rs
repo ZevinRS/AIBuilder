@@ -62,7 +62,13 @@ fn three(t: &Table, key: &str, or: f64) -> mlua::Result<DVec3> {
     }
 }
 
+/// A place given as `x=, y=, z=`, or as three plain numbers in front.
 fn corner(t: &Table) -> mlua::Result<DVec3> {
+    match t.raw_len() {
+        0 => {}
+        3 if !["x", "y", "z"].iter().any(|k| t.contains_key(*k).unwrap_or(false)) => return Ok(DVec3::new(t.get(1)?, t.get(2)?, t.get(3)?)),
+        _ => return bad("give a place as x=, y=, z=, or as exactly three numbers"),
+    }
     let n = |k: &str| t.get::<Option<f64>>(k).map(|v| v.unwrap_or(0.0));
     Ok(DVec3::new(n("x")?, n("y")?, n("z")?))
 }
@@ -563,6 +569,17 @@ mod tests {
         let m = model(&format!(r#"{ok} part{{x=-8,y=1,z=2,size={{4,1,4}},block="gold_block"}}"#));
         assert!(m.parts[2].affine().y_axis.length() > 1.0 / 16.0 + 0.001 && m.parts[0].affine().y_axis.length() == 2.0 / 16.0);
         assert!(fights(&m.pieces(&reg()), &|_, _| false).is_empty());
+    }
+
+    #[test]
+    fn places_need_no_names() {
+        let make = |c: &str| make(&reg(), "", &Default::default(), &Default::default(), c, Duration::from_secs(5)).map(|m| m.0);
+        let at = |c: &str| make(c).map(|m| m.corners(None).iter().fold(DVec3::INFINITY, |a, b| a.min(*b)));
+        let part = "part{x=0,y=0,z=0,size=1,block=\"stone\"}";
+        let named = at(&format!("group({{x=1,y=9,z=2,rotate={{0,0,90}}}}, function() {part} end)")).unwrap();
+        assert_eq!(at(&format!("group({{1,9,2,rotate={{0,0,90}}}}, function() {part} end)")).unwrap(), named);
+        assert!(named.y > 0.5);
+        assert!(at("part{1,2,size=1,block=\"stone\"}").is_err());
     }
 
     #[test]

@@ -118,7 +118,7 @@ struct RenderArgs {
     style: Option<Style>,
     /// Sun position for sunny and studio: [direction it shines from in degrees (0 south, 90 east), degrees above the horizon]. About 10 is golden hour; below 0 is night, lit by the build's own lights. By default it shines from beside the camera.
     sun: Option<[f32; 2]>,
-    /// Draw coordinate rulers. On by default in the game style.
+    /// Draw coordinate rulers. On by default in the game style, except in eye views.
     labels: Option<bool>,
     /// Picture width in pixels, up to 2000. Defaults to 1400.
     width: Option<u32>,
@@ -886,7 +886,7 @@ impl Server {
             if let FileFormat::World = a.format {
                 let o = aib_build::level::Options { ground: a.ground, spawn: a.spawn.map(IVec3::from) };
                 let (path, how) = crate::files::export_world(&reg, &world, &p.heads, &name, &o, p.limits.version.as_deref(), a.folder.as_deref())?;
-                return text(format!("Saved the world folder {}\n{} blocks. {how}", path.display(), world.count()));
+                return text(format!("Saved the world folder {}\n{} blocks, {} entities. {how}{}", path.display(), world.count(), world.entities().count(), crate::files::ticking(&world)));
             }
             let format = match a.format {
                 FileFormat::Schem => aib_build::export::Format::Schem,
@@ -896,7 +896,7 @@ impl Server {
             let (path, origin, e) = crate::files::export(&reg, &world, &p.heads, &name, format, a.paste_from.map(IVec3::from), p.limits.version.as_deref(), a.folder.as_deref())?;
             let breaking = crate::files::breaking(&reg, &world);
             let pieces: Vec<String> = world.pieces().into_iter().map(|p| p.0).collect();
-            text(format!("Saved {}\n{}x{}x{}, {} blocks, {} entities. Pieces: {}. Pastes from {}.\n{}", path.display(), e.size.x, e.size.y, e.size.z, world.count(), e.entities, pieces.join(", "), at(origin), crate::files::how(&path, format, &e, breaking)))
+            text(format!("Saved {}\n{}x{}x{}, {} blocks, {} entities. Pieces: {}. Pastes from {}.\n{}", path.display(), e.size.x, e.size.y, e.size.z, world.count(), e.entities, pieces.join(", "), at(origin), crate::files::how(&path, format, &e, breaking) + crate::files::ticking(&world)))
         })
         .await
     }
@@ -1044,8 +1044,10 @@ fn status(app: &mut App) -> Reply {
     let p = app.project()?;
     let mode = p.limits.describe();
     let world = p.world.clone();
-    let n: usize = checks::find(&reg, &app.assets.models, &world, None).loose.iter().map(|l| l.places.len()).sum();
-    let loose = if n > 0 { format!("\n{n} blocks would break when they update, or look like slips; inspect with loose=true lists them.") } else { String::new() };
+    let found = checks::find(&reg, &app.assets.models, &world, None).loose;
+    let count = |breaks: bool| found.iter().filter(|l| l.breaks == breaks).map(|l| l.places.len()).sum::<usize>();
+    let said: Vec<String> = [(count(true), "would break when blocks update"), (count(false), "may be slips, unless you meant them")].iter().filter(|(n, _)| *n > 0).map(|(n, w)| format!("{n} {w}")).collect();
+    let loose = if said.is_empty() { String::new() } else { format!("\nWorth checking: {}. inspect with loose=true lists them.", said.join("; ")) };
     let p = app.project()?;
     let pieces = p.world.pieces();
     let pieces = if pieces.len() < 2 { String::new() } else { format!("\nPieces: {}", pieces.iter().map(|(n, b, e)| format!("{n} ({b} blocks{})", if *e > 0 { format!(", {e} entities") } else { String::new() })).collect::<Vec<_>>().join(", ")) };
@@ -1173,7 +1175,7 @@ fn picture(app: &mut App, a: RenderArgs) -> Reply {
         _ => 3,
     };
     let height = a.height.unwrap_or((width / columns * rows * 4 / 5).max(500)).clamp(200, 2000);
-    let img = view::render(app, &view::Options { views, hidden, region: a.region.map(corners), cut, width, height, labels: a.labels.unwrap_or(style == Style::Game), look })?;
+    let img = view::render(app, &view::Options { views, hidden, region: a.region.map(corners), cut, width, height, labels: a.labels, look })?;
     Ok(vec![png(img)?])
 }
 

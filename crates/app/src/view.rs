@@ -25,7 +25,8 @@ pub struct Options {
     pub cut: Option<(char, bool, i32)>,
     pub width: u32,
     pub height: u32,
-    pub labels: bool,
+    /// Coordinate rulers. Left to itself, game style has them except at eye level, where they cross the build.
+    pub labels: Option<bool>,
     /// Shader mode, instead of how the game looks: whether it is the studio, and where the sun is.
     pub look: Option<(bool, Option<[f32; 2]>)>,
 }
@@ -152,8 +153,9 @@ pub fn render(app: &mut App, o: &Options) -> Result<RgbaImage> {
     let mut out = RgbaImage::from_pixel(w * columns, h * rows, Rgba([255; 4]));
     let font = Font::new(app)?;
     app.shots.clear();
+    let ruled = |v: &str| o.labels.unwrap_or(o.look.is_none() && !v.trim_start().starts_with("eye"));
     let mut points = outline(&shown);
-    if o.labels {
+    if o.views.iter().any(|v| ruled(v)) {
         // Leave room for the rulers around the base.
         let (l, u) = (lo.as_vec3(), hi.as_vec3() + 1.0);
         points.extend([Vec3::new(l.x, l.y, l.z), Vec3::new(u.x, l.y, l.z), Vec3::new(l.x, l.y, u.z), Vec3::new(u.x, l.y, u.z)]);
@@ -172,10 +174,10 @@ pub fn render(app: &mut App, o: &Options) -> Result<RgbaImage> {
         };
         drop(gpu);
         let matrix = cam.matrix(w as f32 / h as f32);
-        if o.labels {
+        if ruled(v) {
             axes(&mut img, &font, matrix, lo, hi);
         }
-        if o.look.is_none() || o.labels {
+        if o.look.is_none() || ruled(v) {
             font.draw(&mut img, 6, 6, v, 2);
         }
         let (x, y) = (i as u32 % columns * w, i as u32 / columns * h);
@@ -197,7 +199,7 @@ pub fn interior(app: &mut App, floors: &[crate::inside::Floor]) -> Result<RgbaIm
         // Nothing below is drawn in the plan, so a hole shows as sky.
         let plan = (f.lo - IVec3::new(2, 1, 2), f.hi + IVec3::new(2, 1, 2));
         for (x, view, region) in [(0, "top".to_string(), Some(plan)), (w, "orbit:20,62".to_string(), Some(around)), (w * 2, f.eye.clone(), None)] {
-            let labels = region.is_some();
+            let labels = Some(region.is_some());
             let img = render(app, &Options { views: vec![view], hidden: vec![], region, cut: None, width: w, height: h, labels, look: None })?;
             image::imageops::replace(&mut out, &img, x as i64, y as i64);
             shots.extend(app.shots.drain(..).map(|s| Shot { x: s.x + x, y: s.y + y, ..s }));

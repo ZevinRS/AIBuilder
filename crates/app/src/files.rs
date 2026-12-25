@@ -82,7 +82,9 @@ pub fn export_world(reg: &Registry, world: &World, heads: &Heads, name: &str, o:
     let w = level::write(reg, &world, &title, &path, o)?;
     let mut s = if to.is_some_and(|p| p.ends_with("saves")) { "It is in your list of worlds now.".to_string() } else { "Move the folder into Minecraft's saves folder, and it shows up in the list of worlds.".into() };
     s += &format!(" Needs {}. You start in creative mode at ({}, {}, {}), at noon with weather and mobs off.", versions::latest(), w.spawn.x, w.spawn.y, w.spawn.z);
-    if w.shift != 0 {
+    if w.shift == 0 {
+        s += " Coordinates are the same as in the project.";
+    } else {
         s += &format!("\nMoved {} by {} blocks to fit the world's height.", if w.shift > 0 { "up" } else { "down" }, w.shift.abs());
     }
     if !missing.is_empty() {
@@ -107,6 +109,11 @@ pub fn breaking(reg: &Registry, world: &World) -> usize {
 }
 
 /// How to paste it, in a line or two.
+/// Displays take their look from a game tick, so a frozen game hides them.
+pub fn ticking(world: &World) -> &'static str {
+    if world.entities().any(|e| e.kind.ends_with("_display")) { "\nDisplay entities stay invisible while the game's ticks are frozen; /tick unfreeze shows them." } else { "" }
+}
+
 pub fn how(path: &Path, format: Format, e: &Exported, breaking: usize) -> String {
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     let mut s = match format {
