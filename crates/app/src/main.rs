@@ -4,6 +4,7 @@ mod catalog;
 mod checks;
 mod files;
 mod inside;
+mod map_view;
 mod notes;
 mod prompts;
 mod modeling;

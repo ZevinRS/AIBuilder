@@ -6,7 +6,7 @@ use anyhow::Result;
 use glam::Vec2;
 use image::{Rgba, RgbaImage};
 
-const PAPER: [u8; 3] = [250, 249, 244];
+pub const PAPER: [u8; 3] = [250, 249, 244];
 const INK: [u8; 3] = [45, 52, 66];
 const TINTS: [[u8; 3]; 8] = [[205, 222, 240], [214, 234, 208], [246, 226, 198], [236, 210, 222], [222, 214, 240], [240, 236, 196], [204, 234, 232], [232, 220, 208]];
 const GRASS: [u8; 3] = [226, 238, 214];
@@ -14,11 +14,11 @@ const DOOR: [u8; 3] = [214, 120, 30];
 const STEP: [u8; 3] = [150, 98, 60];
 const HOLE: [u8; 3] = [190, 60, 60];
 
-fn rect(img: &mut RgbaImage, x: i32, y: i32, w: i32, h: i32, c: [u8; 3]) {
+pub fn rect(img: &mut RgbaImage, x: i32, y: i32, w: i32, h: i32, c: [u8; 3]) {
     (y..y + h).for_each(|y| (x..x + w).for_each(|x| put(img, x, y, c)));
 }
 
-fn shade(c: [u8; 3], by: f32) -> [u8; 3] {
+pub fn shade(c: [u8; 3], by: f32) -> [u8; 3] {
     c.map(|v| (v as f32 * by) as u8)
 }
 

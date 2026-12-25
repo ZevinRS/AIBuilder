@@ -1,6 +1,6 @@
 //! The MCP tools.
 use crate::state::App;
-use crate::{blueprint, modeling, catalog, checks, inside, notes, references, view};
+use crate::{blueprint, modeling, catalog, checks, inside, map_view, notes, references, view};
 use aib_build::{Project, loose};
 use aib_core::IVec3;
 use aib_core::world::iter_box;
@@ -75,9 +75,23 @@ struct BlueprintArgs {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
+struct MapArgs {
+    /// Things to add, or to replace by name. Those left out stay as they are.
+    #[serde(default)]
+    items: Vec<aib_build::map::Item>,
+    /// Names of things to take off the map.
+    #[serde(default)]
+    remove: Vec<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 struct BuildArgs {
-    /// Luau script. See the guide tool for its functions.
+    /// Luau script. See the guide tool for its functions. Can be left out when only saving functions.
+    #[serde(default)]
     script: String,
+    /// Functions to keep in this project, by name, so later scripts can call them without sending them again: {"duck": "function(x, y, z, color) ... end"}. They stay even if the script fails. Send a name again to change it, or with an empty string to remove it.
+    #[serde(default)]
+    functions: std::collections::BTreeMap<String, String>,
     /// Short name for this step in the undo history.
     label: Option<String>,
     /// Join fences, walls, panes and stair corners automatically. On by default.
@@ -130,6 +144,8 @@ struct InspectArgs {
     area: Option<[i32; 6]>,
     /// List every block in the build that would break, fall or change when it updates, small floating pieces, posts showing through roofs, and panes with a stray side.
     loose: Option<bool>,
+    /// Show the code of a function saved in this project.
+    function: Option<String>,
     /// Map one horizontal layer as text. Combine with area to limit it.
     layer: Option<i32>,
 }
@@ -372,6 +388,35 @@ impl Server {
         .await
     }
 
+    #[tool(description = "Lay out a large build before placing blocks: a spawn, village, arena, island or anything with several things in it. Give rough places for zones, landmarks, scenery, paths, water, and what must stay clear. Returns a drawing from above and warns about overlaps, blocked paths and keep-clear areas, landmarks without a path, and empty or crowded zones. Send only the items that change. Call it with nothing to see the map and how the build compares. In build scripts, `map[\"castle\"]` holds its position. Example: {\"items\": [{\"name\": \"spawn\", \"kind\": \"zone\", \"at\": [[0,0]], \"radius\": 60}, {\"name\": \"castle\", \"kind\": \"landmark\", \"area\": [20,-15,44,10], \"height\": 30, \"facing\": \"west\"}, {\"name\": \"palms\", \"kind\": \"scenery\", \"at\": [[-20,12],[-31,-8]], \"radius\": 5}, {\"name\": \"main path\", \"kind\": \"path\", \"points\": [[0,0],[12,-4],[20,-3]], \"width\": 4}, {\"name\": \"border ring\", \"kind\": \"clear\", \"at\": [[0,0]], \"radius\": 60, \"inner\": 57}]}")]
+    async fn map(&self, Parameters(a): Parameters<MapArgs>) -> CallToolResult {
+        self.run(move |app| {
+            let reg = app.assets.registry.clone();
+            let p = app.project()?;
+            let mut m = p.map.clone().unwrap_or_default();
+            if !a.items.is_empty() || !a.remove.is_empty() {
+                m.change(a.items, &a.remove).map_err(|e| anyhow::anyhow!(e))?;
+                p.map = Some(m.clone());
+                p.save(&reg)?;
+            }
+            if m.items.is_empty() {
+                return text("There is no map yet. Send items with their kind and rough place.");
+            }
+            let found = m.check();
+            let mut s = m.lines().join("\n");
+            s += &if found.problems.is_empty() { "\n\nNothing clashes.".to_string() } else { format!("\n\nSaved, but fix these before building (circled in red):\n- {}", found.problems.join("\n- ")) };
+            if !found.hints.is_empty() {
+                s += &format!("\n\nWorth a look:\n- {}", found.hints.join("\n- "));
+            }
+            let differs = m.compare(&reg, &app.project()?.world);
+            if !differs.is_empty() {
+                s += &format!("\n\nWhere the build differs from the map:\n- {}", differs.join("\n- "));
+            }
+            Ok(vec![ContentBlock::text(s), png(map_view::draw(app, &m, &found)?)?])
+        })
+        .await
+    }
+
     #[tool(description = "Make a detailed model out of display entities by itself, before it goes in the build: furniture, vehicles, animals, statues, signs. Work in pixels on an empty grid, look at it from all sides, refine it, then put copies in the build with place_model(name, x, y, z, {rotate=90}) in a build script. Only for projects with display entities turned on. Read the guide's part on models first.")]
     async fn model(&self, Parameters(a): Parameters<ModelArgs>) -> CallToolResult {
         self.run(move |app| {
@@ -393,7 +438,7 @@ impl Server {
                     bail!("Models are made of display entities, which are off in this project. Turn them on with the project tool if the user asked for them.");
                 }
                 let t = Instant::now();
-                let (m, printed) = aib_build::model::make(&reg, &crate::prompts::kit(), &code, Duration::from_secs(20))?;
+                let (m, printed) = aib_build::model::make(&reg, &crate::prompts::kit(), &p.functions, &code, Duration::from_secs(20))?;
                 if m.parts.is_empty() {
                     bail!("the script made no parts");
                 }
@@ -437,15 +482,45 @@ impl Server {
             let p = app.project()?;
             let t = Instant::now();
             let plan = p.plan.as_ref().map(|l| l.build());
-            let kit = format!("{}\n{}", crate::prompts::kit(), plan.as_ref().map_or(String::new(), |b| b.luau()));
-            let o = aib_build::run(&reg, &p.world, &p.heads, &p.models, &p.limits, &kit, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60))?;
+            let kit = format!("{}\n{}", crate::prompts::kit(), plan.as_ref().map_or(String::new(), |b| b.luau()) + &p.map.as_ref().map_or(String::new(), |m| m.luau()));
+            let mut setup = aib_build::Setup { heads: p.heads.clone(), models: p.models.clone(), limits: p.limits.clone(), kit, functions: p.functions.clone(), locks: p.locks.clone() };
+            let mut saved = String::new();
+            if !a.functions.is_empty() {
+                for (name, code) in &a.functions {
+                    if code.trim().is_empty() {
+                        setup.functions.remove(name);
+                    } else {
+                        setup.functions.insert(name.clone(), code.clone());
+                    }
+                }
+                // An empty run shows whether they load.
+                aib_build::run(&reg, &Default::default(), &aib_build::Setup { locks: Default::default(), ..setup.clone() }, "", false, Duration::from_secs(5))?;
+                p.functions = setup.functions.clone();
+                p.save(&reg)?;
+                saved = format!("Saved functions: {}\n", functions(p));
+                if a.script.trim().is_empty() {
+                    return text(saved.trim_end());
+                }
+            }
+            let o = aib_build::run(&reg, &p.world, &setup, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60)).with_context(|| if saved.is_empty() { "The script failed, and nothing was placed".into() } else { format!("{saved}The script failed, and nothing was placed") })?;
             let before = p.world.clone();
             let bad = p.limits.problems(&reg, &before, &o.world);
             if !bad.is_empty() {
                 bail!("Nothing was placed, because this project rules out some of the blocks. {}. Swap those and keep the design as ambitious as it was.", bad.join("; "));
             }
             let changed = !o.world.changed_sections(&p.world).is_empty();
-            let found = checks::find(&reg, &app.assets.models, &o.world, Some(&before));
+            let mut found = checks::find(&reg, &app.assets.models, &o.world, Some(&before));
+            let mut cuts: Vec<loose::Loose> = vec![];
+            for c in &o.cuts {
+                let what = format!("{} cutting into {}", reg.block(c.new).short(), reg.block(c.old).short());
+                match cuts.iter_mut().find(|l| l.what == what) {
+                    Some(l) => l.places.push(c.at),
+                    None => cuts.push(loose::Loose { what, breaks: false, places: vec![c.at] }),
+                }
+            }
+            cuts.sort_by_key(|l| std::cmp::Reverse(l.places.len()));
+            cuts.truncate(8);
+            found.loose.splice(0..0, cuts);
             let loose = found.loose.clone();
             let p = app.project()?;
             if p.limits.stable && loose.iter().any(|l| l.breaks) {
@@ -454,15 +529,24 @@ impl Server {
             }
             let hold = hold(&reg, &o.world, &loose, p.limits.survival);
             // Only what this edit broke, since a build in progress differs from its plan anyway.
-            let strayed: Vec<String> = plan.filter(|_| changed).map_or(vec![], |b| {
+            let mut strayed: Vec<String> = plan.filter(|_| changed).map_or(vec![], |b| {
                 let old = b.compare(&reg, &before);
                 b.compare(&reg, &o.world).into_iter().filter(|l| l.contains(" blocked by ") || l.contains(" in the way ")).filter(|l| !old.contains(l)).collect()
             });
+            if let Some(m) = p.map.as_ref().filter(|_| changed) {
+                let old = m.compare(&reg, &before);
+                strayed.extend(m.compare(&reg, &o.world).into_iter().filter(|l| !old.contains(l)));
+            }
+            let locked = p.locks != o.locks;
+            p.locks = o.locks;
+            if locked && !changed {
+                p.save(&reg)?;
+            }
             if changed {
                 p.commit(a.label.as_deref().unwrap_or("build"), o.world);
                 p.save(&reg)?;
             }
-            let mut s = if changed { format!("Placed {} blocks", o.placed) } else { "Nothing changed".into() };
+            let mut s = saved + &if changed { format!("Placed {} blocks", o.placed) } else { "Nothing changed".into() };
             if let Some((lo, hi)) = o.bounds {
                 s += &format!(" from {} to {}", at(lo), at(hi));
                 app.last_edit = o.bounds;
@@ -479,6 +563,9 @@ impl Server {
             if !o.output.is_empty() {
                 s += &format!("\n{}", o.output);
             }
+            for n in &o.notes {
+                s += &format!("\n{n}");
+            }
             // Every one of these costs the server or players something.
             let count = |f: &dyn Fn(&str) -> bool| app.project.as_ref().map_or(0, |p| p.world.entities().filter(|e| f(&e.kind)).count());
             let (shulkers, displays) = (count(&|k| k == "shulker"), count(&|k| k.ends_with("_display")));
@@ -493,7 +580,7 @@ impl Server {
             }
             s += &question(&loose, &hold);
             if !strayed.is_empty() {
-                s += &format!("\nThis edit goes against the plan:\n- {}\nMove it, or change the plan with the blueprint tool.", strayed.join("\n- "));
+                s += &format!("\nThis edit goes against the plan:\n- {}\nMove it, or change the plan with the blueprint or map tool.", strayed.join("\n- "));
             }
             let mut out = vec![ContentBlock::text(s)];
             let own = app.project_notes();
@@ -535,12 +622,15 @@ impl Server {
                     None => "Nothing there.".into(),
                 });
             }
+            if let Some(n) = a.function {
+                let p = app.project()?;
+                return text(p.functions.get(&n).cloned().with_context(|| format!("no function named \"{n}\". Saved: {}", functions(p)))?);
+            }
             let world = app.project()?.world.clone();
-            let plan = app.project()?.plan.clone();
             let reg = &app.assets.registry;
             if a.loose == Some(true) {
                 let found = checks::find(reg, &app.assets.models, &world, None);
-                let differs = plan.map_or(vec![], |l| l.build().compare(reg, &world));
+                let differs = strays(app.project.as_ref().unwrap(), reg, &world);
                 let differs = if differs.is_empty() { String::new() } else { format!("\n\nWhere the build differs from its plan:\n- {}", differs.join("\n- ")) };
                 if found.loose.is_empty() && !differs.is_empty() {
                     return text(differs.trim_start());
@@ -799,6 +889,19 @@ fn piece_numbers(world: &aib_core::World, names: &[String]) -> Result<Vec<u8>> {
         .collect()
 }
 
+/// Differences from both plans.
+fn strays(p: &aib_build::Project, reg: &aib_core::Registry, world: &aib_core::World) -> Vec<String> {
+    let mut out = p.plan.as_ref().map_or(vec![], |l| l.build().compare(reg, world));
+    out.extend(p.map.as_ref().map_or(vec![], |m| m.compare(reg, world)));
+    out
+}
+
+/// What scripts can call in this project.
+fn functions(p: &aib_build::Project) -> String {
+    let l: Vec<String> = p.functions.iter().map(|(n, c)| aib_build::library::signature(n, c)).collect();
+    if l.is_empty() { "none".into() } else { l.join(", ") }
+}
+
 fn status(app: &mut App) -> Reply {
     let reg = app.assets.registry.clone();
     let p = app.project()?;
@@ -809,6 +912,13 @@ fn status(app: &mut App) -> Reply {
     let p = app.project()?;
     let pieces = p.world.pieces();
     let pieces = if pieces.len() < 2 { String::new() } else { format!("\nPieces: {}", pieces.iter().map(|(n, b, e)| format!("{n} ({b} blocks{})", if *e > 0 { format!(", {e} entities") } else { String::new() })).collect::<Vec<_>>().join(", ")) };
+    let mut mode = mode;
+    if !p.functions.is_empty() {
+        mode += &format!("\nSaved functions: {}", functions(p));
+    }
+    if !p.locks.is_empty() {
+        mode += &format!("\nLocked pieces: {}", p.locks.iter().map(|(n, a)| if *a > 0 { format!("{n} (and {a} above)") } else { n.clone() }).collect::<Vec<_>>().join(", "));
+    }
     text(match p.world.bounds() {
         Some((lo, hi)) => {
             let s = hi - lo + 1;
@@ -867,7 +977,7 @@ fn closer(app: &mut App, found: &checks::Found, before: &aib_core::World) -> Rep
     if spots.is_empty() {
         return Ok(vec![]);
     }
-    let marked = spots.iter().any(|s| s.flagged);
+    let marked = spots.iter().any(|s| !s.marks.is_empty());
     let mut out = vec![ContentBlock::text(if marked { "Close-ups, with likely mistakes outlined in red:" } else { "Close-ups of the new detail:" })];
     out.push(png(view::closeups(app, &world, &spots)?)?);
     Ok(out)

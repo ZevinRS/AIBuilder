@@ -99,13 +99,14 @@ pub fn misplaced(reg: &Registry, w: &World, solids: &mut dyn FnMut(StateId) -> V
             say(format!("{} running into {}", p.name(), reg.block(s).short()), area.0);
             continue;
         }
-        let mut within = |q: DVec3, near: f32| {
+        let mut touches = |q: DVec3, near: f32, leaves: bool| {
             iter_box((q - near as f64).floor().as_ivec3(), (q + near as f64).floor().as_ivec3()).any(|c| {
                 let s = w.get(c);
                 let r = (q - c.as_dvec3()).as_vec3();
-                real(s) && solids(s).iter().any(|(a, b)| r.cmpge(*a - near).all() && r.cmple(*b + near).all())
+                real(s) && (leaves || !reg.block(s).is("LeavesBlock")) && solids(s).iter().any(|(a, b)| r.cmpge(*a - near).all() && r.cmple(*b + near).all())
             })
         };
+        let mut within = |q: DVec3, near: f32| touches(q, near, true);
         // The spots it stands on: everything that reaches down as far as its lowest part.
         let mut feet: Vec<DVec3> = vec![];
         for x in &p.pieces {
@@ -120,6 +121,11 @@ pub fn misplaced(reg: &Registry, w: &World, solids: &mut dyn FnMut(StateId) -> V
             }
         }
         let held = feet.iter().filter(|f| within(**f, 0.12)).count();
+        if held > 0 && !feet.iter().any(|f| touches(*f, 0.12, false)) && !p.pieces.iter().any(|x| lattice(&x.hull).any(|q| touches(q, 0.05, false))) {
+            say(format!("{} resting on leaves", p.name()), area.0);
+            continue;
+        }
+        let mut within = |q: DVec3, near: f32| touches(q, near, true);
         if held == 0 {
             if p.pieces.len() > 1 && !p.pieces.iter().any(|x| lattice(&x.hull).any(|q| within(q, 0.3))) {
                 say(format!("{} touching nothing", p.name()), area.0);
@@ -204,7 +210,7 @@ mod tests {
                     for i=0,1 do for j=0,1 do display{x=x+i*1.4,y=y,z=z+j*0.6,size={0.1,0.4,0.1},block="oak_planks"} end end
                     display{x=x-0.1,y=y+0.4,z=z-0.1,size={1.6,0.1,0.8},block="red_wool"}
                 end "#;
-            aib_build::run(reg, &World::default(), &Default::default(), &Default::default(), &limits, "", &format!("{base}{code}"), true, Duration::from_secs(5)).unwrap().world
+            aib_build::run(reg, &World::default(), &aib_build::Setup { limits: limits.clone(), ..Default::default() }, &format!("{base}{code}"), true, Duration::from_secs(5)).unwrap().world
         };
         let slips = |w: &World| -> Vec<String> { misplaced(reg, w, &mut |s| crate::walk::solids(reg, &assets.models, s)).into_iter().map(|s| s.what).collect() };
         assert_eq!(slips(&run(r#"chair(5,1,5) fill(9,1,4,9,1,8,"stone") chair(10.2,1,5) display{x=9,y=1.5,z=9,size={1,1,0.3},block="oak_planks"}"#)), [] as [String; 0]);

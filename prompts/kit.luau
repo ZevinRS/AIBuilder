@@ -403,16 +403,19 @@ end
 function canopy(t)
 	local o = options("canopy", t, {
 		x1 = REQUIRED, x2 = REQUIRED, z1 = REQUIRED, z2 = REQUIRED, y = REQUIRED,
-		height = 4, colors = { "birch", "mangrove" }, stripe = 2, sag = 1.5, lift = 1, post = "spruce_fence",
+		height = 4, colors = { "birch", "mangrove" }, stripe = 2, sag = "", lift = "", post = "spruce_fence",
 	})
 	box(o)
 	local cx, cz = (o.x1 + o.x2) / 2, (o.z1 + o.z2) / 2
 	local rx, rz = max((o.x2 - o.x1) / 2, 0.5), max((o.z2 - o.z1) / 2, 0.5)
 	local color = stripes(o.colors, o.stripe)
 	local wide = rx >= rz
+	-- Small cloth hangs less, or neighbouring columns would tear apart.
+	local short = min(rx, rz)
+	local sag, lift = min(o.sag or 1.5, short * 0.3), min(o.lift or 0.5, short * 0.12)
 	local function height(x, z)
 		local u, v = ((x - cx) / rx) ^ 2, ((z - cz) / rz) ^ 2
-		return o.y + o.height - o.sag * (1 - (u + v) / 2) + o.lift * u * v
+		return o.y + o.height - sag * (1 - (u + v) / 2) + lift * u * v
 	end
 	if o.post then
 		for _, x in { o.x1, o.x2 } do
@@ -460,6 +463,9 @@ local function lasting(leaves)
 	end))
 end
 
+-- What a trunk may grow through. Anything else was built on purpose.
+local WILD = "air,replaceable,*_leaves,*_sapling,dirt,coarse_dirt,rooted_dirt,grass_block,podzol,mycelium,moss_block,pale_moss_block,mud,sand,red_sand,gravel,clay,snow,snow_block"
+
 function tree(t)
 	local o = options("tree", t, {
 		x = REQUIRED, y = REQUIRED, z = REQUIRED, kind = "round", height = "", spread = "", log = "", leaves = "", seed = "", tufts = "", lean = "",
@@ -475,6 +481,9 @@ function tree(t)
 	local H = o.height or kind.height
 	local R = max((o.spread or kind.spread * H), 1)
 	local log, leaves = o.log or kind.log, lasting(o.leaves or kind.leaves)
+	if type(o.lean or 0) ~= "number" or abs(o.lean or 0) > 0.8 then
+		fail("tree lean is how far the top moves sideways as a share of the height, from 0 to 0.8")
+	end
 	local seed = o.seed or floor(rand(o.x, o.y, o.z, 9) * 100000)
 	local count = 0
 	local function r(a, b)
@@ -494,12 +503,25 @@ function tree(t)
 		local x, y, z = trunk(crown * i / 6)
 		points[i + 1] = { x, y, z, max(thick * (1.35 - (o.kind == "conifer" and 1.35 or 0.9) * i / 6), 0) }
 	end
+	local mine, met, first = {}, 0, nil
 	local function wood(x, y, z)
-		set(x, y, z, log)
+		local key = x .. "," .. y .. "," .. z
+		if mine[key] then
+			return
+		end
+		mine[key] = true
+		if place(shape.box(x, y, z, x, y, z), log, { only = WILD }) == 0 and y > o.y then
+			local name = string.gsub(get(x, y, z), "%[.*", "")
+			-- Its own trunk and branches do not count.
+			if not string.find(log, name, 1, true) then
+				met += 1
+				first = first or name .. " at (" .. key .. ")"
+			end
+		end
 	end
 	limb(points, wood)
 	-- Thick trunks may reach one block into the ground, but no deeper.
-	place(shape.curve(points):intersect(shape.box(o.x - H * 2, o.y - 1, o.z - H * 2, o.x + H * 2, o.y + H * 2, o.z + H * 2)), log)
+	place(shape.curve(points):intersect(shape.box(o.x - H * 2, o.y - 1, o.z - H * 2, o.x + H * 2, o.y + H * 2, o.z + H * 2)), log, { only = WILD })
 	-- Roots flare out from the base.
 	if H >= 8 and o.kind ~= "palm" then
 		local n = H >= 14 and 5 or 3
@@ -590,7 +612,7 @@ function tree(t)
 			local branch = { { x, y, z, thick * 0.6 }, { x + cos(a) * long * 0.55, y + long * 0.15, z + sin(a) * long * 0.55, thick * 0.3 }, { ex, ey, ez, 0 } }
 			limb(branch, wood)
 			if thick > 0.5 then
-				place(shape.path(branch), log)
+				place(shape.path(branch), log, { only = WILD })
 			end
 			if o.kind == "dead" then
 				for _, side in { -0.7, 0.6 } do
@@ -607,6 +629,9 @@ function tree(t)
 			local x, y, z = trunk(crown)
 			clump(x, y + 1, z, R * (pads and 0.6 or 0.64), max(R * (pads and 0.26 or 0.62), 1.2), pads and 4 or 1, pads and 2 or 1.3)
 		end
+	end
+	if met > 0 then
+		print("The " .. o.kind .. " tree at (" .. o.x .. ", " .. o.y .. ", " .. o.z .. ") ran into " .. first .. ". " .. met .. " of its blocks were left out there. Move it, lean it less or change its seed.")
 	end
 end
 
@@ -727,6 +752,60 @@ function raise_plan(t)
 			end
 		end
 	end
+end
+
+-- Whether a position lies in something on the map, or within `margin` blocks of it.
+function on_map(name, x, z, margin)
+	local t = map and map[name] or fail("there is nothing called " .. tostring(name) .. " on the map")
+	local function near(d)
+		return d < (margin or 0)
+	end
+	local function line(a, b)
+		local dx, dz = b[1] - a[1], b[2] - a[2]
+		local l = dx * dx + dz * dz
+		local u = l == 0 and 0 or max(0, min(1, ((x - a[1]) * dx + (z - a[2]) * dz) / l))
+		return sqrt((x - a[1] - dx * u) ^ 2 + (z - a[2] - dz * u) ^ 2)
+	end
+	local function rect(x1, z1, x2, z2)
+		return max(min(x1, x2) - x, x - max(x1, x2), min(z1, z2) - z, z - max(z1, z2)) - 0.5
+	end
+	if t.area and near(rect(t.area[1], t.area[2], t.area[3], t.area[4])) then
+		return true
+	end
+	for _, c in t.at or {} do
+		if t.size then
+			local w, d = (t.size[1] - 1) / 2, (t.size[2] - 1) / 2
+			if near(rect(c[1] - w, c[2] - d, c[1] + w, c[2] + d)) then
+				return true
+			end
+		else
+			local d = sqrt((x - c[1]) ^ 2 + (z - c[2]) ^ 2)
+			if near(max(d - (t.radius or 3), t.inner and t.inner - d or -math.huge)) then
+				return true
+			end
+		end
+	end
+	local p = t.points or {}
+	if t.kind == "path" or t.kind == "clear" then
+		for i = 1, #p - 1 do
+			if near(line(p[i], p[i + 1]) - (t.width or 3) / 2) then
+				return true
+			end
+		end
+	elseif #p > 2 then
+		local inside = false
+		for i = 1, #p do
+			local a, b = p[i], p[i % #p + 1]
+			if (margin or 0) > 0 and line(a, b) < margin then
+				return true
+			end
+			if (a[2] > z) ~= (b[2] > z) and x < (b[1] - a[1]) * (z - a[2]) / (b[2] - a[2]) + a[1] then
+				inside = not inside
+			end
+		end
+		return inside
+	end
+	return false
 end
 
 -- For models, in pixels ----------------------------------------------------

@@ -148,6 +148,11 @@ impl World {
         std::iter::once(MAIN).chain(self.names.iter().map(String::as_str))
     }
 
+    /// An empty world with the same pieces.
+    pub fn blank(&self) -> World {
+        World { names: self.names.clone(), piece: self.piece, ..World::default() }
+    }
+
     pub fn find_piece(&self, name: &str) -> Option<u8> {
         self.piece_names().position(|n| n.eq_ignore_ascii_case(name.trim())).map(|i| i as u8)
     }

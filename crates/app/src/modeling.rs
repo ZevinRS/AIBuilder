@@ -27,7 +27,7 @@ pub fn bench(reg: &Arc<Registry>, m: &Model) -> World {
         for z={z1},{z2},16 do part{{x={x1},y=-0.31,z=z-0.2,size={{{dx},0.2,0.4}},block="gray_concrete"}} end"#,
         x1 = lo.x, x2 = hi.x, z1 = lo.z, z2 = hi.z, dx = hi.x - lo.x, dz = hi.z - lo.z
     );
-    if let Ok((grid, _)) = make(reg, "", &lines, Duration::from_secs(2)) {
+    if let Ok((grid, _)) = make(reg, "", &Default::default(), &lines, Duration::from_secs(2)) {
         grid.world(reg, SCALE).entities().for_each(|e| w.add_entity((**e).clone()));
     }
     w

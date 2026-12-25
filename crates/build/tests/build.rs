@@ -1,5 +1,5 @@
 //! Runs scripts against the real block list. Skipped when setup has not been run.
-use aib_build::{Project, run};
+use aib_build::{Project, Setup, run};
 use aib_core::{IVec3, Registry, World, transform::Turn};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -12,7 +12,7 @@ static REG: LazyLock<Option<Arc<Registry>>> = LazyLock::new(|| {
 const KIT: &str = include_str!("../../../prompts/kit.luau");
 
 fn exec(code: &str) -> Result<aib_build::Outcome, String> {
-    run(REG.as_ref().unwrap(), &World::default(), &Default::default(), &Default::default(), &Default::default(), KIT, code, true, Duration::from_secs(5)).map_err(|e| e.to_string())
+    run(REG.as_ref().unwrap(), &World::default(), &Setup { kit: KIT.into(), ..Setup::default() }, code, true, Duration::from_secs(5)).map_err(|e| e.to_string())
 }
 fn at(o: &aib_build::Outcome, x: i32, y: i32, z: i32) -> String {
     REG.as_ref().unwrap().format_short(o.world.get(IVec3::new(x, y, z)))
@@ -199,7 +199,7 @@ fn kit_materials_and_slopes_match() {
     let code = "surface{x1=0,x2=4,z1=0,z2=0,block='red_wool',height=function(x) return x end}";
     assert_eq!(at(&exec(code).unwrap(), 2, 2, 0), "red_wool_stairs[facing=east]");
     let old = aib_build::limits::Limits { version: Some("1.21.4".into()), ..Default::default() };
-    let o = run(REG.as_ref().unwrap(), &World::default(), &Default::default(), &Default::default(), &old, KIT, code, true, Duration::from_secs(5)).unwrap();
+    let o = run(REG.as_ref().unwrap(), &World::default(), &Setup { kit: KIT.into(), limits: old.clone(), ..Setup::default() }, code, true, Duration::from_secs(5)).unwrap();
     assert_eq!(at(&o, 2, 2, 0), "red_wool");
 }
 
@@ -266,7 +266,7 @@ fn sides_chosen_by_hand_stay() {
     assert!(at(&o, 1, 1, 1).contains("north=true"));
     // A later edit beside it leaves the choice alone, but still joins its other neighbours.
     let reg = REG.as_ref().unwrap();
-    let again = run(reg, &o.world, &Default::default(), &Default::default(), &Default::default(), KIT, "set(2,1,2,'glass_pane') set(1,1,2,'glass_pane')", true, Duration::from_secs(5)).unwrap();
+    let again = run(reg, &o.world, &Setup { kit: KIT.into(), ..Setup::default() }, "set(2,1,2,'glass_pane') set(1,1,2,'glass_pane')", true, Duration::from_secs(5)).unwrap();
     assert!(!at(&again, 2, 1, 1).contains("north=true"));
     assert!(at(&again, 1, 1, 1).contains("south=true"));
 }
@@ -285,4 +285,123 @@ fn mixes_come_in_patches_unless_asked_not_to() {
     }
     assert!(paired("mix{dirt=3,stone=1,scale=0}") < 0.35);
     exec("local v, edge = voronoi(3.2, 1.5, 0, 4) assert(v >= 0 and v < 1 and edge >= 0) local p = perlin(3.2, 1.5) assert(p >= 0 and p < 1)").unwrap();
+}
+
+fn with(world: &World, f: &[(&str, &str)], locks: &[(&str, i32)], code: &str) -> Result<aib_build::Outcome, String> {
+    let setup = Setup { kit: KIT.into(), functions: f.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), locks: locks.iter().map(|(a, b)| (a.to_string(), *b)).collect(), ..Setup::default() };
+    run(REG.as_ref().unwrap(), world, &setup, code, true, Duration::from_secs(5)).map_err(|e| e.to_string())
+}
+
+#[test]
+fn saved_functions_are_there_for_every_script() {
+    need_data!();
+    let duck = ("duck", "function(x, y, z, color)\n\tbody(x, y, z, color or 'yellow_wool')\nend");
+    let body = ("body", "local h = 2\nreturn function(x, y, z, b) fill(x, y, z, x, y + h, z, b) end");
+    let o = with(&World::default(), &[duck, body], &[], "duck(0,0,0) duck(4,0,0,'red_wool')").unwrap();
+    assert_eq!((at(&o, 0, 2, 0).as_str(), at(&o, 4, 1, 0).as_str()), ("yellow_wool", "red_wool"));
+    assert_eq!(aib_build::library::signature(duck.0, duck.1), "duck(x, y, z, color)");
+    assert_eq!(aib_build::library::signature(body.0, body.1), "body(x, y, z, b)");
+    let bad = |n: &str, c: &str| with(&World::default(), &[(n, c)], &[], "").err().unwrap();
+    assert!(bad("fill", "function() end").contains("built in"));
+    assert!(bad("two words", "function() end").contains("letters"));
+    assert!(bad("duck", "function(x) if end").contains("duck has a mistake"));
+    assert!(bad("duck", "local x = 1").contains("not a function"));
+    assert!(with(&World::default(), &[("duck", "function(x)\n\tset(x, 0, 0, 'nope')\nend")], &[], "\nduck(1)").err().unwrap().contains("line 2"));
+}
+
+#[test]
+fn locked_pieces_stay_as_they_were() {
+    need_data!();
+    let o = exec("fill(0,0,0,20,0,20,'sand') piece('ring', function() fill(5,0,5,9,0,5,'red_concrete') end) lock('ring',{above=2}) place(shape.sphere(7,1,5,3),'stone')").unwrap();
+    assert_eq!((at(&o, 7, 0, 5).as_str(), at(&o, 7, 2, 5).as_str(), at(&o, 7, 3, 5).as_str(), at(&o, 7, 1, 6).as_str()), ("red_concrete", "air", "stone", "stone"));
+    assert!(o.notes[0].contains("\"ring\" is locked"), "{:?}", o.notes);
+    assert_eq!(o.locks["ring"], 2);
+    let again = with(&o.world, &[], &[("ring", 2)], "fill(0,0,0,20,0,20,'dirt')").unwrap();
+    assert_eq!((at(&again, 7, 0, 5).as_str(), at(&again, 7, 0, 6).as_str()), ("red_concrete", "dirt"));
+    assert_eq!(again.world.piece_at(IVec3::new(7, 0, 5)), "ring");
+    let free = with(&o.world, &[], &[("ring", 2)], "unlock('ring') fill(0,0,0,20,0,20,'dirt')").unwrap();
+    assert_eq!(at(&free, 7, 0, 5), "dirt");
+    assert!(free.locks.is_empty() && free.notes.is_empty());
+    assert!(exec("lock('nothing')").err().unwrap().contains("no piece"));
+}
+
+#[test]
+fn ground_looks_past_plants() {
+    need_data!();
+    let o = exec("fill(0,0,0,20,3,20,'sand') set(2,4,2,'short_grass') fill(5,4,5,5,9,5,'jungle_log') fill(3,10,3,8,10,8,'jungle_leaves') fill(12,3,12,12,3,12,'water')
+        at(1,2,1,{rotate=90},function() print(ground(-1,1)) end) print(ground(5,5)) print(ground(12,12)) print(ground(50,50)) fill(0,20,0,20,20,20,'stone') print(ground(5,5)) print(ground(5,5,{from=19})) print(ground(5,5,{only='jungle_leaves'}))").unwrap();
+    let lines: Vec<String> = o.output.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+    assert_eq!(lines, ["1 sand", "3 sand", "2 sand", "nil nil", "20 stone", "3 sand", "10 jungle_leaves"]);
+}
+
+#[test]
+fn any_angle_turns_without_holes() {
+    need_data!();
+    let part = "function() fill(-4,0,-4,4,6,4,'stone') set(4,3,0,'coal_block') set(0,7,0,'oak_stairs[facing=east]') set(1,7,0,'oak_sign[rotation=0]') end";
+    let straight = exec(&format!("at(0,0,0,{{rotate=90}},{part})")).unwrap();
+    for deg in [17, 30, 45, 61, 200] {
+        let o = exec(&format!("at(50,10,50,{{rotate={deg}}},{part})")).unwrap();
+        let (a, b) = (o.world.count() as f32, straight.world.count() as f32);
+        assert!((a / b - 1.0).abs() < 0.06, "{deg}: {a} blocks instead of {b}");
+        for y in 10..=16 {
+            for (x, z) in (-3..=3).flat_map(|x| (-3..=3).map(move |z| (x, z))) {
+                assert_ne!(at(&o, 50 + x, y, 50 + z), "air");
+            }
+        }
+        let names: Vec<String> = aib_core::world::iter_box(IVec3::new(40, 10, 40), IVec3::new(60, 20, 60)).map(|p| at(&o, p.x, p.y, p.z)).collect();
+        assert!(names.iter().any(|n| n == "coal_block"), "{deg} lost its eye");
+    }
+    // Exactly like the plain turn when the angle is all but the same.
+    let near = exec(&format!("at(0,0,0,{{rotate=90.001}},{part})")).unwrap();
+    assert_eq!((at(&near, 0, 3, 4), at(&near, 0, 7, 0)), (at(&straight, 0, 3, 4), at(&straight, 0, 7, 0)));
+    assert!(exec("at(0,0,0,{rotate=30},function() cushion(0,0,0,'red') end)").err().unwrap().contains("entities"));
+}
+
+#[test]
+fn replace_says_what_its_name_missed() {
+    need_data!();
+    let set = "set(0,0,0,'red_wool') set(1,0,0,'red_wool_stairs') set(2,0,0,'red_wool_slab') set(3,0,0,'red_wool_slab')";
+    let o = exec(&format!("{set} replace(0,0,0,9,9,9,'red_wool','air')")).unwrap();
+    assert!(o.notes[0].contains("2 red_wool_slab and 1 red_wool_stairs"), "{:?}", o.notes);
+    let o = exec(&format!("{set} replace(0,0,0,9,9,9,'red_wool*','air')")).unwrap();
+    assert!(o.notes.is_empty() && o.world.count() == 0);
+}
+
+#[test]
+fn trees_leave_builds_alone() {
+    need_data!();
+    let o = exec("fill(-9,0,-9,9,0,9,'sand') fill(-9,4,-9,9,4,9,'stone_bricks') tree{x=0,y=1,z=0,kind='palm',seed=4}").unwrap();
+    assert!((-9..=9).all(|x| (-9..=9).all(|z| at(&o, x, 4, z) == "stone_bricks")));
+    assert!(o.output.contains("ran into stone_bricks"), "{}", o.output);
+    assert_eq!(exec("fill(-9,0,-9,9,0,9,'grass_block') tree{x=0,y=1,z=0} tree{x=40,y=1,z=0,kind='palm'}").unwrap().output, "");
+    assert!(exec("tree{x=0,y=0,z=0,kind='palm',lean=5}").err().unwrap().contains("0 to 0.8"));
+}
+
+#[test]
+fn small_canopies_have_no_holes() {
+    need_data!();
+    for (w, d) in [(4, 3), (4, 4), (5, 4), (7, 5), (12, 9)] {
+        let o = exec(&format!("canopy{{x1=0,x2={w},z1=0,z2={d},y=0,post=false}}")).unwrap();
+        for (x, z) in (0..=w).flat_map(|x| (0..=d).map(move |z| (x, z))) {
+            assert!((-2..9).any(|y| at(&o, x, y, z) != "air"), "{w}x{d} has a hole at {x}, {z}");
+        }
+        assert_no_gaps(&o, (0, 0), (w, d));
+    }
+}
+
+#[test]
+fn objects_say_what_they_cut_into() {
+    need_data!();
+    let pool = "place(shape.cylinder(0,0,0,9,1):subtract(shape.cylinder(0,0,0,7,1)),'smooth_quartz_slab')";
+    let duck = ("duck", "function(x, y, z) fill(x, y, z, x+3, y+1, z+2, 'yellow_concrete') fill(x, y+2, z, x+1, y+3, z+2, 'yellow_concrete') end");
+    let same = with(&World::default(), &[duck], &[], &format!("{pool} duck(5,0,-1) duck(-3,0,-1)")).unwrap();
+    assert!(!same.cuts.is_empty() && same.cuts.iter().all(|c| c.at.x >= 7), "{:?}", same.cuts);
+    let before = exec(pool).unwrap();
+    let later = with(&before.world, &[], &[], "fill(3,0,-1,8,1,1,'yellow_concrete')").unwrap();
+    assert!(!later.cuts.is_empty());
+    // A window with a sill, weathering, and a house on open ground are all meant.
+    let wall = exec("fill(-9,0,-9,9,0,9,'grass_block') walls(-5,1,-5,5,5,5,'stone_bricks')").unwrap();
+    for ok in ["fill(-1,2,5,1,3,5,'glass_pane') fill(-1,1,6,1,1,6,'spruce_slab')", "replace(-5,1,-5,5,5,5,'stone_bricks','3 stone_bricks, 1 cracked_stone_bricks')", "at(7,0,7,function() fill(0,0,0,2,3,2,'oak_planks') end)"] {
+        assert_eq!(with(&wall.world, &[], &[], ok).unwrap().cuts, [], "{ok}");
+    }
 }

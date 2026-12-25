@@ -144,8 +144,8 @@ impl Bench {
 }
 
 /// Runs a model's script. Nothing but parts may come out of it.
-pub fn make(reg: &Arc<Registry>, kit: &str, code: &str, limit: Duration) -> Result<(Model, String)> {
-    let (parts, output) = script::bench(reg, kit, code, limit)?;
+pub fn make(reg: &Arc<Registry>, kit: &str, functions: &crate::library::Functions, code: &str, limit: Duration) -> Result<(Model, String)> {
+    let (parts, output) = script::bench(reg, kit, functions, code, limit)?;
     let mut m = Model { script: code.into(), parts };
     m.settle(reg);
     Ok((m, output))
@@ -550,7 +550,7 @@ mod tests {
     }
 
     fn model(code: &str) -> Model {
-        make(&reg(), include_str!("../../../prompts/kit.luau"), code, Duration::from_secs(5)).unwrap().0
+        make(&reg(), include_str!("../../../prompts/kit.luau"), &Default::default(), code, Duration::from_secs(5)).unwrap().0
     }
 
     #[test]
@@ -584,14 +584,14 @@ mod tests {
     fn kit_shapes_join_up() {
         let m = model(r#"beam{from={0,0,0},to={10,10,4},size=2,block="stone"} ring{x=0,y=0,z=0,r=8,size={2,2},axis="z",block="oak_log"} tube{points={{0,0,0,3},{0,8,0,2},{6,12,0,1}},block="dirt"}"#);
         assert!(m.problems(&reg()).iter().all(|p| !p.contains("touches nothing")), "{:?}", m.problems(&reg()));
-        assert!(make(&reg(), "", "set(0,0,0,'stone')", Duration::from_secs(5)).is_err());
+        assert!(make(&reg(), "", &Default::default(), "set(0,0,0,'stone')", Duration::from_secs(5)).is_err());
     }
 
     #[test]
     fn displays_in_a_build_stop_flickering() {
         let limits = crate::limits::Limits { displays: true, ..Default::default() };
         let code = r#"fill(0,0,0,4,0,4,"stone") display{x=1,y=0.5,z=1,size={1,0.5,1},block="gold_block"} display{x=1.5,y=0.5,z=1.5,size={2,0.5,0.3},block="dirt"} display{x=3,y=1,z=3,size=0.5,block="dirt"}"#;
-        let o = crate::run(&reg(), &World::default(), &Default::default(), &Default::default(), &limits, "", code, true, Duration::from_secs(5)).unwrap();
+        let o = crate::run(&reg(), &World::default(), &crate::Setup { limits: limits.clone(), ..Default::default() }, code, true, Duration::from_secs(5)).unwrap();
         assert_eq!(o.settled, 2);
         let mut w = o.world;
         assert_eq!(settle_world(&reg(), &mut w), 0);

@@ -102,7 +102,7 @@ pub enum Kind {
 }
 
 impl Side {
-    fn dir(self) -> Dir {
+    pub fn dir(self) -> Dir {
         [Dir::North, Dir::East, Dir::South, Dir::West][self as usize]
     }
 }
@@ -745,7 +745,7 @@ impl Built {
     }
 }
 
-fn literal(v: &serde_json::Value, out: &mut String) {
+pub(crate) fn literal(v: &serde_json::Value, out: &mut String) {
     match v {
         serde_json::Value::Null => out.push_str("nil"),
         serde_json::Value::Array(a) => {

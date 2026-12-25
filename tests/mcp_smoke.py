@@ -217,6 +217,28 @@ call("render", image="planned_cut", views=["orbit:30,55"], cut="y<=4")
 call("project", action="open", name="closer")
 assert "Tour page 1 of" in call("render", tour=1, image="tour")
 call("render", tour=99, fails=True)
+call("project", action="create", name="mapped")
+assert "no map yet" in call("map")
+plan = [{"name": "spawn", "kind": "zone", "at": [[0, 0]], "radius": 45}, {"name": "sea", "kind": "water", "points": [[30, -60], [70, -60], [70, 60], [38, 60], [46, 10]]},
+    {"name": "border ring", "kind": "clear", "at": [[0, 0]], "radius": 45, "inner": 42}, {"name": "castle", "kind": "landmark", "area": [10, -20, 26, -4], "height": 14, "facing": "west"},
+    {"name": "stalls", "kind": "landmark", "at": [[-20, 10], [-20, 20]], "size": [7, 6], "facing": "east"}, {"name": "boulders", "kind": "scenery", "at": [[-30, -20], [24, -6], [0, 43]], "radius": 4},
+    {"name": "main path", "kind": "path", "points": [[-16, 15], [0, 0], [9, -12]], "width": 4}]
+r = call("map", items=plan, image="map_bad")
+assert '"boulders" and "castle" overlap' in r and 'covers "border ring"' in r and call.pictures == 1, r
+r = call("map", items=[{"name": "boulders", "kind": "scenery", "at": [[-30, -20], [0, 30]], "radius": 4}], image="map")
+assert "Nothing clashes" in r, r
+r = call("build", functions={"rock": "function(x, z, r) place(shape.sphere(x, ground(x, z) + 1, z, r), 'stone') end"}, script="nonsense(", fails=True)
+assert "Saved functions: rock(x, z, r)" in r, r
+r = call("build", script='fill(-50,0,-50,50,0,50,"grass_block") piece("Boulders", function() for _, p in map.boulders.at do rock(p[1], p[2], 3) end end) assert(on_map("castle", 12, -6) and not on_map("castle", 0, 0) and on_map("border ring", 43, 0))', render=[])
+assert "against the plan" not in r and "Did you mean" not in r, r
+r = call("build", script='piece("boulders", function() rock(0, 43, 3) end)', render=[])
+assert "outside its place on the map" in r and '"border ring" should stay clear' in r, r
+assert "rock(x, z, r)" in call("project", action="status") and "shape.sphere" in call("inspect", function="rock")
+r = call("build", image="cut", script='place(shape.cylinder(0,1,0,9,1):subtract(shape.cylinder(0,1,0,7,1)),"smooth_quartz_slab") at(6,1,0,{rotate=20},function() fill(-2,0,-1,2,1,1,"yellow_concrete") fill(-2,2,-1,0,3,1,"yellow_concrete") end) lock("boulders") fill(-30,2,-20,-28,3,-20,"dirt")')
+assert "yellow_concrete cutting into smooth_quartz_slab" in r and "close by" in r and '"Boulders" is locked' in r, r
+assert "Locked pieces: Boulders" in call("project", action="status")
+r = call("build", script='replace(-60,0,-60,60,9,60,"smooth_quartz","air") set(0,1,0,"red_wool_stairs") replace(0,1,0,0,1,0,"red_wool","air")', render=[])
+assert "left 1 red_wool_stairs" in r, r
 p.stdin.close()
 p.wait(10)
 os._exit(0)

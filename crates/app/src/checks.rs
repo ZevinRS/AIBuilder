@@ -130,6 +130,20 @@ fn placed(reg: &Registry, models: &aib_assets::BlockModels, world: &World, befor
 }
 
 /// Parts of the build that touch neither the rest of it nor its lowest layer.
+/// Terrain that slopes up and down on its own terms.
+fn earth(name: &str) -> bool {
+    matches!(name, "sand" | "red_sand" | "gravel" | "dirt" | "coarse_dirt" | "rooted_dirt" | "grass_block" | "podzol" | "mycelium" | "mud" | "moss_block" | "pale_moss_block" | "snow_block" | "snow" | "clay")
+}
+
+/// A full block that leaves would not hold up, such as a boulder. Parts of trees are left out.
+fn heavy(reg: &Registry, s: StateId) -> bool {
+    let n = reg.block(s).short();
+    reg.info(s).full_cube
+        && !reg.block(s).is("LeavesBlock")
+        && !["_log", "_wood", "_stem", "_hyphae", "_wart_block", "_mushroom_block"].iter().any(|e| n.ends_with(e))
+        && !matches!(n, "moss_block" | "pale_moss_block" | "bee_nest" | "beehive" | "shroomlight" | "glowstone")
+}
+
 fn floating(parts: &mut Parts, world: &World, before: Option<&World>, out: &mut Vec<(String, IVec3)>, reach: &mut FxHashMap<IVec3, Area>) {
     let reg = parts.reg;
     let Some((low, _)) = world.bounds() else { return };
@@ -148,10 +162,22 @@ fn floating(parts: &mut Parts, world: &World, before: Option<&World>, out: &mut 
     }
     // Half of the neighbours, since the other half look back.
     let ahead: Vec<IVec3> = iter_box(-IVec3::ONE, IVec3::ONE).filter(|d| (d.y, d.z, d.x) > (0, 0, 0)).collect();
+    // Heavy blocks and leaves do not hold each other up: 1 for those resting on leaves, 2 for those only beside them.
+    let mut leaned = vec![0u8; blocks.len()];
+    let leaf: Vec<bool> = blocks.iter().map(|b| reg.block(b.1).is("LeavesBlock")).collect();
     for (i, &(p, s)) in blocks.iter().enumerate() {
         for d in &ahead {
             let Some(&j) = index.get(&(p + *d)) else { continue };
             let (a, b) = (root(&mut up, i as u32), root(&mut up, j));
+            let k = j as usize;
+            if leaf[i] != leaf[k] && heavy(reg, if leaf[i] { blocks[k].1 } else { s }) {
+                if parts.touch(s, blocks[k].1, *d) {
+                    let (l, h, down) = if leaf[i] { (i, k, d.y > 0) } else { (k, i, d.y < 0) };
+                    leaned[l] |= 2;
+                    leaned[h] |= if down { 1 } else { 2 };
+                }
+                continue;
+            }
             if a != b && parts.touch(s, blocks[j as usize].1, *d) {
                 up[a as usize] = b;
             }
@@ -171,6 +197,10 @@ fn floating(parts: &mut Parts, world: &World, before: Option<&World>, out: &mut 
     }
     let displays: Vec<IVec3> = world.entities().filter(|e| e.kind.ends_with("_display")).map(|e| e.cell()).collect();
     for g in groups.into_values() {
+        let resting = g.iter().any(|i| leaned[*i] & 1 != 0);
+        if !resting && g.iter().any(|i| leaned[*i] != 0) {
+            continue;
+        }
         let cells: Vec<(IVec3, StateId)> = g.iter().map(|i| blocks[*i]).collect();
         let (lo, hi) = cells.iter().fold((cells[0].0, cells[0].0), |(a, b), c| (a.min(c.0), b.max(c.0)));
         let held = |p: IVec3| Dir::ALL.into_iter().any(|d| reg.block(world.get(p + d.offset())).short() == "barrier") || loose::wet(reg, world.get(p - IVec3::Y));
@@ -187,7 +217,7 @@ fn floating(parts: &mut Parts, world: &World, before: Option<&World>, out: &mut 
         let (name, n) = kinds.iter().max_by_key(|(k, n)| (**n, **k)).unwrap();
         let rest = cells.len() - n;
         let first = cells.iter().map(|c| c.0).min_by_key(|p| (p.y, p.z, p.x)).unwrap();
-        out.push((format!("{}{name}{} touching nothing", if *n > 1 { format!("{n} ") } else { String::new() }, if rest > 0 { format!(" and {rest} more") } else { String::new() }), first));
+        out.push((format!("{}{name}{} {}", if *n > 1 { format!("{n} ") } else { String::new() }, if rest > 0 { format!(" and {rest} more") } else { String::new() }, if resting { "resting on leaves" } else { "touching nothing" }), first));
         reach.insert(first, (lo, hi));
     }
 }
@@ -257,8 +287,12 @@ fn dead_ends(reg: &Registry, models: &aib_assets::BlockModels, world: &World, be
             seen.extend(landing.iter().copied());
             // Follow the steps back until they reach open floor.
             let (mut at, mut steps, mut walked) = (back[0].0, usize::from(step(t)), 1);
+            // Steps lying on open ground are part of the landscape.
+            let wild = |p: IVec3| [p, p - IVec3::Y].iter().any(|q| earth(reg.block(world.get(*q)).short()));
+            let mut natural = usize::from(wild(t));
             let end = loop {
                 walked += 1;
+                natural += usize::from(wild(at));
                 steps += usize::from(step(at));
                 let mut flat = vec![at];
                 let (mut i, mut next) = (0, vec![]);
@@ -283,7 +317,7 @@ fn dead_ends(reg: &Registry, models: &aib_assets::BlockModels, world: &World, be
             };
             let Some(end) = end else { continue };
             let news = |w: &World| iter_box(t - IVec3::new(2, 2, 2), t + IVec3::new(2, 3, 2)).any(|q| w.get(q) != world.get(q));
-            if steps >= 3 && steps * 2 >= walked && level(t) - level(end) >= 1.9 && before.is_none_or(news) {
+            if steps >= 3 && steps * 2 >= walked && natural * 2 < walked && level(t) - level(end) >= 1.9 && before.is_none_or(news) {
                 out.push((if sign > 0.0 { "stairs leading nowhere at the top" } else { "stairs that cannot be stepped onto at the foot" }.into(), t));
             }
         }
@@ -352,8 +386,8 @@ pub struct Spot {
     pub text: String,
     pub area: Area,
     pub eye: Vec3,
-    /// Whether to outline it.
-    pub flagged: bool,
+    /// Blocks to outline, if something is wrong with them.
+    pub marks: Vec<Area>,
 }
 
 /// The clearest place to stand for a look at an area, and how far off it is.
@@ -361,7 +395,7 @@ fn stand(reg: &Registry, world: &World, (lo, hi): Area, reach: f32) -> (Vec3, f3
     let (a, b) = (lo.as_vec3(), hi.as_vec3() + 1.0);
     let middle = (a + b) / 2.0;
     let mut best = (middle + Vec3::new(0.0, 1.0, 1.0), 0.0, f32::MIN);
-    for (pitch, cost) in [(12.0f32, 0.0), (32.0, 0.4), (-22.0, 0.8), (60.0, 1.5)] {
+    for (pitch, cost) in [(12.0f32, 0.0), (32.0, 0.4), (46.0, 0.7), (62.0, 1.2), (-22.0, 2.0)] {
         for yaw in 0..16 {
             let (y, x) = pitch.to_radians().sin_cos();
             let (s, c) = (yaw as f32 * 22.5 + 11.0).to_radians().sin_cos();
@@ -391,22 +425,35 @@ fn stand(reg: &Registry, world: &World, (lo, hi): Area, reach: f32) -> (Vec3, f3
 
 /// The first place of each kind of trouble, then more of them while there is room.
 pub fn flagged(reg: &Registry, world: &World, f: &Found, most: usize) -> Vec<Spot> {
-    let deepest = f.loose.iter().map(|l| l.places.len()).max().unwrap_or(0);
+    let groups: Vec<(&str, Vec<Vec<IVec3>>)> = f.loose.iter().map(|l| (l.what.as_str(), loose::clusters(&l.places))).collect();
     let mut out: Vec<Spot> = vec![];
-    for round in 0..deepest {
-        for l in &f.loose {
-            let Some(&p) = l.places.get(round) else { continue };
-            if out.len() == most {
-                return out;
-            }
-            // Several of a kind side by side need only one picture.
-            if round > 0 && out.iter().any(|s| s.area.0.distance_squared(p) < 64) {
+    for round in 0..groups.iter().map(|g| g.1.len()).max().unwrap_or(0) {
+        for (what, all) in &groups {
+            let Some(g) = all.get(round) else { continue };
+            let marks: Vec<Area> = g.iter().map(|p| f.reach.get(p).copied().unwrap_or((*p, *p))).collect();
+            let area = marks.iter().copied().reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).unwrap();
+            let text = if g.len() > 1 { format!("{} x {what}", g.len()) } else { what.to_string() };
+            // Another kind of slip in the same place shares its picture.
+            let both = |s: &Spot| (s.area.0.min(area.0), s.area.1.max(area.1));
+            if let Some(s) = out.iter_mut().find(|s| { let b = both(s); (b.1 - b.0).max_element() < 10 }) {
+                s.area = both(s);
+                s.marks.extend(marks);
+                if !s.text.contains(what) {
+                    s.text += &format!("; {text}");
+                }
                 continue;
             }
-            let area = f.reach.get(&p).copied().unwrap_or((p, p));
-            let size = (area.1 - area.0 + 1).max_element() as f32;
-            out.push(Spot { text: l.what.clone(), area, eye: stand(reg, world, area, 3.5 + size * 1.2).0, flagged: true });
+            if out.len() < most {
+                out.push(Spot { text, area, eye: Vec3::ZERO, marks });
+            }
         }
+        if out.len() == most {
+            break;
+        }
+    }
+    for s in &mut out {
+        let size = (s.area.1 - s.area.0 + 1).max_element() as f32;
+        s.eye = stand(reg, world, s.area, 3.5 + size * 1.2).0;
     }
     out
 }
@@ -450,7 +497,7 @@ pub fn detailed(reg: &Registry, world: &World, before: Option<&World>, cell: i32
         let area = p.area();
         let size = (area.1 - area.0 + 1).max_element() as f32;
         if !out.iter().any(|s| s.area.0.distance_squared(area.0) < 9) {
-            out.push(Spot { text: "prop".into(), area, eye: stand(reg, world, area, 2.0 + size * 1.1).0, flagged: false });
+            out.push(Spot { text: "prop".into(), area, eye: stand(reg, world, area, 2.0 + size * 1.1).0, marks: vec![] });
         }
     }
     let props = std::mem::take(&mut out);
@@ -460,7 +507,7 @@ pub fn detailed(reg: &Registry, world: &World, before: Option<&World>, cell: i32
         // Whichever block near the middle can be seen from furthest off.
         let Some((p, (eye, far))) = places.iter().take(6).map(|p| (*p, stand(reg, world, (*p, *p), 7.0))).max_by(|a, b| a.1.1.total_cmp(&b.1.1)) else { continue };
         if far > 2.0 && !out.iter().any(|s| s.area.0.distance_squared(p) < cell * cell / 2) {
-            out.push(Spot { text: "detail".into(), area: (p, p), eye, flagged: false });
+            out.push(Spot { text: "detail".into(), area: (p, p), eye, marks: vec![] });
         }
     }
     // Take turns, so neither crowds out the other.
@@ -522,7 +569,9 @@ mod tests {
         assert_eq!(names, ["4 spruce_trapdoor touching nothing", "oak_fence post ending short of white_wool", "red_wall_banner facing straight into stone", "red_wall_banner hanging into stone"]);
         assert_eq!(f.reach.values().next(), Some(&(IVec3::new(20, 2, 3), IVec3::new(23, 2, 3))));
         let spots = flagged(reg, &w, &f, 6);
-        assert_eq!(spots.len(), 4);
+        // Slips close together share a picture, with every block outlined.
+        assert_eq!(spots.len(), 2);
+        assert_eq!(spots.iter().map(|s| s.marks.len()).sum::<usize>(), 4);
         assert!(spots.iter().all(|s| w.get(s.eye.floor().as_ivec3()) == StateId::AIR));
         assert!(find(reg, &assets.models, &w, Some(&w)).loose.is_empty());
         // A flight into thin air, and the same with somewhere to go.

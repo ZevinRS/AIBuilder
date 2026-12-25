@@ -1,6 +1,9 @@
 //! Runs Luau build scripts. Heavy work happens in Rust; scripts only describe it.
+use crate::library::{self, Functions};
 use crate::limits::Limits;
+use crate::locks::Guard;
 use crate::connect;
+use crate::cuts::{self, Cut};
 use crate::data;
 use crate::entities::{self, Place};
 use crate::model::{self, Bench, Model, Part};
@@ -10,10 +13,10 @@ use aib_core::transform::Turn;
 use aib_core::world::{SIZE, iter_box, local_index, section_of};
 use aib_core::{IVec3, Registry, StateId, World};
 use anyhow::Result;
-use glam::{DVec3, Mat4, Vec2, Vec3};
+use glam::{DMat3, DVec3, Mat4, Vec2, Vec3};
 use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods, UserDataRef, Value, Variadic, VmState};
 use rayon::prelude::*;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -22,7 +25,25 @@ use std::time::{Duration, Instant};
 
 const MAX_VOLUME: i64 = 400_000_000;
 
+/// What a project brings to its scripts.
+#[derive(Default, Clone)]
+pub struct Setup {
+    pub heads: HashMap<String, String>,
+    pub models: BTreeMap<String, Model>,
+    pub limits: Limits,
+    /// Defines extra functions in the same language.
+    pub kit: String,
+    pub functions: Functions,
+    /// Locked pieces, and how many blocks above them must stay clear.
+    pub locks: BTreeMap<String, i32>,
+}
+
 pub struct Outcome {
+    pub locks: BTreeMap<String, i32>,
+    /// Things worth knowing about how it went.
+    pub notes: Vec<String>,
+    /// Built blocks that objects were placed through.
+    pub cuts: Vec<Cut>,
     pub world: World,
     pub output: String,
     pub placed: u64,
@@ -66,6 +87,17 @@ struct Ctx {
     models: BTreeMap<String, Model>,
     /// Set while making a model instead of building.
     bench: Option<Bench>,
+    guards: Vec<Guard>,
+    /// How deep inside turns that are not a multiple of 90 degrees.
+    free: usize,
+    /// Lowest and highest y that may hold blocks.
+    tall: Option<(i32, i32)>,
+    masks: HashMap<String, Rc<Mask>>,
+    /// Block names that were replaced, and where.
+    swapped: Vec<(String, IVec3, IVec3)>,
+    /// How deep inside objects, and how many there were.
+    objects: (usize, usize),
+    cuts: Vec<Cut>,
 }
 
 type Shared = Rc<RefCell<Ctx>>;
@@ -121,6 +153,7 @@ impl Ctx {
     fn touch(&mut self, lo: IVec3, hi: IVec3, n: u64) {
         if n > 0 {
             self.placed += n;
+            self.tall = self.tall.map(|(a, b)| (a.min(lo.y), b.max(hi.y)));
             self.bounds = Some(self.bounds.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
         }
     }
@@ -253,9 +286,14 @@ fn fixed(ctx: &Shared, v: &Value) -> mlua::Result<Palette> {
     }
 }
 
-fn mask(ctx: &Shared, opts: &Option<Table>) -> mlua::Result<Option<Mask>> {
+fn mask(ctx: &Shared, opts: &Option<Table>) -> mlua::Result<Option<Rc<Mask>>> {
     let Some(only) = opts.as_ref().map(|o| o.get::<Option<String>>("only")).transpose()?.flatten() else { return Ok(None) };
-    Mask::parse(&ctx.borrow().reg, &only).map(Some).map_err(err)
+    if let Some(m) = ctx.borrow().masks.get(&only) {
+        return Ok(Some(m.clone()));
+    }
+    let m = Rc::new(Mask::parse(&ctx.borrow().reg, &only).map_err(err)?);
+    ctx.borrow_mut().masks.insert(only, m.clone());
+    Ok(Some(m))
 }
 
 /// Fills a shape given in script coordinates, honouring `at` and the `only` option.
@@ -267,7 +305,7 @@ fn place(ctx: &Shared, shape: Arc<Shape>, block: &Value, opts: Option<Table>) ->
             let (turn, reg) = (c.frame().turn, c.reg.clone());
             let shape = if turn == Turn::default() && c.frame().origin == IVec3::ZERO { shape } else { Arc::new(shape.transformed(c.matrix())) };
             let p = if turn == Turn::default() { p } else { p.map(&|s| turn.state(&reg, s)) };
-            c.place(&shape, &p, mask.as_ref())
+            c.place(&shape, &p, mask.as_deref())
         }
         Brush::Call(f) => {
             let (lo, hi) = shape.bounds();
@@ -313,24 +351,32 @@ fn block_box(lo: IVec3, hi: IVec3) -> Arc<Shape> {
     Arc::new(Shape::Box { lo: lo.as_vec3() - 0.5, hi: hi.as_vec3() + 0.5 })
 }
 
-/// Runs a script against a copy of the world. Nothing changes if it fails. `kit` defines extra functions in the same language.
-#[allow(clippy::too_many_arguments)]
-pub fn run(reg: &Arc<Registry>, world: &World, heads: &HashMap<String, String>, models: &BTreeMap<String, Model>, limits: &Limits, kit: &str, code: &str, auto_connect: bool, limit: Duration) -> Result<Outcome> {
-    let ctx = Rc::new(RefCell::new(Ctx { world: world.clone(), heads: heads.clone(), limits: limits.clone(), models: models.clone(), ..Ctx::new(reg) }));
-    execute(&ctx, kit, code, limit)?;
+/// Runs a script against a copy of the world. Nothing changes if it fails.
+pub fn run(reg: &Arc<Registry>, world: &World, setup: &Setup, code: &str, auto_connect: bool, limit: Duration) -> Result<Outcome> {
+    let guards = setup.locks.iter().map(|(n, above)| Guard { name: n.clone(), above: *above, was: world.clone() }).collect();
+    let ctx = Rc::new(RefCell::new(Ctx { world: world.clone(), heads: setup.heads.clone(), limits: setup.limits.clone(), models: setup.models.clone(), guards, ..Ctx::new(reg) }));
+    execute(&ctx, &setup.kit, &setup.functions, code, limit)?;
     let mut c = ctx.borrow_mut();
     let mut after = std::mem::take(&mut c.world);
     after.piece = 0;
+    let mut notes: Vec<String> = c.guards.iter().filter_map(|g| g.enforce(&mut after)).collect();
+    notes.extend(leftovers(reg, &after, &c.swapped));
+    let mut cuts = std::mem::take(&mut c.cuts);
+    cuts.extend(cuts::find(reg, world, &after, false));
+    let mut seen = FxHashSet::default();
+    cuts.retain(|c| after.get(c.at) == c.new && seen.insert(c.at));
+    cuts.sort_by_key(|c| (c.at.y, c.at.z, c.at.x));
+    let locks = c.guards.iter().map(|g| (g.name.clone(), g.above)).collect();
     let settled = model::settle_world(reg, &mut after);
     let connected = if auto_connect { connect::resolve(reg, world, &mut after, &c.pins) + connect::soak(reg, world, &mut after, &c.dry) } else { 0 };
     let [added, removed, barriers, shulkers, ghosts] = c.extra;
-    Ok(Outcome { settled, added, removed, barriers, shulkers, ghosts, world: after, output: std::mem::take(&mut c.output), placed: c.placed, connected, bounds: c.bounds })
+    Ok(Outcome { locks, notes, cuts, settled, added, removed, barriers, shulkers, ghosts, world: after, output: std::mem::take(&mut c.output), placed: c.placed, connected, bounds: c.bounds })
 }
 
 /// Runs a script that makes a model, returning its parts and anything it printed.
-pub fn bench(reg: &Arc<Registry>, kit: &str, code: &str, limit: Duration) -> Result<(Vec<Part>, String)> {
+pub fn bench(reg: &Arc<Registry>, kit: &str, functions: &Functions, code: &str, limit: Duration) -> Result<(Vec<Part>, String)> {
     let ctx = Rc::new(RefCell::new(Ctx { bench: Some(Bench::default()), ..Ctx::new(reg) }));
-    execute(&ctx, kit, code, limit)?;
+    execute(&ctx, kit, functions, code, limit)?;
     let mut c = ctx.borrow_mut();
     if c.placed > 0 || c.extra[0] > 0 {
         anyhow::bail!("a model is made of part{{}}, beam{{}}, tube{{}} and ring{{}}, in pixels. Blocks and other entities belong in the build tool.");
@@ -360,18 +406,53 @@ impl Ctx {
             pinning: false,
             dry: FxHashSet::default(),
             drying: false,
+            guards: vec![],
+            free: 0,
+            tall: None,
+            masks: HashMap::new(),
+            swapped: vec![],
+            objects: (0, 0),
+            cuts: vec![],
         }
     }
 }
 
-fn execute(ctx: &Shared, kit: &str, code: &str, limit: Duration) -> Result<()> {
+/// Stairs, slabs and the like that a replaced block's name does not cover.
+fn leftovers(reg: &Registry, world: &World, swapped: &[(String, IVec3, IVec3)]) -> Option<String> {
+    const KINDS: [&str; 9] = ["stairs", "slab", "wall", "fence", "fence_gate", "carpet", "trapdoor", "button", "pressure_plate"];
+    let mut found: BTreeMap<&str, FxHashSet<IVec3>> = BTreeMap::new();
+    for (name, lo, hi) in swapped {
+        let base = name.strip_suffix("_planks").or_else(|| name.strip_suffix("_block")).or_else(|| name.strip_suffix('s').filter(|n| n.ends_with("brick") || n.ends_with("tile"))).unwrap_or(name);
+        // Wool makes carpets, which are named after the dye alone.
+        let bases = [Some(base), name.strip_suffix("_wool")];
+        let kin: Vec<_> = reg.blocks.iter().filter(|b| b.short() != name && bases.iter().flatten().any(|n| b.short().strip_prefix(n).and_then(|r| r.strip_prefix('_')).is_some_and(|k| KINDS.contains(&k)))).collect();
+        for (key, sec) in world.sections().filter(|(k, _)| k.cmpge(section_of(*lo)).all() && k.cmple(section_of(*hi)).all()) {
+            for p in iter_box((*lo).max(key * SIZE), (*hi).min(key * SIZE + SIZE - 1)) {
+                let s = sec.get(local_index(p));
+                if let Some(b) = kin.iter().find(|b| s != StateId::AIR && (b.first..b.first + b.count).contains(&s.0)) {
+                    found.entry(b.short()).or_default().insert(p);
+                }
+            }
+        }
+    }
+    let list: Vec<String> = found.iter().map(|(n, at)| format!("{} {n}", at.len())).collect();
+    let (first, _) = found.iter().next()?;
+    let p = found[first].iter().min_by_key(|p| (p.y, p.z, p.x)).unwrap();
+    Some(format!("replace matches exact names, so it left {}, such as the one at ({}, {}, {}). Name them too, or use a pattern such as \"{}*\".", list.join(" and "), p.x, p.y, p.z, swapped[0].0))
+}
+
+fn execute(ctx: &Shared, kit: &str, functions: &Functions, code: &str, limit: Duration) -> Result<()> {
     let lua = Lua::new();
     lua.set_memory_limit(1 << 30).ok();
     api(&lua, ctx).map_err(|e| anyhow::anyhow!("{e}"))?;
     lua.load(kit).set_name("=kit").exec().map_err(|e| anyhow::anyhow!("kit.luau has a mistake: {}", clean(&e.to_string())))?;
-    lua.sandbox(true).map_err(|e| anyhow::anyhow!("{e}"))?;
     let start = Instant::now();
     lua.set_interrupt(move |_| if start.elapsed() > limit { Err(mlua::Error::runtime(format!("stopped after {} seconds; use fill and shapes instead of looping over single blocks", limit.as_secs()))) } else { Ok(VmState::Continue) });
+    library::load(&lua, functions, |f| {
+        let c = ctx.clone();
+        lua.create_function(move |_, args: MultiValue| object(&c, || f.call(args)))
+    })?;
+    lua.sandbox(true).map_err(|e| anyhow::anyhow!("{e}"))?;
     if let Err(e) = lua.load(code).set_name("=script").exec() {
         let output = std::mem::take(&mut ctx.borrow_mut().output);
         let msg = clean(&e.to_string());
@@ -381,7 +462,7 @@ fn execute(ctx: &Shared, kit: &str, code: &str, limit: Duration) -> Result<()> {
 }
 
 /// Keeps the message and script line numbers, without the interpreter's internals.
-fn clean(e: &str) -> String {
+pub(crate) fn clean(e: &str) -> String {
     let e = e.replace("runtime error: ", "").replace("syntax error: ", "");
     let (msg, trace) = e.split_once("\nstack traceback:").unwrap_or((&e, ""));
     let msg = msg.trim();
@@ -390,6 +471,141 @@ fn clean(e: &str) -> String {
     }
     let line = trace.lines().find_map(|l| l.trim().strip_prefix("script:").or_else(|| l.split_once("script:").map(|s| s.1))).and_then(|l| l.split(|c: char| !c.is_ascii_digit()).next());
     line.map_or(msg.to_string(), |l| format!("line {l}: {msg}"))
+}
+
+/// Something to stand or build on, rather than a plant, a tree or water.
+pub(crate) fn firm(reg: &Registry, s: StateId) -> bool {
+    let b = reg.block(s);
+    let n = b.short();
+    reg.info(s).blocks_motion
+        && !b.is("LeavesBlock")
+        && !["_log", "_wood", "_stem", "_hyphae", "_mushroom_block"].iter().any(|e| n.ends_with(e))
+        && !matches!(n, "barrier" | "bamboo" | "cactus" | "mangrove_roots" | "bee_nest" | "melon" | "pumpkin" | "cocoa")
+}
+
+/// Runs something that places one object, and notes what it was placed through.
+fn object(ctx: &Shared, f: impl FnOnce() -> mlua::Result<MultiValue>) -> mlua::Result<MultiValue> {
+    let was = {
+        let mut c = ctx.borrow_mut();
+        let watch = c.bench.is_none() && c.free == 0 && c.objects.0 < 2 && c.objects.1 < 600;
+        c.objects.0 += 1;
+        c.objects.1 += usize::from(watch);
+        watch.then(|| c.world.clone())
+    };
+    let r = f();
+    let mut c = ctx.borrow_mut();
+    c.objects.0 -= 1;
+    if let Some(was) = was.filter(|_| r.is_ok() && c.cuts.len() < 2000) {
+        let found = cuts::find(&c.reg, &was, &c.world, true);
+        c.cuts.extend(found);
+    }
+    r
+}
+
+/// Runs `f` on an empty grid, then turns what it placed by any angle and adds it to the build.
+fn free_turn(ctx: &Shared, o: IVec3, turn: Turn, degrees: f64, f: &Function) -> mlua::Result<MultiValue> {
+    let (world, frames, bounds, placed, pins, dry, tall) = {
+        let mut c = ctx.borrow_mut();
+        if c.bench.is_some() {
+            return Err(mlua::Error::runtime("at places blocks; in a model use group{rotate=...}"));
+        }
+        if c.free > 3 {
+            return Err(mlua::Error::runtime("at is nested too deeply"));
+        }
+        c.free += 1;
+        let blank = c.world.blank();
+        let frame = vec![Frame { origin: IVec3::ZERO, turn: Turn::default() }];
+        (std::mem::replace(&mut c.world, blank), std::mem::replace(&mut c.frames, frame), c.bounds.take(), c.placed, std::mem::take(&mut c.pins), std::mem::take(&mut c.dry), c.tall.take())
+    };
+    let r = f.call::<MultiValue>(());
+    let mut c = ctx.borrow_mut();
+    let made = std::mem::replace(&mut c.world, world);
+    c.free -= 1;
+    (c.frames, c.bounds, c.placed, c.pins, c.dry, c.tall) = (frames, bounds, placed, pins, dry, tall);
+    (c.pinning, c.drying) = (false, false);
+    let r = r?;
+    if made.entities().next().is_some() {
+        return Err(mlua::Error::runtime("entities cannot go inside a turn that is not a multiple of 90. Place them outside at(); place_model takes any angle itself"));
+    }
+    let Some((lo, hi)) = made.bounds() else { return Ok(r) };
+
+    let outer = c.frame().turn;
+    let base = c.to_world(o);
+    let col = |v: IVec3| outer.pos(v).as_dvec3();
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let spin = DMat3::from_cols(DVec3::new(cos, 0.0, sin), DVec3::Y, DVec3::new(-sin, 0.0, cos));
+    let flip = DMat3::from_diagonal(DVec3::new(if turn.mirror { -1.0 } else { 1.0 }, 1.0, 1.0));
+    let m = DMat3::from_cols(col(IVec3::X), col(IVec3::Y), col(IVec3::Z)) * spin * flip;
+    let back = m.transpose();
+    let near = |v: DVec3| (v + 0.5).floor().as_ivec3();
+    let ends: Vec<DVec3> = [lo.x, hi.x].into_iter().flat_map(|x| [lo.z, hi.z].map(|z| m * DVec3::new(x as f64, 0.0, z as f64))).collect();
+    let a = near(ends.iter().copied().reduce(DVec3::min).unwrap()) - IVec3::new(1, 0, 1);
+    let b = near(ends.iter().copied().reduce(DVec3::max).unwrap()) + IVec3::new(1, 0, 1);
+    let size = (b - a + 1).as_i64vec3();
+    if size.x * size.z * (hi.y - lo.y + 1) as i64 > 60_000_000 {
+        return Err(mlua::Error::runtime("that is too large to turn by an angle that is not a multiple of 90"));
+    }
+    let mut count: FxHashMap<StateId, u32> = FxHashMap::default();
+    for (_, sec) in made.sections() {
+        (0..4096).map(|i| sec.get(i)).filter(|s| *s != StateId::AIR).for_each(|s| *count.entry(s).or_default() += 1);
+    }
+    // Look up each target column, so nothing has holes.
+    let mut stamp: Vec<(IVec3, IVec3)> = vec![];
+    let mut taken: FxHashMap<(i32, i32), IVec3> = FxHashMap::default();
+    let mut used: FxHashSet<(i32, i32)> = FxHashSet::default();
+    for t in iter_box(a, b) {
+        let q = near(back * t.as_dvec3());
+        if q.x >= lo.x && q.x <= hi.x && q.z >= lo.z && q.z <= hi.z {
+            taken.insert((t.x, t.z), q);
+            used.insert((q.x, q.z));
+            stamp.extend((lo.y..=hi.y).map(|y| IVec3::new(q.x, y, q.z)).filter(|q| made.get(*q) != StateId::AIR).map(|q| (IVec3::new(t.x, q.y, t.z), q)));
+        }
+    }
+    // Columns that were missed may hold an eye, a post or a tip. Those matter more than what is around them.
+    for q in iter_box(IVec3::new(lo.x, 0, lo.z), IVec3::new(hi.x, 0, hi.z)).filter(|q| !used.contains(&(q.x, q.z))) {
+        let t = near(m * q.as_dvec3());
+        let there = taken.get(&(t.x, t.z));
+        for y in lo.y..=hi.y {
+            let q = IVec3::new(q.x, y, q.z);
+            let s = made.get(q);
+            if s == StateId::AIR {
+                continue;
+            }
+            let other = there.map_or(StateId::AIR, |o| made.get(IVec3::new(o.x, y, o.z)));
+            let beside = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z].iter().filter(|d| made.get(q + **d) != StateId::AIR).count();
+            if if other == StateId::AIR { beside < 2 } else { count[&s] < count[&other] } {
+                stamp.push((IVec3::new(t.x, y, t.z), q));
+            }
+        }
+    }
+    let reg = c.reg.clone();
+    let whole = outer.after(turn);
+    // Signs, banners and heads turn in finer steps.
+    let quarter = (degrees / 90.0).round() * 90.0;
+    let fine = ((degrees - quarter) / 22.5).round() as i32 * if outer.mirror { -1 } else { 1 };
+    let names: Vec<String> = made.piece_names().map(String::from).collect();
+    let ids: Vec<u8> = names.iter().map(|n| c.world.add_piece(n).unwrap_or(0)).collect();
+    let piece = c.world.piece;
+    for (t, q) in stamp {
+        let t = t + base;
+        let mut s = whole.state(&reg, made.get(q));
+        let old = c.world.get(t);
+        if reg.block(s).is("LeavesBlock") && old != StateId::AIR && !reg.info(old).replaceable {
+            continue;
+        }
+        if let Some(v) = reg.get(s, "rotation").and_then(|v| v.parse::<i32>().ok()) {
+            s = reg.with(s, "rotation", &(v + fine).rem_euclid(16).to_string()).unwrap_or(s);
+        }
+        c.world.piece = made.section(section_of(q)).map_or(piece, |sec| ids[sec.piece(local_index(q)) as usize]);
+        c.world.set(t, s);
+        c.pin(t);
+        if let Some(v) = made.block_entity(q) {
+            c.world.set_block_entity(t, Some((**v).clone()));
+        }
+        c.touch(t, t, 1);
+    }
+    c.world.piece = piece;
+    Ok(r)
 }
 
 fn no_bench() -> mlua::Error {
@@ -496,6 +712,10 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         let mut c = c.borrow_mut();
         let (p, q) = (c.to_world(lo), c.to_world(hi));
         let (lo, hi) = (p.min(q), p.max(q));
+        // A mix is usually weathering, where the rest is meant to stay.
+        if to.single().is_some() && c.free == 0 && !from.contains('!') && c.swapped.len() < 100 {
+            c.swapped.extend(from.split(',').map(|n| n.trim().trim_start_matches("minecraft:")).filter(|n| !n.contains(['*', '#', '[']) && reg.find(n).is_some()).map(|n| (n.to_string(), lo, hi)));
+        }
         let mut n = 0;
         let keys: Vec<IVec3> = c.world.sections().map(|(k, _)| k).filter(|k| k.cmpge(section_of(lo)).all() && k.cmple(section_of(hi)).all()).collect();
         for key in keys {
@@ -542,21 +762,27 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         let num = |i: usize| args.get(i).and_then(number).ok_or_else(|| mlua::Error::runtime("use at(x, y, z, [{rotate=90, mirror=true}], function() ... end)"));
         let o = IVec3::new(whole(num(0)?), whole(num(1)?), whole(num(2)?));
         let mut turn = Turn::default();
+        let mut odd = None;
         let mut f = None;
         for v in args.iter().skip(3) {
             match v {
                 Value::Table(t) => {
                     let r = t.get::<Option<f64>>("rotate")?.unwrap_or(0.0);
-                    if r % 90.0 != 0.0 {
-                        return Err(mlua::Error::runtime("rotate must be a multiple of 90"));
+                    if !r.is_finite() {
+                        return Err(mlua::Error::runtime("rotate must be a number of degrees"));
                     }
-                    turn = Turn { mirror: t.get::<Option<bool>>("mirror")?.unwrap_or(false), quarters: (r / 90.0).rem_euclid(4.0) as u8 };
+                    odd = (r % 90.0 != 0.0).then_some(r);
+                    turn = Turn { mirror: t.get::<Option<bool>>("mirror")?.unwrap_or(false), quarters: (r / 90.0).round().rem_euclid(4.0) as u8 };
                 }
                 Value::Function(g) => f = Some(g.clone()),
                 _ => {}
             }
         }
         let f = f.ok_or_else(|| mlua::Error::runtime("at needs a function to run"))?;
+        object(&c, || {
+        if let Some(degrees) = odd {
+            return free_turn(&c, o, turn, degrees, &f);
+        }
         {
             let mut c = c.borrow_mut();
             let frame = Frame { origin: c.to_world(o), turn: c.frame().turn.after(turn) };
@@ -568,6 +794,46 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         let r = f.call::<MultiValue>(());
         c.borrow_mut().frames.pop();
         r
+        })
+    });
+    def!(g, "ground", c, move |_, (x, z, o): (f64, f64, Option<Table>)| {
+        let only = mask(&c, &o)?;
+        let from = o.map(|o| o.get::<Option<f64>>("from")).transpose()?.flatten();
+        let mut c = c.borrow_mut();
+        if c.free > 0 {
+            return Err(mlua::Error::runtime("ground cannot see the build inside a turn that is not a multiple of 90; call it before at()"));
+        }
+        if c.tall.is_none() {
+            c.tall = c.world.sections().map(|(k, _)| (k.y * SIZE, k.y * SIZE + SIZE - 1)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        }
+        let Some((low, high)) = c.tall else { return Ok((None, None)) };
+        let p = c.to_world(IVec3::new(whole(x), 0, whole(z)));
+        let top = from.map_or(high, |y| (p.y + whole(y)).min(high));
+        for y in (low..=top).rev() {
+            let s = c.world.get(IVec3::new(p.x, y, p.z));
+            if s != StateId::AIR && only.as_ref().map_or_else(|| firm(&c.reg, s), |m| m.has(s)) {
+                return Ok((Some(y - p.y), Some(c.reg.block(s).short().to_string())));
+            }
+        }
+        Ok((None, None))
+    });
+    def!(g, "lock", c, move |_, (name, o): (String, Option<Table>)| {
+        let above = o.map(|o| o.get::<Option<i32>>("above")).transpose()?.flatten().unwrap_or(0).clamp(0, 64);
+        let mut c = c.borrow_mut();
+        if c.free > 0 {
+            return Err(mlua::Error::runtime("call lock outside at()"));
+        }
+        let Some(name) = c.world.find_piece(&name).and_then(|i| c.world.piece_names().nth(i as usize)).map(String::from) else {
+            return Err(mlua::Error::runtime(format!("there is no piece \"{name}\". Put blocks in one with piece() or to_piece(), then lock it")));
+        };
+        let was = c.world.clone();
+        c.guards.retain(|g| g.name != name);
+        c.guards.push(Guard { name, above, was });
+        Ok(())
+    });
+    def!(g, "unlock", c, move |_, name: String| {
+        c.borrow_mut().guards.retain(|g| !g.name.eq_ignore_ascii_case(name.trim()));
+        Ok(())
     });
     let whole3 = |x, y, z| IVec3::new(whole(x), whole(y), whole(z));
     def!(g, "cushion", c, move |_, (x, y, z, color, facing): (f64, f64, f64, String, Value)| {

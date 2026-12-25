@@ -181,14 +181,35 @@ pub fn barriers(reg: &Registry, world: &World, loose: &[Loose]) -> Vec<(IVec3, S
 }
 
 /// One line for each kind, such as "ladder on iron_bars: 3, at (1, 2, 3), (1, 3, 3)".
+/// Places close together, so that each group needs mentioning once.
+pub fn clusters(places: &[IVec3]) -> Vec<Vec<IVec3>> {
+    let mut out: Vec<(IVec3, IVec3, Vec<IVec3>)> = vec![];
+    for &p in places.iter().take(2000) {
+        let fits = |c: &(IVec3, IVec3, Vec<IVec3>)| (c.1.max(p) - c.0.min(p)).max_element() < 10 && c.2.iter().any(|q| (*q - p).abs().max_element() <= 4);
+        match out.iter_mut().find(|c| fits(c)) {
+            Some(c) => {
+                (c.0, c.1) = (c.0.min(p), c.1.max(p));
+                c.2.push(p);
+            }
+            None => out.push((p, p, vec![p])),
+        }
+    }
+    out.into_iter().map(|c| c.2).collect()
+}
+
 pub fn lines(l: &[Loose]) -> Vec<String> {
     let most = 25;
     let mut out: Vec<String> = l
         .iter()
         .take(most)
         .map(|l| {
-            let at: Vec<String> = l.places.iter().take(4).map(|p| format!("({}, {}, {})", p.x, p.y, p.z)).collect();
-            format!("- {}: {}, at {}{}", l.what, l.places.len(), at.join(", "), if l.places.len() > at.len() { ", ..." } else { "" })
+            let groups = clusters(&l.places);
+            let at: Vec<String> = groups
+                .iter()
+                .take(4)
+                .map(|g| format!("({}, {}, {}){}", g[0].x, g[0].y, g[0].z, if g.len() > 1 { format!(" with {} more close by", g.len() - 1) } else { String::new() }))
+                .collect();
+            format!("- {}: {}, at {}{}", l.what, l.places.len(), at.join(", "), if groups.len() > at.len() { format!(", and {} other places", groups.len() - at.len()) } else { String::new() })
         })
         .collect();
     if l.len() > most {

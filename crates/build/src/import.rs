@@ -327,7 +327,7 @@ mod tests {
             painting(0,1,-1,"north","backyard") painting(-1,2,2,"west","pool") item_frame(5,3,3,"east","apple") cushion(2,1,2,"red","west")
             armor_stand(-4,1,-4,{arms=true,head="iron_helmet"}) display{x=-3,y=1,z=3.5,block="dirt",size={1,0.5,1},solid=true}"#;
         let limits = crate::limits::Limits { displays: true, ..Default::default() };
-        let w = crate::run(&reg, &World::default(), &Default::default(), &Default::default(), &limits, "", code, true, std::time::Duration::from_secs(5)).unwrap().world;
+        let w = crate::run(&reg, &World::default(), &crate::Setup { limits: limits.clone(), ..Default::default() }, code, true, std::time::Duration::from_secs(5)).unwrap().world;
         let (lo, hi) = w.bounds().unwrap();
         let origin = IVec3::new(2, 1, 0);
         for (format, version) in [(Format::Schem, None), (Format::Litematic, None), (Format::Schem, Some("1.21.4")), (Format::Litematic, Some("1.21.1"))] {

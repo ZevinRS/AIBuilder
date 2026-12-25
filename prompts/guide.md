@@ -9,7 +9,8 @@ Coordinates: +x east, +y up, +z south. Boxes include both corners. Blocks are wr
 - `replace(x1,y1,z1, x2,y2,z2, from, to)` keeps direction when swapping like for like
 - `line({x,y,z}, {x,y,z}, block, [radius], [opts])`
 - `place(shape, block, [opts])`
-- opts: `{only="air"}` limits which blocks may change. Accepts `air`, `solid`, `replaceable`, names, `#stairs` for a kind, and a leading `!` to exclude.
+- opts: `{only="air"}` limits which blocks may change. Accepts `air`, `solid`, `replaceable`, names, `#stairs` for a kind, `red_wool*` for a pattern, and a leading `!` to exclude. `replace` takes the same. A plain name matches that block alone, not its stairs and slabs.
+- `ground(x,z,[{from=y, only="sand"}])` returns the y and name of the highest solid block, looking past plants, trees and water, or nil. Anything resting there goes at y+1. It counts roofs and floors too, so pass `from` to start below them. Measure at each corner of something wide, and set it on the lowest.
 
 ## Shapes
 `shape.box(x1,y1,z1,x2,y2,z2)`, `shape.sphere(x,y,z,r)`, `shape.ellipsoid(x,y,z,rx,ry,rz)`, `shape.dome(x,y,z,r,[height])`, `shape.cylinder(x,y,z,r,height)`, `shape.cone(x,y,z,r,height,[top_r])`, `shape.torus(x,y,z,major,minor)`, `shape.prism({{x,z},...}, y1, y2)`, `shape.path({{x,y,z,[r]},...}, r)`, `shape.curve(...)` (smooth path).
@@ -32,6 +33,12 @@ Use the `waxed_` form of copper blocks, so they keep their color. Leave it off o
 ## Reuse
 `at(x,y,z, {rotate=90, mirror=true}, function() ... end)` runs with a new origin; rotation is clockwise from above, and stairs, signs and the rest turn too. Nests freely. Write a part once around (0,0,0), then stamp it.
 
+`rotate` takes any angle, so repeated statues, boulders, boats and tents need not all face along the grid. Angles that are not a multiple of 90 suit solid shapes about 6 blocks wide or more; thin walls and rows of stairs come out jagged. Inside them the build cannot be read, entities are not allowed, and air only carves the part itself.
+
+Whatever one `at()` or saved function places counts as one object. If it goes partly through something already built, the result says which blocks it cut into and pictures them. Move the object, or restore the blocks it damaged.
+
+Save anything you will use in more than one script with the build tool's `functions`: `{"duck": "function(x, y, z, color) ... end"}`. Every later script in the project, and the model tool, can call `duck(...)`. Saved functions can call each other. `project` lists them, and `inspect` with `function="duck"` shows the code.
+
 ## Roofs
 `roof{x1=0,x2=10,z1=0,z2=8,y=5, stairs="spruce_stairs", style="gable"|"hip", ridge="x"|"z", overhang=1, gable="oak_planks", slab="..."}`. `y` is the top row of the walls. `gable` fills the triangular ends.
 
@@ -45,13 +52,20 @@ Each takes a table; only the options shown before `|` are required. Use them for
 - `surface{x1,x2,z1,z2,block,height=function(x,z) return y end | thickness=1}` turns any height formula into stairs and slabs: hills, domed or sagging roofs, tents. Halves give slabs, nil leaves a gap. `block` may be a function of x,z for patterns.
 - `awning{x1,x2,z1,z2,y,facing | colors={"mangrove","birch"}, stripe=1, drop, hem=true, post, ground}` slopes from `y` at the wall towards `facing`.
 - `canopy{x1,x2,z1,z2,y | height=4, colors, stripe=2, sag, lift, post="spruce_fence"}` cloth on four posts standing at `y`.
-- `tree{x,y,z | kind="round"|"pads"|"conifer"|"palm"|"dead", height, spread, lean, log, leaves, tufts, seed}` `y` is the first block above ground. Every position gives a different tree; inside `at`, pass a `seed`. `pads` has separate flat clumps with hanging strands.
+- `tree{x,y,z | kind="round"|"pads"|"conifer"|"palm"|"dead", height, spread, lean=0..0.8, log, leaves, tufts, seed}` `y` is the first block above ground. `lean` is how far the top moves sideways as a share of the height: 0.4 is a normal palm. Trunks stop at anything built, and say so. Every position gives a different tree; inside `at`, pass a `seed`. `pads` has separate flat clumps with hanging strands.
 - `swirl{x,y,z,r | block={...}, spark, arms=3, turns=1, depth=0, width, gaps, hole, upright=true, seed}` spiral of torn strands for portals and magic. `depth` makes it a funnel; `upright` stands it up facing north and south.
 
 ## From the blueprint
 Once a plan is drawn with the blueprint tool, scripts can use it, so nothing has to be measured twice.
 - `raise_plan{| walls="stone_bricks", floors="oak_planks", stairs, doors="oak_door", yard="grass_block", only="ground"}` builds floors, walls, doorways and stairs exactly as planned. Without `doors`, doorways stay open. `only` limits it to one floor. The roof, ceilings above the top floor and everything else are yours to add.
 - `plan.rooms["shop"]` has `x1,z1,x2,z2` (walls included), `y` (floor blocks) and `top` (last block below the ceiling). `plan.doors` and `plan.stairs` list positions: `for _, d in plan.doors do local x, z = d.cells[1][1], d.cells[1][2] ... end`.
+
+## From the map
+Once a layout is drawn with the map tool, scripts read positions from it, so moving something on the map moves it everywhere.
+- `map["castle"]` has `x,z` (its middle), `x1,z1,x2,z2`, and whatever it was given: `at`, `radius`, `size`, `points`, `width`, `height`, `y`, `facing`. `for _, p in map["palms"].at do tree{x=p[1], y=ground(p[1],p[2])+1, z=p[2], kind="palm"} end`
+- `on_map(name, x, z, [margin])` tells whether a spot lies in it, or within `margin` blocks: `not on_map("main path", x, z, 2)` keeps scattered grass off the path.
+
+Build each thing in a `piece` of the same name. The app then says when it leaves its place, grows too tall, or covers something that should stay clear.
 
 ## Block data (4th argument of set)
 - Signs: `{text={"line 1","line 2"}}` or `{text={lines={...}, color="white", glow=true}, back=...}`
@@ -63,6 +77,8 @@ Once a plan is drawn with the blueprint tool, scripts can use it, so nothing has
 Name the parts of a build the user may want without the rest. They can hide pieces in the viewer and leave them out of exports.
 - `piece(name, function() ... end)` everything placed inside belongs to that piece. `piece(name)` alone lasts for the rest of the script. Each script starts in `main`.
 - `to_piece(x1,y1,z1,x2,y2,z2,name,[{only="grass_block,dirt"}])` moves what is already built.
+
+- `lock(name, [{above=3}])` keeps a finished piece as it is: later scripts cannot change it, or place anything within `above` blocks over it, and are told if they tried. Lock what must stay clear, such as gates, markings and paths, before adding scenery. `unlock(name)` lifts it.
 
 Blocks placed in or under water fill with it as in the game, so stairs and slabs leave no air pockets. Write `waterlogged=false` on one that should stay dry.
 

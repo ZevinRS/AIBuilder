@@ -96,7 +96,7 @@ pub fn split_list(text: &str) -> Vec<&str> {
 pub struct Mask(Vec<u64>);
 
 impl Mask {
-    /// `air`, `solid`, block names, `#stairs` for a kind of block, and `!` in front to exclude.
+    /// `air`, `solid`, block names, `#stairs` for a kind of block, `red_wool*` for a pattern, and `!` in front to exclude.
     pub fn parse(reg: &Registry, text: &str) -> Result<Mask> {
         let mut m = Mask(vec![0; reg.states.len().div_ceil(64)]);
         let (exclude, text) = match text.trim().strip_prefix('!') {
@@ -108,6 +108,18 @@ impl Mask {
                 "air" => (0..reg.states.len()).filter(|&i| reg.states[i].air).for_each(|i| m.add(i)),
                 "solid" => (0..reg.states.len()).filter(|&i| reg.states[i].full_cube).for_each(|i| m.add(i)),
                 "replaceable" => (0..reg.states.len()).filter(|&i| reg.states[i].replaceable).for_each(|i| m.add(i)),
+                n if n.contains('*') => {
+                    let (a, z) = n.trim_start_matches("minecraft:").split_once('*').unwrap();
+                    let fits = |b: &str| b.len() >= a.len() + z.len() && b.starts_with(a) && b.ends_with(z);
+                    let mut any = false;
+                    for b in reg.blocks.iter().filter(|b| fits(b.short())) {
+                        (b.first..b.first + b.count).for_each(|i| m.add(i as usize));
+                        any = true;
+                    }
+                    if !any {
+                        bail!("no block names match \"{n}\"");
+                    }
+                }
                 n if n.starts_with('#') => {
                     let suffix = n[1..].trim_end_matches('s');
                     let mut any = false;

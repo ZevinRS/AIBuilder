@@ -123,13 +123,15 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
                     world = p.world;
                     version = p.limits.version;
                     models = p.models;
-                    plan = p.plan.filter(|l| !l.floors.is_empty()).and_then(|l| match crate::blueprint::draw(&mut app, &l.build()) {
-                        Ok(i) => Some(Arc::new(i)),
+                    let map = p.map.filter(|m| !m.items.is_empty()).and_then(|m| crate::map_view::draw(&mut app, &m, &m.check()).ok());
+                    let rooms = p.plan.filter(|l| !l.floors.is_empty()).and_then(|l| match crate::blueprint::draw(&mut app, &l.build()) {
+                        Ok(i) => Some(i),
                         Err(e) => {
                             tell(News::Problem(format!("drawing the blueprint: {e:#}")));
                             None
                         }
                     });
+                    plan = crate::map_view::stack(map, rooms).map(Arc::new);
                     let mut sizes = std::collections::BTreeMap::<i32, usize>::new();
                     for f in crate::inside::find(&app.assets.registry, &world, None).0 {
                         *sizes.entry(f.y).or_default() += f.cells.len();
