@@ -1,6 +1,6 @@
 //! The MCP tools.
 use crate::state::App;
-use crate::{blueprint, heads, modeling, catalog, checks, inside, map_view, notes, references, packs, view};
+use crate::{blueprint, heads, modeling, catalog, checks, plain, inside, map_view, notes, references, packs, view};
 use aib_build::{Project, loose};
 use aib_core::IVec3;
 use aib_core::world::iter_box;
@@ -106,8 +106,10 @@ struct RenderArgs {
     views: Option<Vec<String>>,
     /// Picture every floor inside the build instead of the views: a plan from straight above cut at head height, an angled view with the ceiling off, and from standing height. Also lists openings in floors. Combine with region to pick out one part of a large build.
     inside: Option<bool>,
-    /// Close views of the most detailed spots all over the build instead of the views, nine to a page, most detailed first. Give the page number, from 1. Flaws hidden in wide pictures show up here, so go through the pages in the final review.
+    /// Close views all over the build instead of the views, nine to a page. The first three on each page are the plainest walls and roofs, which need work most; the rest are the most detailed spots, where flaws hide. Give the page number, from 1. Go through the pages in the final review.
     tour: Option<usize>,
+    /// A large picture of the front of each landmark (every piece that is one thing) instead of the views, four to a page. Give the page number, from 1. Compare them with each other: the weakest one is what to work on next.
+    fronts: Option<usize>,
     /// Names of pieces to leave out, such as ["island"].
     hide: Option<Vec<String>>,
     /// Show only this box: [x1,y1,z1,x2,y2,z2].
@@ -721,7 +723,7 @@ impl Server {
             let views = a.render.unwrap_or_else(|| if changed { vec!["iso".into(), "northwest".into()] } else { vec![] });
             if !views.is_empty() {
                 // The blocks are already placed, so a failed picture must not look like a failed build.
-                match picture(app, RenderArgs { views: Some(views), inside: None, tour: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
+                match picture(app, RenderArgs { views: Some(views), inside: None, tour: None, fronts: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
                     Ok(p) => out.extend(p),
                     Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
                 }
@@ -765,11 +767,10 @@ impl Server {
                 let found = checks::find(reg, &app.assets.models, &world, None);
                 let differs = strays(app.project.as_ref().unwrap(), reg, &world);
                 let differs = if differs.is_empty() { String::new() } else { format!("\n\nWhere the build differs from its plan:\n- {}", differs.join("\n- ")) };
-                if found.loose.is_empty() && !differs.is_empty() {
-                    return text(differs.trim_start());
-                }
+                let dull = plain::find(reg, &world, None);
+                let differs = if dull.is_empty() { differs } else { format!("{differs}\n\nThe plainest parts of the build:\n{}", plain::lines(&dull, 12).join("\n")) };
                 if found.loose.is_empty() {
-                    return text("Nothing would break, fall or change when it updates, and nothing looks like a slip.");
+                    return text(format!("Nothing would break, fall or change when it updates, and nothing looks like a slip.{differs}"));
                 }
                 let spots = checks::flagged(reg, &world, &found, 9);
                 let mut out = vec![ContentBlock::text(loose::lines(&found.loose).join("\n") + &differs)];
@@ -947,7 +948,7 @@ impl Server {
                 out.push(ContentBlock::text(format!("Outside this project's settings: {}", bad.join("; "))));
             }
             out.extend(status(app)?);
-            match picture(app, RenderArgs { views: None, inside: None, tour: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
+            match picture(app, RenderArgs { views: None, inside: None, tour: None, fronts: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
                 Ok(p) => out.extend(p),
                 Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
             }
@@ -1114,6 +1115,13 @@ fn closer(app: &mut App, found: &checks::Found, before: &aib_core::World) -> Rep
     let world = app.project()?.world.clone();
     let reg = app.assets.registry.clone();
     let mut spots = checks::flagged(&reg, &world, found, 6);
+    let dull = plain::find(&reg, &world, Some(before));
+    // Mistakes first, but always leave room for the plainest part.
+    if !dull.is_empty() {
+        spots.truncate(5);
+        let room = (6 - spots.len()).min(2);
+        spots.extend(plain::spots(&world, &dull[..dull.len().min(room)]));
+    }
     let room = 6 - spots.len();
     let near = |s: &checks::Spot, all: &[checks::Spot]| all.iter().any(|o| o.area.0.distance_squared(s.area.0) < 25);
     let more: Vec<_> = checks::detailed(&reg, &world, Some(before), 8).into_iter().filter(|s| !near(s, &spots)).take(room).collect();
@@ -1122,9 +1130,29 @@ fn closer(app: &mut App, found: &checks::Found, before: &aib_core::World) -> Rep
         return Ok(vec![]);
     }
     let marked = spots.iter().any(|s| !s.marks.is_empty());
-    let mut out = vec![ContentBlock::text(if marked { "Close-ups, with likely mistakes outlined in red:" } else { "Close-ups of the new detail:" })];
-    out.push(png(view::closeups(app, &world, &spots)?)?);
+    let mut said = String::from(if marked { "Close-ups, with likely mistakes outlined in red:" } else { "Close-ups of the new work:" });
+    if !dull.is_empty() {
+        said = format!("The plainest parts of this edit, worth another pass before it counts as finished:\n{}\nSteepen or flare a roof, trim its edges, mix close materials and add dormers or a crest; give a wall posts, recesses or openings.\n\n{said}", plain::lines(&dull, 4).join("\n"));
+    }
+    let mut out = vec![ContentBlock::text(said), png(view::closeups(app, &world, &spots)?)?];
+    // On a map, the wide views show a landmark as a few pixels.
+    let (lo, hi) = world.bounds().context("nothing to show")?;
+    let wide = (hi - lo).max_element();
+    let mut changed = plain::landmarks(&world, Some(before));
+    changed.retain(|l| (l.2.1 - l.2.0).max_element() * 8 < wide * 5);
+    changed.truncate(2);
+    if !changed.is_empty() {
+        out.push(ContentBlock::text(format!("Up close from the front: {}. Judge each part against the best part beside it.", changed.iter().map(|l| l.1.as_str()).collect::<Vec<_>>().join(", "))));
+        out.push(png(fronts(app, &world, &changed)?)?);
+    }
     Ok(out)
+}
+
+/// Landmarks from the side the map says is their front.
+fn fronts(app: &mut App, world: &aib_core::World, l: &[(u8, String, (IVec3, IVec3), usize)]) -> Result<image::RgbaImage> {
+    let map = app.project()?.map.clone();
+    let shots: Vec<_> = l.iter().map(|(_, n, area, _)| { let side = map.as_ref().and_then(|m| m.items.iter().find(|i| i.name.eq_ignore_ascii_case(n))).and_then(|i| i.facing); (n.clone(), *area, side) }).collect();
+    view::portraits(app, world, &shots)
 }
 
 fn png(img: image::RgbaImage) -> Result<ContentBlock> {
@@ -1144,13 +1172,39 @@ fn picture(app: &mut App, a: RenderArgs) -> Reply {
         if let Some((lo, hi)) = a.region.map(corners) {
             world = view::clip(&world, lo, hi);
         }
-        let spots = checks::detailed(&app.assets.registry, &world, None, 10);
+        let mut fine = checks::detailed(&app.assets.registry, &world, None, 10).into_iter();
+        let mut dull = plain::spots(&world, &plain::find(&app.assets.registry, &world, None)).into_iter().take(24);
+        let mut spots: Vec<checks::Spot> = vec![];
+        loop {
+            let n = spots.len();
+            spots.extend(dull.by_ref().take(3));
+            let room = 9 - (spots.len() - n);
+            spots.extend(fine.by_ref().take(room));
+            if spots.len() == n {
+                break;
+            }
+        }
         let pages = spots.len().div_ceil(9);
         if page == 0 || page > pages {
             bail!("the tour has {pages} pages");
         }
         let img = view::closeups(app, &world, &spots[(page - 1) * 9..(page * 9).min(spots.len())])?;
         return Ok(vec![ContentBlock::text(format!("Tour page {page} of {pages}.")), png(img)?]);
+    }
+    if let Some(page) = a.fronts {
+        let world = app.project()?.world.clone();
+        let mut all = plain::landmarks(&world, None);
+        all.sort_by_key(|l| (l.2.0.z, l.2.0.x));
+        let pages = all.len().div_ceil(4);
+        if all.is_empty() {
+            return text("No piece is a landmark of its own. Build each in a piece with its name, or use views.");
+        }
+        if page == 0 || page > pages {
+            bail!("the fronts have {pages} pages");
+        }
+        let shown = &all[(page - 1) * 4..(page * 4).min(all.len())];
+        let img = fronts(app, &world, shown)?;
+        return Ok(vec![ContentBlock::text(format!("Fronts, page {page} of {pages}: {}.", shown.iter().map(|l| l.1.as_str()).collect::<Vec<_>>().join(", "))), png(img)?]);
     }
     let views = a.views.filter(|v| !v.is_empty()).unwrap_or_else(|| vec!["iso".into(), "northwest".into()]);
     if views.len() > 6 {

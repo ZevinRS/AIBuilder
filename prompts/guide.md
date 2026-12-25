@@ -42,7 +42,7 @@ Whatever one `at()` or saved function places counts as one object. If it goes pa
 Save anything you will use in more than one script with the build tool's `functions`: `{"duck": "function(x, y, z, color) ... end"}`. Every later script in the project, and the model tool, can call `duck(...)`. Saved functions can call each other. `project` lists them, and `inspect` with `function="duck"` shows the code.
 
 ## Roofs
-`roof{x1=0,x2=10,z1=0,z2=8,y=5, stairs="spruce_stairs", style="gable"|"hip", ridge="x"|"z", overhang=1, gable="oak_planks", slab="..."}`. `y` is the top row of the walls. `gable` fills the triangular ends.
+`roof{x1=0,x2=10,z1=0,z2=8,y=5, stairs="spruce_stairs", style="gable"|"hip", ridge="x"|"z", overhang=1, gable="oak_planks", slab="..."}`. `y` is the top row of the walls. `gable` fills the triangular ends. This suits small roofs. Over a span of 13 or more, one even slope looks unfinished: use `curved_roof{}` with `trim`, `ribs` and a mix, and work the gable as a front of its own.
 
 ## Finished pictures
 Check work in the normal style: it is exact, and dramatic light hides mistakes. Once a build is done, or when the user wants a nice picture, use `render` with `style="sunny"` (open sky) or `style="studio"` (plain backdrop and reflecting floor, good for props and statues). `sun=[direction, height]`: height 10 for golden hour, -30 for night, which shows off lanterns and lit windows. One large view from an `eye:` position usually looks best.
@@ -231,5 +231,9 @@ Aim for the quality of a popular showcase build, even for a short request. "Smal
 **Surroundings.** Curved paths with worn edges, hedges, fences, a tree or two taller than the eaves, and tufts of grass and flowers. Avoid even scatter; cluster things and leave gaps.
 
 **Inside.** Doors are 2 high, and rooms feel right at 3 to 5. Light and furnish every room that can be entered. Cushions make seats and beds softer, paintings and item frames fill bare walls, and armor stands suit halls, forges and shops.
+
+**Even quality.** A build is judged by its weakest large part, and one plain roof between fine towers makes the whole look amateur. Before starting a landmark, list its parts: each roof, gable, wall, tower, entrance, emblem, back and side. Build a big landmark in several scripts, form first, then a detailing pass for each part, rather than all in one. After each stage rank the parts, and spend the next pass on the weakest one, even when nothing about it is broken. The effort a part needs follows its size and how central it is, not how easy it was to picture. The build tool names the plainest walls and roofs; calm surfaces are fine where you chose them, never where you stopped.
+
+**Focal points** such as an emblem, eye, face, clock or rose window need the most care, since everyone looks there. Look up what the real thing is made of and give each part its own shape: an eye has lids, a white, an iris and a slit pupil. Build it in at least three depths, with a frame that stands out and a recess behind it, and make it large enough to read from the approach. If it cannot fit at that size, choose a simpler symbol. Picture it alone, straight on, and redo it until someone who was not told could name it.
 
 **Review** each picture as a critic would. Would the outline be recognisable as a silhouette? Is any side plain? Is a feature hidden behind another? Do two dark areas merge? Fix the worst one, then look again.

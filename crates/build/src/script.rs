@@ -1582,6 +1582,9 @@ fn roof(ctx: &Shared, t: Table) -> mlua::Result<()> {
     let (lo_dir, hi_dir) = if along_x { ("south", "north") } else { ("east", "west") };
     let (end_lo, end_hi) = if along_x { ("east", "west") } else { ("south", "north") };
     let (b1o, b2o, a1o, a2o) = (b1 - over, b2 + over, a1 - over, a2 + over);
+    if b2 - b1 >= 13 && !c.output.contains("roof{} makes one even slope") {
+        c.output.push_str("roof{} makes one even slope with a flat gable, which looks plain on a span this wide. Prefer curved_roof{trim=..., gable=..., ribs=...} with a mix of materials, or add dormers, trim, a crest and a recessed gable.\n");
+    }
     let mut step = 0;
     loop {
         let (lo, hi, h) = (b1o + step, b2o - step, y - over + step + 1);

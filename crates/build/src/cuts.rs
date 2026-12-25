@@ -16,7 +16,7 @@ pub struct Cut {
 /// Swapping most of what it covers is a change on purpose, such as a window in a wall.
 const SHARE: f32 = 0.3;
 
-fn terrain(name: &str) -> bool {
+pub fn terrain(name: &str) -> bool {
     matches!(
         name,
         "sand" | "red_sand" | "gravel" | "dirt" | "coarse_dirt" | "rooted_dirt" | "grass_block" | "podzol" | "mycelium" | "mud" | "moss_block" | "pale_moss_block" | "snow_block" | "snow" | "clay" | "stone" | "sandstone" | "red_sandstone" | "granite" | "diorite" | "andesite" | "tuff" | "deepslate" | "calcite" | "ice" | "packed_ice" | "blue_ice" | "dirt_path" | "farmland"

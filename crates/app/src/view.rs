@@ -210,6 +210,29 @@ pub fn interior(app: &mut App, floors: &[crate::inside::Floor]) -> Result<RgbaIm
     Ok(out)
 }
 
+/// Large close views of landmarks from the front, two to a row.
+pub fn portraits(app: &mut App, world: &World, l: &[(String, (IVec3, IVec3), Option<aib_build::plan::Side>)]) -> Result<RgbaImage> {
+    let (w, h) = (800, 640);
+    let columns = (l.len() as u32).clamp(1, 2);
+    let mut out = RgbaImage::new(w * columns, h * (l.len() as u32).div_ceil(columns).max(1));
+    let font = Font::new(app)?;
+    let mut shots = vec![];
+    for (i, (name, area, side)) in l.iter().enumerate() {
+        // Without what stands around it, which could hide it.
+        let shown = clip(world, area.0 - IVec3::new(4, 1, 4), area.1 + IVec3::splat(4));
+        let bounds = shown.bounds().context("there is nothing to show")?;
+        app.show(&shown)?;
+        let cam = crate::plain::portrait(*area, *side, w as f32 / h as f32);
+        let mut img = app.gpu.as_ref().unwrap().lock().unwrap().render(&cam, w, h, SKY)?;
+        font.draw(&mut img, 6, 6, name, 2);
+        let (x, y) = (i as u32 % columns * w, i as u32 / columns * h);
+        image::imageops::replace(&mut out, &img, x as i64, y as i64);
+        shots.push(Shot { x, y, w, h, matrix: cam.matrix(w as f32 / h as f32), world: shown, bounds });
+    }
+    app.shots = shots;
+    Ok(out)
+}
+
 /// The edges of the shape that boxes make together, so blocks side by side share one outline.
 fn edges(marks: &[(IVec3, IVec3)]) -> Vec<(IVec3, IVec3)> {
     let mut cells = std::collections::HashSet::new();

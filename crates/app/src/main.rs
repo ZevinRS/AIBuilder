@@ -10,6 +10,7 @@ mod notes;
 mod prompts;
 mod modeling;
 mod packs;
+mod plain;
 mod props;
 mod references;
 mod state;
