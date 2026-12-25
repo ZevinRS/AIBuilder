@@ -138,15 +138,15 @@ impl Ctx {
                 (!out.is_empty()).then_some((key, out))
             })
             .collect();
-        let mut n = 0;
+        let (mut n, piece) = (0, self.world.piece);
         for (key, cells) in done {
             n += cells.len() as u64;
             self.world.edit_section(key, |sec| {
                 for (i, s) in cells {
                     if sec.get(i as usize) != s {
-                        sec.set(i as usize, s);
                         sec.block_entities.remove(&i);
                     }
+                    sec.put(i as usize, s, piece);
                 }
             });
         }
@@ -305,6 +305,7 @@ pub fn run(reg: &Arc<Registry>, world: &World, heads: &HashMap<String, String>, 
     drop(lua);
     let mut c = ctx.borrow_mut();
     let mut after = std::mem::take(&mut c.world);
+    after.piece = 0;
     let connected = if auto_connect { connect::resolve(reg, world, &mut after) } else { 0 };
     let [added, removed, barriers, shulkers, ghosts] = c.extra;
     Ok(Outcome { added, removed, barriers, shulkers, ghosts, world: after, output: std::mem::take(&mut c.output), placed: c.placed, connected, bounds: c.bounds })
@@ -436,7 +437,11 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
                         s = reg.with(s, &prop.name, reg.get(old, &prop.name).unwrap()).unwrap_or(s);
                     }
                 }
+                // Swapping a material does not move blocks to another piece.
+                let piece = c.world.piece;
+                c.world.piece = c.world.section(key).map_or(0, |sec| sec.piece(local_index(p)));
                 c.world.set(p, s);
+                c.world.piece = piece;
                 c.touch(p, p, 1);
                 n += 1;
             }
@@ -553,6 +558,30 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
             cells.into_iter().for_each(|p| c.world.set(p, StateId::AIR));
         }
         c.extra[1] += n;
+        Ok(n)
+    });
+    def!(g, "piece", c, move |_, (name, f): (String, Option<Function>)| {
+        let bad = || mlua::Error::runtime("piece names need 1 to 40 characters, and a build can have up to 255");
+        let before = c.borrow().world.piece;
+        let new = c.borrow_mut().world.add_piece(&name).ok_or_else(bad)?;
+        c.borrow_mut().world.piece = new;
+        let Some(f) = f else { return Ok(MultiValue::new()) };
+        let r = f.call::<MultiValue>(());
+        c.borrow_mut().world.piece = before;
+        r
+    });
+    type Assign = (f64, f64, f64, f64, f64, f64, String, Option<Table>);
+    def!(g, "to_piece", c, move |_, (a, b, d, e, f, h, name, o): Assign| {
+        let (lo, hi) = cube([a, b, d, e, f, h]);
+        let mask = mask(&c, &o)?;
+        let mut c = c.borrow_mut();
+        let (p, q) = (c.to_world(lo), c.to_world(hi));
+        let (lo, hi) = (p.min(q), p.max(q));
+        let piece = c.world.add_piece(&name).ok_or_else(|| mlua::Error::runtime("piece names need 1 to 40 characters, and a build can have up to 255"))?;
+        let mut n = c.world.assign(lo, hi, piece, |s| mask.as_ref().is_none_or(|m| m.has(s)));
+        if mask.is_none() {
+            n += c.world.assign_entities(lo, hi, piece);
+        }
         Ok(n)
     });
     def!(g, "roof", c, move |_, t: Table| roof(&c, t));

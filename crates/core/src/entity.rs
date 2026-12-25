@@ -13,6 +13,8 @@ pub struct Entity {
     pub pos: DVec3,
     /// The rest, in the game's own format.
     pub data: Value,
+    /// The piece of the build it belongs to.
+    pub piece: u8,
 }
 
 impl Entity {

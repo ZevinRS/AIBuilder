@@ -87,7 +87,7 @@ pub fn cushion(p: Place, at: DVec3, color: &str, facing: &Value) -> mlua::Result
     let c = p.point(at.floor() + DVec3::new(0.5, 0.5, 0.5)).floor();
     let cell = c.as_ivec3();
     let yaw = (level(p, facing)? / 90.0).round() * 90.0 % 360.0;
-    Ok(Entity {
+    Ok(Entity { piece: 0,
         kind: "cushion".into(),
         // Cushions rest on slabs and other partial blocks as well.
         pos: DVec3::new(c.x + 0.5, c.y + at.y.rem_euclid(1.0), c.z + 0.5),
@@ -116,7 +116,7 @@ pub fn painting(p: Place, at: IVec3, facing: &str, name: &str) -> mlua::Result<E
         corner -= right * (w - 1);
     }
     let anchor = corner + right * ((w - 1) / 2) + IVec3::Y * ((h - 1) / 2);
-    Ok(Entity {
+    Ok(Entity { piece: 0,
         kind: "painting".into(),
         pos: anchor.as_dvec3() + 0.5 - d.offset().as_dvec3() * 0.46875,
         data: compound([("variant", text(namespaced(name))), ("facing", Nbt::Byte((entity::yaw(d) as f64 / 90.0) as i8)), ("block_pos", spot(anchor))]),
@@ -141,7 +141,7 @@ pub fn frame(p: Place, at: IVec3, facing: &str, what: Option<&str>, o: Option<&T
     if let Some(i) = what {
         data.push(("Item", item(i)?));
     }
-    Ok(Entity {
+    Ok(Entity { piece: 0,
         kind: if flag("glow")? { "glow_item_frame" } else { "item_frame" }.into(),
         pos: cell.as_dvec3() + 0.5 - d.offset().as_dvec3() * 0.46875,
         data: Nbt::Compound(data.into_iter().map(|(k, v)| (k.to_string(), v)).collect()),
@@ -180,7 +180,7 @@ pub fn armor_stand(p: Place, at: DVec3, o: Option<&Table>) -> mlua::Result<Entit
         }
         data.push(("Pose", Nbt::Compound(pose)));
     }
-    Ok(Entity { kind: "armor_stand".into(), pos: p.point(at), data: Nbt::Compound(data.into_iter().map(|(k, v)| (k.to_string(), v)).collect()) })
+    Ok(Entity { piece: 0, kind: "armor_stand".into(), pos: p.point(at), data: Nbt::Compound(data.into_iter().map(|(k, v)| (k.to_string(), v)).collect()) })
 }
 
 /// A box that may be tilted: its middle, size, and which way its sides point.
@@ -249,7 +249,7 @@ pub fn display(reg: &Registry, p: Place, t: &Table, block: Option<StateId>) -> m
         return bad("text cannot be solid");
     }
     Ok(Shown {
-        entity: Entity { kind: kind.into(), pos: middle, data: Nbt::Compound(data.into_iter().map(|(k, v)| (k.to_string(), v)).collect()) },
+        entity: Entity { piece: 0, kind: kind.into(), pos: middle, data: Nbt::Compound(data.into_iter().map(|(k, v)| (k.to_string(), v)).collect()) },
         outline: Tilted { middle, size, axes: basis },
         solid,
     })
@@ -352,7 +352,7 @@ fn tile(lo: DVec3, hi: DVec3, flush: bool) -> Vec<(DVec3, f64)> {
 /// An unseen cube of collision. Exporting seats it on an empty interaction entity, since a loose shulker snaps to the grid.
 fn shulker(middle: DVec3, size: f64) -> Entity {
     let hidden = compound([("id", text("minecraft:invisibility")), ("duration", Nbt::Int(-1)), ("amplifier", Nbt::Byte(0)), ("show_particles", byte(false)), ("show_icon", byte(false))]);
-    Entity {
+    Entity { piece: 0,
         kind: "shulker".into(),
         pos: middle - DVec3::Y * size / 2.0,
         data: compound([

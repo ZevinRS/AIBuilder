@@ -238,3 +238,22 @@ fn kit_mistakes_are_explained() {
     assert!(fails("spire{x=0,y=0,z=0,r=3,block='oak',hieght=4}").contains("no option \"hieght\""));
     assert!(fails("curved_roof{x1=0,x2=4,z1=0,z2=4,y=0,block='okay'}").contains("unknown block or material \"okay\""));
 }
+
+#[test]
+fn pieces_survive_connecting_replacing_and_saving() {
+    let o = exec(r#"piece("island", function() fill(-3,0,-3,3,0,3,"grass_block") end)
+        fill(0,1,0,2,1,0,"oak_fence") piece("garden") set(3,1,0,"oak_fence") cushion(-2,1,-2,"red")
+        replace(-3,0,-3,3,0,3,"grass_block","dirt") to_piece(2,1,0,2,1,0,"garden")"#)
+    .unwrap();
+    let want = [("main".to_string(), 2, 0), ("island".into(), 49, 0), ("garden".into(), 2, 1)];
+    assert_eq!(o.world.pieces(), want);
+    let reg = REG.as_ref().unwrap();
+    let dir = std::env::temp_dir().join(format!("aib-pieces-{}", std::process::id()));
+    let mut p = aib_build::Project::new(&dir, "p").unwrap();
+    p.world = o.world;
+    p.save(reg).unwrap();
+    let back = aib_build::Project::open(reg, &dir, "p").unwrap().world;
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(back.pieces(), want);
+    assert_eq!(back.piece_at(IVec3::new(3, 1, 0)), "garden");
+}

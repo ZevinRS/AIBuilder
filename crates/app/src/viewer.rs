@@ -24,6 +24,8 @@ type Cuts = [Option<i32>; 6];
 struct Want {
     project: Option<String>,
     cuts: Cuts,
+    /// Names of pieces left out.
+    hidden: Vec<String>,
     /// Prepare shader mode too.
     lit: bool,
 }
@@ -36,6 +38,7 @@ struct Scene {
     bounds: Option<(IVec3, IVec3)>,
     points: Vec<Vec3>,
     blocks: usize,
+    pieces: Vec<(String, usize, usize)>,
     lit: bool,
     names: Arc<dyn Fn(StateId) -> String + Send + Sync>,
 }
@@ -77,7 +80,7 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
     let mut listed = vec![];
     let mut loaded: Option<(String, SystemTime)> = None;
     let mut world = World::default();
-    let mut drawn: Option<(Cuts, bool)> = None;
+    let mut drawn: Option<Want> = None;
     loop {
         match want.recv_timeout(Duration::from_millis(250)) {
             Ok(w) => now = want.try_iter().last().unwrap_or(w), // only the newest request matters
@@ -102,17 +105,18 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
             }
             loaded = Some(entry.clone());
         }
-        if drawn == Some((now.cuts, now.lit)) {
+        if drawn.as_ref() == Some(&now) {
             continue;
         }
-        drawn = Some((now.cuts, now.lit));
+        drawn = Some(now.clone());
         let bounds = world.bounds();
-        let mut shown = world.clone();
+        let hidden: Vec<u8> = now.hidden.iter().filter_map(|n| world.find_piece(n)).collect();
+        let mut shown = if hidden.is_empty() { world.clone() } else { world.without(|p| hidden.contains(&p)) };
         if let Some((lo, hi)) = bounds
             && now.cuts.iter().any(Option::is_some)
         {
             let side = |i: usize, all: IVec3| IVec3::from_array(std::array::from_fn(|a| now.cuts[i + a].unwrap_or(all[a])));
-            shown = clip(&world, side(0, lo), side(3, hi));
+            shown = clip(&shown, side(0, lo), side(3, hi));
         }
         if let Err(e) = if now.lit { app.show_lit(&shown) } else { app.show(&shown) } {
             tell(News::Problem(format!("{e:#}")));
@@ -124,6 +128,7 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
             shown_bounds: shown.bounds(),
             points: outline(&shown),
             blocks: world.count(),
+            pieces: world.pieces(),
             lit: now.lit,
             shown,
             bounds,
@@ -203,7 +208,7 @@ impl Viewer {
     }
 
     fn open(&mut self, name: String) {
-        self.asked = Want { project: Some(name), cuts: [None; 6], lit: self.look.is_some() };
+        self.asked = Want { project: Some(name), cuts: [None; 6], hidden: vec![], lit: self.look.is_some() };
         self.selected = None;
         _ = self.want.send(self.asked.clone());
     }
@@ -264,6 +269,25 @@ impl Viewer {
             });
         }
 
+        if let Some(pieces) = self.scene.as_ref().map(|s| &s.pieces).filter(|p| p.len() > 1) {
+            ui.separator();
+            ui.strong("Pieces");
+            let mut hidden = self.asked.hidden.clone();
+            for (name, blocks, entities) in pieces {
+                let mut on = !hidden.contains(name);
+                if ui.checkbox(&mut on, name).on_hover_text(format!("{blocks} blocks, {entities} entities")).changed() {
+                    hidden.retain(|n| n != name);
+                    if !on {
+                        hidden.push(name.clone());
+                    }
+                }
+            }
+            if hidden != self.asked.hidden {
+                self.asked.hidden = hidden;
+                _ = self.want.send(self.asked.clone());
+            }
+        }
+
         ui.separator();
         ui.strong("Cut away");
         if let Some((lo, hi)) = self.scene.as_ref().and_then(|s| s.bounds) {
@@ -307,6 +331,9 @@ impl Viewer {
             (Some((p, s)), Some(scene)) => {
                 let text = format!("{} at ({}, {}, {})", (scene.names)(s), p.x, p.y, p.z);
                 ui.add(egui::Label::new(&text).wrap());
+                if scene.pieces.len() > 1 {
+                    ui.weak(format!("Piece: {}", scene.shown.piece_at(p)));
+                }
                 if ui.button("Copy for Claude").clicked() {
                     ui.ctx().copy_text(format!("In \"{}\": {text}", scene.name));
                 }
@@ -611,7 +638,7 @@ pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
             let ((want, wanted), (news, heard)) = (channel(), channel());
             let (ctx, shared) = (cc.egui_ctx.clone(), gpu.clone());
             std::thread::spawn(move || work(shared, dir, wanted, news, ctx));
-            let asked = Want { project, cuts: [None; 6], lit: false };
+            let asked = Want { project, cuts: [None; 6], hidden: vec![], lit: false };
             want.send(asked.clone()).ok();
             Ok(Box::new(Viewer {
                 gpu,

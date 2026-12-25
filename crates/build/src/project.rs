@@ -46,6 +46,9 @@ struct File {
     no_entities: bool,
     #[serde(default)]
     displays: bool,
+    /// Names of the pieces after the main one.
+    #[serde(default)]
+    pieces: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -56,6 +59,9 @@ struct FileSection {
     data: HashMap<String, Value>,
     #[serde(default)]
     entities: Vec<FileEntity>,
+    /// Pieces, laid out like `blocks` but four to a number. Left out where everything is in the main one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pieces: Option<IntArray>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -63,6 +69,8 @@ struct FileEntity {
     kind: String,
     pos: Vec<f64>,
     data: Value,
+    #[serde(default)]
+    piece: i32,
 }
 
 /// Swaps a finished file into place, waiting briefly if the viewer is reading the old one.
@@ -134,10 +142,15 @@ impl Project {
                     None => (0..2048).map(|i| id(s.get(i * 2)) | id(s.get(i * 2 + 1)) << 16).collect(),
                 }),
                 data: s.block_entities.iter().map(|(i, v)| (i.to_string(), (**v).clone())).collect(),
-                entities: s.entities.iter().map(|e| FileEntity { kind: e.kind.clone(), pos: e.pos.to_array().to_vec(), data: e.data.clone() }).collect(),
+                entities: s.entities.iter().map(|e| FileEntity { kind: e.kind.clone(), pos: e.pos.to_array().to_vec(), data: e.data.clone(), piece: e.piece as i32 }).collect(),
+                pieces: match s.only_piece() {
+                    Some(0) => None,
+                    Some(t) => Some(IntArray::new(vec![t as i32])),
+                    None => Some(IntArray::new((0..1024).map(|i| i32::from_le_bytes(std::array::from_fn(|j| s.piece(i * 4 + j)))).collect())),
+                },
             })
             .collect();
-        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.clone(), survival: self.limits.survival, target: self.limits.version.clone(), no_entities: self.limits.no_entities, displays: self.limits.displays, palette };
+        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.clone(), survival: self.limits.survival, target: self.limits.version.clone(), no_entities: self.limits.no_entities, displays: self.limits.displays, pieces: self.world.piece_names().skip(1).map(String::from).collect(), palette };
         std::fs::create_dir_all(self.path.parent().context("bad project path")?)?;
         // Write beside the old file and swap, so a crash never leaves a half-written project.
         let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
@@ -155,17 +168,27 @@ impl Project {
         }
         let palette: Vec<StateId> = file.palette.iter().map(|s| reg.parse_state(s)).collect::<Result<_>>()?;
         let block = |i: i32| palette.get(i as usize).copied().context("damaged project file");
+        for n in &file.pieces {
+            p.world.add_piece(n).context("damaged project file")?;
+        }
         for s in &file.sections {
+            let piece = |i: usize| match s.pieces.as_ref().map(|t| &t[..]) {
+                None | Some([]) => 0,
+                Some([t]) => *t as u8,
+                Some(t) => t.get(i / 4).map_or(0, |v| v.to_le_bytes()[i % 4]),
+            };
             let [x, y, z] = s.pos[..] else { bail!("damaged project file") };
             let mut result: Result<()> = Ok(());
             p.world.edit_section(IVec3::new(x, y, z), |sec| {
                 result = (|| {
                     if s.blocks.len() == 1 {
-                        sec.fill(block(s.blocks[0])?);
+                        let b = block(s.blocks[0])?;
+                        sec.fill(b, piece(0));
+                        (0..4096).for_each(|i| sec.put(i, b, piece(i)));
                     } else {
                         for (i, v) in s.blocks.iter().enumerate().take(2048) {
-                            sec.set(i * 2, block(v & 0xffff)?);
-                            sec.set(i * 2 + 1, block(v >> 16 & 0xffff)?);
+                            sec.put(i * 2, block(v & 0xffff)?, piece(i * 2));
+                            sec.put(i * 2 + 1, block(v >> 16 & 0xffff)?, piece(i * 2 + 1));
                         }
                     }
                     for (i, v) in &s.data {
@@ -173,7 +196,7 @@ impl Project {
                     }
                     for e in &s.entities {
                         let [x, y, z] = e.pos[..] else { bail!("damaged project file") };
-                        sec.entities.push(std::sync::Arc::new(Entity { kind: e.kind.clone(), pos: DVec3::new(x, y, z), data: e.data.clone() }));
+                        sec.entities.push(std::sync::Arc::new(Entity { kind: e.kind.clone(), pos: DVec3::new(x, y, z), data: e.data.clone(), piece: e.piece as u8 }));
                     }
                     Ok(())
                 })();

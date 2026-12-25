@@ -19,6 +19,8 @@ pub struct Shot {
 
 pub struct Options {
     pub views: Vec<String>,
+    /// Pieces to leave out, by number.
+    pub hidden: Vec<u8>,
     pub region: Option<(IVec3, IVec3)>,
     pub cut: Option<(char, bool, i32)>,
     pub width: u32,
@@ -122,8 +124,8 @@ fn camera(view: &str, points: &[Vec3], aspect: f32) -> Result<Camera> {
 
 pub fn render(app: &mut App, o: &Options) -> Result<RgbaImage> {
     let world = app.project()?.world.clone();
-    let mut shown = world;
-    let Some((mut lo, mut hi)) = shown.bounds() else { bail!("the build is empty") };
+    let mut shown = if o.hidden.is_empty() { world } else { world.without(|p| o.hidden.contains(&p)) };
+    let Some((mut lo, mut hi)) = shown.bounds() else { bail!("there is nothing to show") };
     if let Some((a, b)) = o.region {
         (lo, hi) = (lo.max(a), hi.min(b));
     }
@@ -193,7 +195,7 @@ pub fn interior(app: &mut App, floors: &[crate::inside::Floor]) -> Result<RgbaIm
         let around = (f.lo - IVec3::ONE, f.hi + IVec3::new(1, 2, 1));
         for (x, view, region) in [(0, "orbit:20,62".to_string(), Some(around)), (w, f.eye.clone(), None)] {
             let labels = region.is_some();
-            let img = render(app, &Options { views: vec![view], region, cut: None, width: w, height: h, labels, look: None })?;
+            let img = render(app, &Options { views: vec![view], hidden: vec![], region, cut: None, width: w, height: h, labels, look: None })?;
             image::imageops::replace(&mut out, &img, x as i64, y as i64);
             shots.extend(app.shots.drain(..).map(|s| Shot { x: s.x + x, y: s.y + y, ..s }));
         }

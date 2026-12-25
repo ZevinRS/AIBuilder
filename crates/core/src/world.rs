@@ -17,10 +17,18 @@ enum Blocks {
     Dense(Box<[StateId; VOLUME]>),
 }
 
+/// Which piece of the build each block belongs to. Meaningless where there is air.
+#[derive(Clone)]
+enum Tags {
+    Uniform(u8),
+    Dense(Box<[u8; VOLUME]>),
+}
+
 /// A 16x16x16 cube of blocks.
 #[derive(Clone)]
 pub struct Section {
     blocks: Blocks,
+    tags: Tags,
     solid: u16,
     /// Extra data such as sign text, keyed by [`local_index`].
     pub block_entities: BTreeMap<u16, Arc<Value>>,
@@ -29,7 +37,7 @@ pub struct Section {
 
 impl Default for Section {
     fn default() -> Self {
-        Section { blocks: Blocks::Uniform(StateId::AIR), solid: 0, block_entities: BTreeMap::new(), entities: vec![] }
+        Section { blocks: Blocks::Uniform(StateId::AIR), tags: Tags::Uniform(0), solid: 0, block_entities: BTreeMap::new(), entities: vec![] }
     }
 }
 
@@ -72,7 +80,38 @@ impl Section {
         }
     }
 
-    pub fn fill(&mut self, s: StateId) {
+    /// Places a block as part of a piece.
+    pub fn put(&mut self, i: usize, s: StateId, piece: u8) {
+        self.set(i, s);
+        if s == StateId::AIR || self.piece(i) == piece {
+            return;
+        }
+        if self.solid == 1 {
+            self.tags = Tags::Uniform(piece);
+            return;
+        }
+        if let Tags::Uniform(t) = self.tags {
+            self.tags = Tags::Dense(Box::new([t; VOLUME]));
+        }
+        if let Tags::Dense(d) = &mut self.tags {
+            d[i] = piece;
+        }
+    }
+
+    pub fn piece(&self, i: usize) -> u8 {
+        match &self.tags {
+            Tags::Uniform(t) => *t,
+            Tags::Dense(d) => d[i],
+        }
+    }
+
+    /// The piece every block here belongs to, if there is only one.
+    pub fn only_piece(&self) -> Option<u8> {
+        if let Tags::Uniform(t) = self.tags { Some(t) } else { None }
+    }
+
+    pub fn fill(&mut self, s: StateId, piece: u8) {
+        self.tags = Tags::Uniform(piece);
         self.blocks = Blocks::Uniform(s);
         self.solid = if s == StateId::AIR { 0 } else { VOLUME as u16 };
         self.block_entities.clear();
@@ -95,22 +134,129 @@ impl Section {
 #[derive(Clone, Default)]
 pub struct World {
     sections: FxHashMap<IVec3, Arc<Section>>,
+    /// Names of the pieces after the main one, which is number 0.
+    names: Arc<Vec<String>>,
+    /// The piece that blocks placed from now on belong to.
+    pub piece: u8,
 }
 
+/// The piece everything belongs to unless a script says otherwise.
+pub const MAIN: &str = "main";
+
 impl World {
+    pub fn piece_names(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(MAIN).chain(self.names.iter().map(String::as_str))
+    }
+
+    pub fn find_piece(&self, name: &str) -> Option<u8> {
+        self.piece_names().position(|n| n.eq_ignore_ascii_case(name.trim())).map(|i| i as u8)
+    }
+
+    /// The number of a piece, which is created if it is new.
+    pub fn add_piece(&mut self, name: &str) -> Option<u8> {
+        let name = name.trim();
+        if let Some(i) = self.find_piece(name) {
+            return Some(i);
+        }
+        if name.is_empty() || name.len() > 40 || self.names.len() >= 254 {
+            return None;
+        }
+        Arc::make_mut(&mut self.names).push(name.into());
+        Some(self.names.len() as u8)
+    }
+
+    pub fn piece_at(&self, p: IVec3) -> &str {
+        let i = self.sections.get(&section_of(p)).map_or(0, |s| s.piece(local_index(p)));
+        self.piece_names().nth(i as usize).unwrap_or(MAIN)
+    }
+
+    /// Blocks and entities in each piece that has any.
+    pub fn pieces(&self) -> Vec<(String, usize, usize)> {
+        let mut n = [(0, 0); 256];
+        for s in self.sections.values() {
+            match s.only_piece() {
+                Some(t) => n[t as usize].0 += s.count(),
+                None => (0..VOLUME).filter(|&i| s.get(i) != StateId::AIR).for_each(|i| n[s.piece(i) as usize].0 += 1),
+            }
+            s.entities.iter().for_each(|e| n[e.piece as usize].1 += 1);
+        }
+        self.piece_names().zip(n).filter(|(_, (b, e))| b + e > 0).map(|(name, (b, e))| (name.into(), b, e)).collect()
+    }
+
+    /// A copy without the pieces for which `hide` is true. Untouched sections stay shared.
+    pub fn without(&self, hide: impl Fn(u8) -> bool) -> World {
+        let mut out = self.clone();
+        for (key, s) in &self.sections {
+            let blocks = match s.only_piece() {
+                Some(t) => s.count() > 0 && hide(t),
+                None => (0..VOLUME).any(|i| s.get(i) != StateId::AIR && hide(s.piece(i))),
+            };
+            if !blocks && !s.entities.iter().any(|e| hide(e.piece)) {
+                continue;
+            }
+            out.edit_section(*key, |o| {
+                for i in (0..VOLUME).filter(|&i| blocks && s.get(i) != StateId::AIR && hide(s.piece(i))) {
+                    o.set(i, StateId::AIR);
+                    o.block_entities.remove(&(i as u16));
+                }
+                o.entities.retain(|e| !hide(e.piece));
+            });
+        }
+        out
+    }
+
+    /// Moves everything in an inclusive box that `matches` to another piece.
+    pub fn assign(&mut self, lo: IVec3, hi: IVec3, piece: u8, matches: impl Fn(StateId) -> bool) -> usize {
+        let keys: Vec<IVec3> = self.sections.keys().filter(|k| k.cmpge(section_of(lo)).all() && k.cmple(section_of(hi)).all()).copied().collect();
+        let mut n = 0;
+        for key in keys {
+            let base = key * SIZE;
+            self.edit_section(key, |s| {
+                for p in iter_box(lo.max(base), hi.min(base + SIZE - 1)) {
+                    let i = local_index(p);
+                    let b = s.get(i);
+                    if b != StateId::AIR && s.piece(i) != piece && matches(b) {
+                        s.put(i, b, piece);
+                        n += 1;
+                    }
+                }
+            });
+        }
+        n
+    }
+
+    /// Moves every entity in an inclusive box to another piece.
+    pub fn assign_entities(&mut self, lo: IVec3, hi: IVec3, piece: u8) -> usize {
+        let moves = |e: &Entity| e.piece != piece && e.cell().cmpge(lo).all() && e.cell().cmple(hi).all();
+        let keys: Vec<IVec3> = self.sections.iter().filter(|(_, s)| s.entities.iter().any(|e| moves(e))).map(|(k, _)| *k).collect();
+        let mut n = 0;
+        for k in keys {
+            self.edit_section(k, |s| {
+                for e in s.entities.iter_mut().filter(|e| moves(e)) {
+                    Arc::make_mut(e).piece = piece;
+                    n += 1;
+                }
+            });
+        }
+        n
+    }
+
     pub fn get(&self, p: IVec3) -> StateId {
         self.sections.get(&section_of(p)).map_or(StateId::AIR, |s| s.get(local_index(p)))
     }
 
     /// Places a block. Replacing a block with a different one drops its block entity.
     pub fn set(&mut self, p: IVec3, s: StateId) {
-        if self.get(p) == s {
+        let (i, piece) = (local_index(p), self.piece);
+        let old = self.sections.get(&section_of(p)).map_or((StateId::AIR, 0), |sec| (sec.get(i), sec.piece(i)));
+        if old.0 == s && (s == StateId::AIR || old.1 == piece) {
             return;
         }
-        let i = local_index(p);
         self.edit_section(section_of(p), |sec| {
-            sec.set(i, s);
-            sec.block_entities.remove(&(i as u16));
+            sec.put(i, s, piece);
+            if old.0 != s {
+                sec.block_entities.remove(&(i as u16));
+            }
         });
     }
 
@@ -139,6 +285,7 @@ impl World {
     pub fn fill(&mut self, a: IVec3, b: IVec3, s: StateId) {
         let (lo, hi) = (a.min(b), a.max(b));
         let (slo, shi) = (section_of(lo), section_of(hi));
+        let piece = self.piece;
         for key in iter_box(slo, shi) {
             let base = key * SIZE;
             let (l, h) = (lo.max(base), hi.min(base + SIZE - 1));
@@ -147,15 +294,15 @@ impl World {
             }
             self.edit_section(key, |sec| {
                 if h - l == IVec3::splat(SIZE - 1) {
-                    sec.fill(s);
+                    sec.fill(s, piece);
                     return;
                 }
                 for p in iter_box(l, h) {
                     let i = local_index(p);
                     if sec.get(i) != s {
-                        sec.set(i, s);
                         sec.block_entities.remove(&(i as u16));
                     }
+                    sec.put(i, s, piece);
                 }
             });
         }
@@ -183,7 +330,8 @@ impl World {
     }
 
     /// Exact copies are ignored, so repeating a script does not pile them up.
-    pub fn add_entity(&mut self, e: Entity) {
+    pub fn add_entity(&mut self, mut e: Entity) {
+        e.piece = self.piece;
         if self.section(section_of(e.cell())).is_some_and(|s| s.entities.iter().any(|o| **o == e)) {
             return;
         }
@@ -281,6 +429,25 @@ mod tests {
         w.set(IVec3::splat(20), B);
         assert_eq!((before.get(IVec3::splat(20)), w.get(IVec3::splat(20))), (A, B));
         assert_eq!(w.changed_sections(&before).into_iter().collect::<Vec<_>>(), [IVec3::ONE]);
+    }
+
+    #[test]
+    fn pieces_can_be_hidden_and_reassigned() {
+        let mut w = World::default();
+        w.piece = w.add_piece("island").unwrap();
+        w.fill(IVec3::ZERO, IVec3::new(31, 15, 15), A);
+        w.piece = 0;
+        w.set(IVec3::ONE, A); // the same block, now part of the build
+        w.set(IVec3::new(0, 16, 0), B);
+        assert_eq!(w.pieces(), [("main".into(), 2, 0), ("island".into(), 8191, 0)]);
+        assert_eq!((w.piece_at(IVec3::ONE), w.piece_at(IVec3::ZERO)), ("main", "island"));
+        let island = w.find_piece("Island").unwrap();
+        let build = w.without(|p| p == island);
+        assert_eq!((build.count(), build.get(IVec3::ONE), build.get(IVec3::ZERO)), (2, A, StateId::AIR));
+        // Sections with nothing hidden are not copied.
+        assert!(!w.without(|p| p == island).changed_sections(&w).contains(&IVec3::Y));
+        assert_eq!(w.assign(IVec3::ZERO, IVec3::splat(3), 0, |s| s == A), 63);
+        assert_eq!(w.without(|p| p == 0).count(), 8191 - 63);
     }
 
     #[test]

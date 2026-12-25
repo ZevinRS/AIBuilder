@@ -63,6 +63,8 @@ struct RenderArgs {
     views: Option<Vec<String>>,
     /// Picture every floor inside the build instead of the views: from above with the ceiling off, and from standing height. Also lists openings in floors. Combine with region to pick out one part of a large build.
     inside: Option<bool>,
+    /// Names of pieces to leave out, such as ["island"].
+    hide: Option<Vec<String>>,
     /// Show only this box: [x1,y1,z1,x2,y2,z2].
     region: Option<[i32; 6]>,
     /// Slice the build open to see inside, such as "y<=5", "x>=10" or "z<=3".
@@ -319,7 +321,7 @@ impl Server {
             let views = a.render.unwrap_or_else(|| if changed { vec!["iso".into(), "northwest".into()] } else { vec![] });
             if !views.is_empty() {
                 // The blocks are already placed, so a failed picture must not look like a failed build.
-                match picture(app, RenderArgs { views: Some(views), inside: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
+                match picture(app, RenderArgs { views: Some(views), inside: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
                     Ok(p) => out.extend(p),
                     Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
                 }
@@ -350,7 +352,10 @@ impl Server {
             let world = app.project()?.world.clone();
             let reg = &app.assets.registry;
             if let Some(p) = a.at {
-                return text(reg.format_state(world.get(p.into())));
+                return text(match world.piece_at(p.into()) {
+                    aib_core::world::MAIN => reg.format_state(world.get(p.into())),
+                    n => format!("{} in piece \"{n}\"", reg.format_state(world.get(p.into()))),
+                });
             }
             let Some((mut lo, mut hi)) = world.bounds() else { return text("The build is empty.") };
             if let Some(r) = a.area {
@@ -486,13 +491,23 @@ fn corners(r: [i32; 6]) -> (IVec3, IVec3) {
     (a.min(b), a.max(b))
 }
 
+/// Looks up pieces by name.
+fn piece_numbers(world: &aib_core::World, names: &[String]) -> Result<Vec<u8>> {
+    names
+        .iter()
+        .map(|n| world.find_piece(n).with_context(|| format!("no piece named \"{n}\"; this build has {}", world.pieces().into_iter().map(|p| p.0).collect::<Vec<_>>().join(", "))))
+        .collect()
+}
+
 fn status(app: &mut App) -> Reply {
     let p = app.project()?;
     let mode = p.limits.describe();
+    let pieces = p.world.pieces();
+    let pieces = if pieces.len() < 2 { String::new() } else { format!("\nPieces: {}", pieces.iter().map(|(n, b, e)| format!("{n} ({b} blocks{})", if *e > 0 { format!(", {e} entities") } else { String::new() })).collect::<Vec<_>>().join(", ")) };
     text(match p.world.bounds() {
         Some((lo, hi)) => {
             let s = hi - lo + 1;
-            format!("{}: {} blocks, {}x{}x{} (x, y, z), from {} to {}.{mode}", p.name, p.world.count(), s.x, s.y, s.z, at(lo), at(hi))
+            format!("{}: {} blocks, {}x{}x{} (x, y, z), from {} to {}.{mode}{pieces}", p.name, p.world.count(), s.x, s.y, s.z, at(lo), at(hi))
         }
         None => format!("{}: empty.{mode}", p.name),
     })
@@ -559,6 +574,7 @@ fn picture(app: &mut App, a: RenderArgs) -> Reply {
             Ok::<_, anyhow::Error>((axis.chars().next().context("cut needs an axis")?, above, v.parse::<i32>()?))
         })
         .transpose()?;
+    let hidden = piece_numbers(&app.project()?.world, &a.hide.unwrap_or_default())?;
     let style = a.style.unwrap_or(Style::Game);
     let look = (style != Style::Game).then_some((style == Style::Studio, a.sun));
     let width = a.width.unwrap_or(1400).clamp(200, 2000);
@@ -573,7 +589,7 @@ fn picture(app: &mut App, a: RenderArgs) -> Reply {
         _ => 3,
     };
     let height = a.height.unwrap_or((width / columns * rows * 4 / 5).max(500)).clamp(200, 2000);
-    let img = view::render(app, &view::Options { views, region: a.region.map(corners), cut, width, height, labels: a.labels.unwrap_or(style == Style::Game), look })?;
+    let img = view::render(app, &view::Options { views, hidden, region: a.region.map(corners), cut, width, height, labels: a.labels.unwrap_or(style == Style::Game), look })?;
     Ok(vec![png(img)?])
 }
 

@@ -48,6 +48,13 @@ Each takes a table; only the options shown before `|` are required. Use them for
 - Player heads: `{skin="name"}`
 - Decorated pots: `{sherds={"angler","brick","heart","brick"}}` as back, left, right, front
 
+## Pieces
+Name the parts of a build the user may want without the rest. They can hide pieces in the viewer and leave them out of exports.
+- `piece(name, function() ... end)` everything placed inside belongs to that piece. `piece(name)` alone lasts for the rest of the script. Each script starts in `main`.
+- `to_piece(x1,y1,z1,x2,y2,z2,name,[{only="grass_block,dirt"}])` moves what is already built.
+
+Put the ground a build is displayed on in `island`, with loose terrain, ponds and wild trees. Paths, gardens and yards that belong to the design get their own pieces, such as `garden`. The build must be complete without the island: foundations, floors and steps stay in `main`. Check with `hide=["island"]` in the render tool.
+
 ## Entities
 On unless the user asks for none. Fractions work here: the block at 3 fills 3 to 4.
 - `cushion(x,y,z,color,[facing])` a quarter block tall. Put `y` at the surface it rests on, such as 1.5 on a slab. Added in 26.3.
