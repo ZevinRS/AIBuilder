@@ -102,7 +102,7 @@ fn mirror_ray(pos: vec3<f32>, n: vec3<f32>, d: vec3<f32>, around: vec3<f32>, at:
 
 fn shade(v: Live, blended: bool) -> vec4<f32> {
     let c = sample_texel(v.uv, v.facts.x, v.slot, look.extra.x);
-    var n = normalize(cross(dpdx(v.local), dpdy(v.local)));
+    var n = facing_of(dpdx(v.local), dpdy(v.local), -look.toward.xyz);
     let edge = fwidth(c.a);
     var cover = 1.0;
     if ((v.facts.x & 0x100u) != 0u) {
@@ -134,19 +134,14 @@ fn shade(v: Live, blended: bool) -> vec4<f32> {
     var keep = 1.0;
     var shiny = 0.0;
     var rough = 0.0;
-    var tint = vec3<f32>(1.0);
     var m = n;
     if (blended) {
         keep = select(c.a * v.color.a, 0.6, kind == 1u);
-        shiny = 0.03 + 0.97 * rim;
+        shiny = 0.03 + select(0.3, 0.45, kind == 1u) * rim;
         if (kind == 1u && n.y > 0.5) {
             let w = pos.xz + vec2<f32>(look.base.xz & vec2<i32>(1023));
             m = normalize(vec3<f32>(0.03 * sin(w.x * 2.1 + w.y * 1.3) + 0.02 * sin(w.x * 5.3 - w.y * 3.7), 1.0, 0.03 * sin(w.y * 2.7 - w.x * 0.9) + 0.02 * sin(w.y * 6.1 + w.x * 2.9)));
         }
-    } else if (kind == 3u) {
-        shiny = 0.16 + 0.5 * rim;
-        rough = 0.05;
-        tint = mix(color / max(max(color.r, color.g), max(color.b, 0.05)), vec3<f32>(1.0), 0.3);
     } else if (kind == 5u) {
         shiny = 0.025 + 0.2 * rim;
         rough = 0.3;
@@ -159,13 +154,15 @@ fn shade(v: Live, blended: bool) -> vec4<f32> {
     if (shiny > 0.02) {
         var d = reflect(view, m);
         if (dot(d, n) < 0.02) { d = normalize(d + n * (0.02 - dot(d, n))); }
-        out = mix(out, tint * mirror_ray(pos, n, d, around, v.clip.xy, rough), shiny);
+        out = mix(out, mirror_ray(pos, n, d, around, v.clip.xy, rough), shiny);
         alpha = mix(keep, 1.0, shiny);
     }
     if (look.size.w < 0.5 && look.eye.w < 0.5) {
         let away = max(distance(pos, look.eye.xyz) - look.extra.w, 0.0) / look.extra.w;
         out = mix(sky(vec3<f32>(view.x, 0.02, view.z)) * alpha, out, exp(-away * 0.35));
     }
+    // Written so that anything that is not a number comes out as 0.
+    out = select(vec3<f32>(0.0), min(out, vec3<f32>(1e4)), out > vec3<f32>(0.0));
     let top = max(max(out.r, out.g), out.b);
     return vec4<f32>(out * min(1.0, 14.0 / max(top, 1e-4)), select(cover, alpha, blended));
 }

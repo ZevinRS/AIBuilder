@@ -906,6 +906,57 @@ pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Moves smoothly past the build and saves the frames where part of the picture flashes.
+    /// Run with AIB_FLICKER set to "folder|project".
+    #[test]
+    #[ignore]
+    fn nothing_flashes_while_moving() {
+        let place = std::env::var("AIB_FLICKER").unwrap();
+        let (dir, name) = place.split_once('|').unwrap();
+        let mut app = App::load().unwrap();
+        let world = aib_build::Project::open(&app.assets.registry, Path::new(dir), name).unwrap().world;
+        app.show_lit(&world).unwrap();
+        let (lo, hi) = world.bounds().unwrap();
+        let (mid, size) = ((lo + hi).as_vec3() / 2.0, (hi - lo).as_vec3());
+        let mut gpu = app.gpu.as_ref().unwrap().lock().unwrap();
+        let (w, h, cell) = (960usize, 600usize, 24usize);
+        let t = gpu.target(w as u32, h as u32);
+        for (sun, studio) in [(36.0, false), (-40.0, false)] {
+            let look = Look::new(studio, [-110.0, sun]);
+            for (label, away, pitch) in [("far", 1.1, 22.0), ("near", 0.55, 12.0), ("low", 0.7, 3.0), ("inside", 0.12, 5.0)] {
+                let mut frames: Vec<(image::RgbaImage, Vec<f32>)> = vec![];
+                let (mut worst, mut flashes) = ((0.0f32, 0, 0), 0);
+                for i in 0..160 {
+                    let yaw = 20.0 + i as f32 * 0.15;
+                    let c = Camera { eye: mid + Camera::back(yaw, pitch) * size.length() * away, target: mid, up: Camera::up(yaw, pitch), projection: Projection::Perspective { fov: FOV } };
+                    while gpu.draw_live(&c, &look, &t).unwrap() {}
+                    let img = gpu.picture(&t).unwrap();
+                    let mut cells = vec![0.0f32; (w / cell) * (h / cell)];
+                    for (x, y, p) in img.enumerate_pixels() {
+                        cells[y as usize / cell * (w / cell) + x as usize / cell] += p.0[..3].iter().map(|v| *v as f32).sum::<f32>() / (3 * cell * cell) as f32;
+                    }
+                    frames.push((img, cells));
+                    if frames.len() > 3 { frames.remove(0); }
+                    if let [a, b, c] = &frames[..] {
+                        for k in 0..b.1.len() {
+                            // Up and straight back down, or the other way round.
+                            let (u, v) = (b.1[k] - a.1[k], b.1[k] - c.1[k]);
+                            let jump = if u * v > 0.0 { u.abs().min(v.abs()) } else { 0.0 };
+                            flashes += (jump > 4.0) as usize;
+                            if jump > worst.0 {
+                                worst = (jump, i, k);
+                                if jump > 4.0 {
+                                    for (n, f) in [("a", a), ("b", b)] { f.0.save(Path::new(dir).join(format!("flash_{label}_{sun}_{n}.png"))).unwrap(); }
+                                }
+                            }
+                        }
+                    }
+                }
+                println!("sun {sun} {label}: {flashes} flashes, worst {:.1} at frame {} ({}, {})", worst.0, worst.1, worst.2 % (w / cell) * cell, worst.2 / (w / cell) * cell);
+            }
+        }
+    }
+
     /// Turns slowly on the spot and reports how much the sky's brightness jumps between frames.
     /// Run with AIB_FLICKER set to "folder|project".
     #[test]

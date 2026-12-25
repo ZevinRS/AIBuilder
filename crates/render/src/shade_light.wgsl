@@ -156,14 +156,9 @@ fn light(@builtin(global_invocation_id) id: vec3<u32>) {
         let facing = clamp(-dot(n, view), 0.0, 1.0);
         let rim = pow(1.0 - facing, 5.0);
         var shiny = 0.0;
-        var tint = vec3<f32>(1.0);
         var rough = 0.0;
         if (kind == 1u || kind == 2u) {
-            shiny = (0.03 + 0.97 * rim) / max(fract(e.w), 0.05);
-        } else if (kind == 3u) {
-            shiny = 0.16 + 0.5 * rim;
-            tint = mix(color / max(max(color.r, color.g), max(color.b, 0.05)), vec3<f32>(1.0), 0.3);
-            rough = 0.12;
+            shiny = (0.03 + select(0.3, 0.45, kind == 1u) * rim) / max(fract(e.w), 0.05);
         } else if (kind == 5u) {
             shiny = 0.025 + 0.2 * rim;
             rough = 0.35;
@@ -177,7 +172,7 @@ fn light(@builtin(global_invocation_id) id: vec3<u32>) {
             var d = reflect(view, m);
             if (rough > 0.0) { d = normalize(d + rough * scatter(n)); }
             if (dot(d, n) < 0.02) { d = normalize(d + n * (0.02 - dot(d, n))); }
-            out = tint * reflection(g.xyz, n, d, at);
+            out = reflection(g.xyz, n, d, at);
         } else {
             out = color * gather(g.xyz, n, 2, 1);
         }

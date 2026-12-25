@@ -110,7 +110,36 @@ impl Builder<'_> {
         Ok(faces)
     }
 
+    /// Faces without see-through pixels are drawn as solid. Their neighbours on the texture are often
+    /// empty, and would otherwise eat into their edges and leave gaps.
     pub(crate) fn model(&mut self, v: &Value) -> Result<Vec<Group>> {
+        let mut out = vec![];
+        for g in self.groups(v)? {
+            let Texture::Fixed(id) = g.texture else {
+                out.push(g);
+                continue;
+            };
+            let s = self.atlas.sprite(id);
+            let whole = |f: &Face| {
+                let ends = |i: usize, n: u32| {
+                    let at = f.uv.map(|t| t[i].clamp(0.0, 1.0) * n as f32);
+                    let (a, b) = (at.iter().copied().fold(f32::MAX, f32::min), at.iter().copied().fold(0.0, f32::max));
+                    (a + 0.01).floor() as u32..((b - 0.01).ceil() as u32).max(1).min(n)
+                };
+                let (x, y) = (ends(0, s.w), ends(1, s.h));
+                y.into_iter().all(|y| x.clone().all(|x| self.atlas.pixel(id, x, y)[3] == 255))
+            };
+            let (solid, rest): (Vec<Face>, Vec<Face>) = g.faces.into_iter().partition(whole);
+            for (faces, layer) in [(solid, Layer::Solid), (rest, g.layer)] {
+                if !faces.is_empty() {
+                    out.push(Group { faces, texture: Texture::Fixed(id), two_sided: g.two_sided, layer, glow: g.glow });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn groups(&mut self, v: &Value) -> Result<Vec<Group>> {
         let v = v.get("custom").unwrap_or(v);
         let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
         let short = |s: &str| s.trim_start_matches("minecraft:").to_string();

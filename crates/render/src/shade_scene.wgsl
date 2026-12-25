@@ -74,7 +74,7 @@ struct Surface {
 
 fn surface(v: Out, see_through: bool) -> Surface {
     var c = sample_texel(v.uv, v.page, v.slot, look.extra.x);
-    let n = cross(dpdx(v.local), dpdy(v.local));
+    let n = facing_of(dpdx(v.local), dpdy(v.local), -look.toward.xyz);
     if ((v.page & 0x100u) != 0u && c.a < 0.5) { discard; }
     let kind = v.material & 15u;
     var keep = 1.0;
@@ -83,8 +83,8 @@ fn surface(v: Out, see_through: bool) -> Surface {
         if (kind == 1u) { keep = 0.6; }
         let at = v.local + v.origin;
         let look_dir = select(normalize(look.eye.xyz - at), -look.toward.xyz, look.eye.w > 0.5);
-        let facing = abs(dot(normalize(n), look_dir));
-        let fresnel = 0.03 + 0.97 * pow(1.0 - facing, 5.0);
+        let facing = abs(dot(n, look_dir));
+        let fresnel = 0.03 + select(0.3, 0.45, kind == 1u) * pow(1.0 - facing, 5.0);
         keep = fresnel + (1.0 - fresnel) * keep;
         // Each sample either hits the surface or passes through, which averages out to blending.
         let seed = pcg(u32(v.clip.x) + pcg(u32(v.clip.y) + pcg(u32(look.size.z) + pcg(bitcast<u32>(v.clip.z)))));
@@ -93,7 +93,7 @@ fn surface(v: Out, see_through: bool) -> Surface {
     var o: Surface;
     o.color = vec4<f32>(c.rgb * v.color.rgb, f32(v.material >> 4u) / 15.0);
     o.pos = vec4<f32>(v.local + v.origin, 1.0 + f32(v.mirrored));
-    o.normal = vec4<f32>(normalize(n), f32(kind) + min(keep, 0.99));
+    o.normal = vec4<f32>(n, f32(kind) + min(keep, 0.99));
     return o;
 }
 

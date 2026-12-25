@@ -27,6 +27,35 @@ pub struct Atlas {
     free: Vec<Vec<(u32, u32, u32)>>,
 }
 
+/// Gives empty pixels the colour of what is next to them, so blurring an edge never darkens it.
+fn spread(img: &RgbaImage) -> RgbaImage {
+    let mut out = img.clone();
+    if img.pixels().all(|p| p.0[3] > 0) {
+        return out;
+    }
+    let mut known: Vec<bool> = img.pixels().map(|p| p.0[3] > 0).collect();
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    for _ in 0..4 {
+        let (from, had) = (out.clone(), known.clone());
+        for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|(x, y)| !had[(y * w + x) as usize]) {
+            let (mut sum, mut n) = ([0u32; 3], 0);
+            for (a, b) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)].map(|(a, b)| (x + a, y + b)) {
+                if a >= 0 && b >= 0 && a < w && b < h && had[(b * w + a) as usize] {
+                    let p = from.get_pixel(a as u32, b as u32).0;
+                    (0..3).for_each(|i| sum[i] += p[i] as u32);
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                let c = sum.map(|v| (v / n) as u8);
+                out.put_pixel(x as u32, y as u32, image::Rgba([c[0], c[1], c[2], 0]));
+                known[(y * w + x) as usize] = true;
+            }
+        }
+    }
+    out
+}
+
 impl Default for Atlas {
     fn default() -> Self {
         Self::new()
@@ -73,7 +102,7 @@ impl Atlas {
     }
 
     fn write(&mut self, s: Sprite, img: &RgbaImage) {
-        image::imageops::replace(&mut self.pages[s.page as usize], img, s.x as i64, s.y as i64);
+        image::imageops::replace(&mut self.pages[s.page as usize], &spread(img), s.x as i64, s.y as i64);
         self.dirty[s.page as usize] = true;
     }
 
