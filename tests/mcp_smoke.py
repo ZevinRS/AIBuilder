@@ -172,6 +172,11 @@ assert "2 blocks will break" in call("export", format="schem", folder=os.path.jo
 assert os.listdir(os.path.join(data.name, "my schematics")) == ["loose.schem"]
 call("project", action="status", update_safe=True)
 assert "poppy on stone" in call("build", script='set(6,1,1,"poppy")', fails=True)
+assert "barrier holds it: (6, 21, 1) for lantern" in call("build", script='set(6,20,1,"lantern[hanging=true]")', fails=True)
+r = str(call("build", script='set(6,20,1,"lantern[hanging=true]") set(6,21,1,"barrier")'))
+assert "Did you mean" not in r, r
+call("project", action="status", survival=True)
+assert "invisible barrier" not in call("build", script='set(9,20,1,"lantern[hanging=true]")', fails=True)
 p.stdin.close()
 p.wait(10)
 os._exit(0)

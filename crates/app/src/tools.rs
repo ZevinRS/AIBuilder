@@ -324,8 +324,9 @@ impl Server {
             let loose = loose::find(&reg, &o.world, Some(&before));
             if p.limits.stable && loose.iter().any(|l| l.breaks) {
                 let l: Vec<_> = loose.into_iter().filter(|l| l.breaks).collect();
-                bail!("Nothing was placed, because this project is update safe and these would break, fall or change:\n{}\nGive them proper support, or find another way to get the same look.", loose::lines(&l).join("\n"));
+                bail!("Nothing was placed, because this project is update safe and these would break, fall or change:\n{}\nGive them proper support, or find another way to get the same look.{}", loose::lines(&l).join("\n"), hold(&reg, &o.world, &l, p.limits.survival));
             }
+            let hold = hold(&reg, &o.world, &loose, p.limits.survival);
             if changed {
                 p.commit(a.label.as_deref().unwrap_or("build"), o.world);
                 p.save(&reg)?;
@@ -359,7 +360,7 @@ impl Server {
             if o.ghosts > 0 {
                 s += &format!("\n{} large block displays have no collision. Give those that players would walk on or into solid=true, or cover several with collision().", o.ghosts);
             }
-            s += &question(&loose);
+            s += &question(&loose, &hold);
             let mut out = vec![ContentBlock::text(s)];
             let own = app.project_notes();
             out.extend(app.notes.changed(own.as_deref()).map(ContentBlock::text));
@@ -611,12 +612,23 @@ fn corners(r: [i32; 6]) -> (IVec3, IVec3) {
     (a.min(b), a.max(b))
 }
 
+/// Points out where invisible barriers could hold blocks that are meant to float.
+fn hold(reg: &aib_core::Registry, world: &aib_core::World, l: &[loose::Loose], survival: bool) -> String {
+    let spots = if survival { vec![] } else { loose::barriers(reg, world, l) };
+    if spots.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = spots.iter().take(12).map(|(p, what)| format!("({}, {}, {}) for {what}", p.x, p.y, p.z)).collect();
+    format!("\nWhere floating is the look you want, an invisible barrier holds it: {}{}.", list.join(", "), if spots.len() > list.len() { ", ..." } else { "" })
+}
+
 /// Asks whether loose blocks were meant.
-fn question(l: &[loose::Loose]) -> String {
+fn question(l: &[loose::Loose], hold: &str) -> String {
     let (breaks, floats): (Vec<_>, Vec<_>) = l.iter().cloned().partition(|l| l.breaks);
     let mut s = String::new();
     if !breaks.is_empty() {
         s += &format!("\nThis edit places blocks that will break, fall or change as soon as they update. Did you mean to?\n{}", loose::lines(&breaks).join("\n"));
+        s += hold;
     }
     if !floats.is_empty() {
         s += &format!("\nThis edit leaves things that look like slips. Did you mean them?\n{}", loose::lines(&floats).join("\n"));

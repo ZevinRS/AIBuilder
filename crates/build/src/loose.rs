@@ -123,13 +123,17 @@ fn counts(reg: &Registry, s: StateId) -> bool {
     !i.air && !matches!(reg.block(s).short(), "water" | "lava" | "light" | "barrier" | "structure_void" | "fire" | "soul_fire" | "bubble_column")
 }
 
-/// The small group a block belongs to, if it touches nothing else, not even at a corner.
+/// The small group a block belongs to, if it touches nothing else, not even at a corner. A barrier
+/// beside it means someone put it there on purpose.
 fn leftover(reg: &Registry, world: &World, p: IVec3) -> Option<Vec<IVec3>> {
     let mut group = vec![p];
     let mut i = 0;
     while i < group.len() {
         for d in aib_core::world::iter_box(-IVec3::ONE, IVec3::ONE) {
             let q = group[i] + d;
+            if d.abs().element_sum() == 1 && reg.block(world.get(q)).short() == "barrier" {
+                return None;
+            }
             if !group.contains(&q) && counts(reg, world.get(q)) {
                 if group.len() == LEFTOVER {
                     return None;
@@ -192,6 +196,18 @@ pub fn find(reg: &Registry, world: &World, before: Option<&World>) -> Vec<Loose>
     let mut out: Vec<Loose> = groups.into_values().collect();
     out.sort_by_key(|l| (!l.breaks, std::cmp::Reverse(l.places.len())));
     out
+}
+
+/// Where a single barrier in open air would hold each of these up, with what it holds.
+pub fn barriers(reg: &Registry, world: &World, loose: &[Loose]) -> Vec<(IVec3, String)> {
+    let Some(barrier) = reg.find("barrier").map(|b| b.default) else { return vec![] };
+    let holds = |p: IVec3| {
+        let at = |d: Dir| world.get(p + d.offset());
+        let Some(Trouble::Unsupported(_)) = support::check(world.get(p), at) else { return None };
+        let with = |side: Dir| support::check(world.get(p), |d| if d == side { barrier } else { at(d) }).is_none();
+        Dir::ALL.into_iter().find(|d| reg.info(at(*d)).air && with(*d)).map(|d| (p + d.offset(), reg.block(world.get(p)).short().to_string()))
+    };
+    loose.iter().filter(|l| l.breaks).flat_map(|l| &l.places).filter_map(|p| holds(*p)).collect()
 }
 
 /// One line for each kind, such as "ladder on iron_bars: 3, at (1, 2, 3), (1, 3, 3)".
@@ -277,6 +293,14 @@ mod tests {
             ]
         );
         assert!(find(&reg, &w, Some(&w)).is_empty());
+        // Barriers hold what has open air on the right side, and nothing is loose afterwards.
+        let held = barriers(&reg, &w, &got);
+        assert_eq!(held, [(IVec3::new(20, 6, 0), "lantern".into())].into_iter().chain(held.iter().filter(|h| h.1 != "lantern").cloned()).collect::<Vec<_>>());
+        assert!(held.iter().all(|h| ["lantern", "sand"].contains(&h.1.as_str())), "{held:?}");
+        let mut fixed = w.clone();
+        held.iter().for_each(|(p, _)| fixed.set(*p, reg.find("barrier").unwrap().default));
+        let left = find(&reg, &fixed, Some(&before));
+        assert!(!left.iter().any(|l| l.what == "lantern attached to nothing" || l.what.starts_with("lantern and") || l.what == "lantern touching nothing"), "{left:?}");
         // Taking away a support is noticed too.
         let mut less = before.clone();
         less.set(IVec3::ZERO, StateId::AIR);
