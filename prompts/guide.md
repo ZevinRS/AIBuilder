@@ -117,6 +117,9 @@ Once a plan is drawn with the blueprint tool, scripts can use it, so nothing has
 - `raise_plan{| walls="stone_bricks", floors="oak_planks", stairs, doors="oak_door", yard="grass_block", only="ground"}` builds floors, walls, doorways and stairs exactly as planned. Without `doors`, doorways stay open. `only` limits it to one floor. The roof, ceilings above the top floor and everything else are yours to add.
 - `plan.rooms["shop"]` has `x1,z1,x2,z2` (walls included), `y` (floor blocks) and `top` (last block below the ceiling). `plan.doors` and `plan.stairs` list positions: `for _, d in plan.doors do local x, z = d.cells[1][1], d.cells[1][2] ... end`.
 
+## Pictures from the web
+Search for each main subject before designing it, and again when a part looks plain. Useful searches name the thing with a trait, place or era, such as "striped victorian lighthouse gallery" or "fishing pier bait shack", as well as "minecraft lighthouse build". A page's text is not enough: download two or three pictures to a temporary folder and open them to look at them. For each, note one thing you would not have thought of, such as an unusual shape, a worn or repaired part, a clever material or what stands around it, and work those into the design. Combine ideas from several rather than copying one. Keep only outstanding pictures with the references tool, with a note on what makes them good. If the web is out of reach, carry on with the library.
+
 ## A layout with a reason
 A map is not better for having more on it. Before adding something, answer three questions: what do players do there, how do they get there, and what does it belong to?
 - **Places** people go to get a path that arrives at an entrance, with room to stand. Few and strong beats many: 5 to 8 on a 300-block map.
