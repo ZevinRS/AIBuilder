@@ -1,0 +1,559 @@
+//! The viewer window. It runs as its own program and watches the save files, so it works beside
+//! any number of Claude sessions, or none.
+use crate::state::{App, data_dir, raycast};
+use crate::view::{SKY, clip, outline};
+use aib_core::{IVec3, StateId, World};
+use aib_render::gpu::Target;
+use aib_render::{Camera, Renderer, camera::Projection};
+use anyhow::{Context as _, Result, anyhow};
+use eframe::egui::{self, Color32, Key, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
+use glam::{Mat4, Vec3};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+const FOV: f32 = 55.0;
+/// Width of the controls beside the picture.
+const PANEL: f32 = 230.0;
+
+/// How far in each side of the build is cut away: lowest x, y, z shown, then highest.
+type Cuts = [Option<i32>; 6];
+
+#[derive(Clone, Default, PartialEq)]
+struct Want {
+    project: Option<String>,
+    cuts: Cuts,
+}
+
+struct Scene {
+    name: String,
+    /// The build after cutting, which clicks are tested against.
+    shown: World,
+    shown_bounds: Option<(IVec3, IVec3)>,
+    bounds: Option<(IVec3, IVec3)>,
+    points: Vec<Vec3>,
+    blocks: usize,
+    names: Arc<dyn Fn(StateId) -> String + Send + Sync>,
+}
+
+enum News {
+    Scene(Box<Scene>),
+    Projects(Vec<(String, SystemTime)>),
+    Problem(String),
+}
+
+fn projects(dir: &Path) -> Vec<(String, SystemTime)> {
+    let mut v: Vec<(String, SystemTime)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "aib"))
+        .filter_map(|e| Some((e.path().file_stem()?.to_str()?.to_string(), e.metadata().ok()?.modified().ok()?)))
+        .collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    v
+}
+
+/// Loads projects and prepares scenes away from the window, so it never stutters.
+fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sender<News>, ctx: egui::Context) {
+    let tell = |n| {
+        let ok = news.send(n).is_ok();
+        ctx.request_repaint();
+        ok
+    };
+    let mut app = match App::load() {
+        Ok(a) => a,
+        Err(e) => {
+            tell(News::Problem(format!("{e:#}")));
+            return;
+        }
+    };
+    app.gpu = Some(gpu);
+    let mut now = Want::default();
+    let mut listed = vec![];
+    let mut loaded: Option<(String, SystemTime)> = None;
+    let mut world = World::default();
+    let mut drawn: Option<Cuts> = None;
+    loop {
+        match want.recv_timeout(Duration::from_millis(250)) {
+            Ok(w) => now = want.try_iter().last().unwrap_or(w), // only the newest request matters
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        let list = projects(&dir);
+        if list != listed {
+            listed = list;
+            if !tell(News::Projects(listed.clone())) {
+                return;
+            }
+        }
+        let Some(entry) = now.project.as_ref().and_then(|n| listed.iter().find(|p| p.0 == *n)) else { continue };
+        if loaded.as_ref() != Some(entry) {
+            match aib_build::Project::open(&app.assets.registry, &dir, &entry.0) {
+                Ok(p) => {
+                    world = p.world;
+                    drawn = None;
+                }
+                Err(e) => _ = tell(News::Problem(format!("{e:#}"))),
+            }
+            loaded = Some(entry.clone());
+        }
+        if drawn == Some(now.cuts) {
+            continue;
+        }
+        drawn = Some(now.cuts);
+        let bounds = world.bounds();
+        let mut shown = world.clone();
+        if let Some((lo, hi)) = bounds
+            && now.cuts.iter().any(Option::is_some)
+        {
+            let side = |i: usize, all: IVec3| IVec3::from_array(std::array::from_fn(|a| now.cuts[i + a].unwrap_or(all[a])));
+            shown = clip(&world, side(0, lo), side(3, hi));
+        }
+        if let Err(e) = app.show(&shown) {
+            tell(News::Problem(format!("{e:#}")));
+            continue;
+        }
+        let reg = app.assets.registry.clone();
+        let scene = Scene {
+            name: entry.0.clone(),
+            shown_bounds: shown.bounds(),
+            points: outline(&shown),
+            blocks: world.count(),
+            shown,
+            bounds,
+            names: Arc::new(move |s| reg.format_short(s)),
+        };
+        if !tell(News::Scene(Box::new(scene))) {
+            return;
+        }
+    }
+}
+
+struct Viewer {
+    gpu: Arc<Mutex<Renderer>>,
+    want: Sender<Want>,
+    news: Receiver<News>,
+    asked: Want,
+    projects: Vec<(String, SystemTime)>,
+    /// Switch to whichever project changed last.
+    follow: bool,
+    scene: Option<Scene>,
+    problem: Option<String>,
+    pivot: Vec3,
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+    target: Option<(Target, egui::TextureId)>,
+    fullbright: bool,
+    drawn: Option<(Mat4, u32, u32, bool)>,
+    selected: Option<(IVec3, StateId)>,
+    screenshot: Option<PathBuf>,
+    frames: u32,
+}
+
+impl Viewer {
+    fn camera(&self) -> Camera {
+        Camera { eye: self.pivot + Camera::back(self.yaw, self.pitch) * self.distance, target: self.pivot, up: Camera::up(self.yaw, self.pitch), projection: Projection::Perspective { fov: FOV } }
+    }
+
+    fn look_from(&mut self, yaw: f32, pitch: f32, aspect: f32) {
+        (self.yaw, self.pitch) = (yaw, pitch);
+        let Some(points) = self.scene.as_ref().map(|s| &s.points).filter(|p| !p.is_empty()) else { return };
+        let c = Camera::fit(points, yaw, pitch, false, aspect);
+        // The fitted view is narrower than this window's, so stand proportionally closer.
+        let Projection::Perspective { fov } = c.projection else { return };
+        self.pivot = c.target;
+        self.distance = c.eye.distance(c.target) * (fov / 2.0).to_radians().tan() / (FOV / 2.0).to_radians().tan();
+    }
+
+    fn listen(&mut self, aspect: f32) {
+        while let Ok(n) = self.news.try_recv() {
+            match n {
+                News::Scene(s) => {
+                    let new = self.scene.as_ref().is_none_or(|o| o.name != s.name || o.points.is_empty());
+                    self.scene = Some(*s);
+                    self.problem = None;
+                    self.drawn = None;
+                    if new {
+                        self.look_from(35.0, 25.0, aspect);
+                    }
+                    let shown = &self.scene.as_ref().unwrap().shown;
+                    self.selected = self.selected.map(|(p, _)| (p, shown.get(p))).filter(|(_, s)| *s != StateId::AIR);
+                }
+                News::Projects(p) => self.projects = p,
+                News::Problem(e) => self.problem = Some(e),
+            }
+        }
+        if (self.follow || self.asked.project.is_none())
+            && let Some((name, _)) = self.projects.first()
+            && self.asked.project.as_ref() != Some(name)
+        {
+            self.open(name.clone());
+        }
+    }
+
+    fn open(&mut self, name: String) {
+        self.asked = Want { project: Some(name), cuts: [None; 6] };
+        self.selected = None;
+        _ = self.want.send(self.asked.clone());
+    }
+
+    fn panel(&mut self, ui: &mut egui::Ui, aspect: f32) {
+        ui.add_space(6.0);
+        let current = self.asked.project.clone().unwrap_or("No projects yet".into());
+        let mut pick = None;
+        egui::ComboBox::from_id_salt("project").width(ui.available_width()).selected_text(&current).show_ui(ui, |ui| {
+            for (name, _) in &self.projects {
+                if ui.selectable_label(*name == current, name).clicked() {
+                    pick = Some(name.clone());
+                }
+            }
+        });
+        if let Some(name) = pick {
+            self.follow = false;
+            self.open(name);
+        }
+        ui.checkbox(&mut self.follow, "Follow Claude").on_hover_text("Switch to whichever project changed last");
+        if let Some((lo, hi)) = self.scene.as_ref().and_then(|s| s.bounds) {
+            let size = hi - lo + 1;
+            ui.weak(format!("{} x {} x {}, {} blocks", size.x, size.y, size.z, self.scene.as_ref().unwrap().blocks));
+        }
+
+        ui.separator();
+        ui.strong("View");
+        let mut go = None;
+        ui.horizontal_wrapped(|ui| {
+            for (name, yaw, pitch) in [("Corner", 35.0, 25.0), ("South", 0.0, 8.0), ("East", 90.0, 8.0), ("North", 180.0, 8.0), ("West", 270.0, 8.0), ("Top", 0.0, 89.9)] {
+                if ui.button(name).clicked() {
+                    go = Some((yaw, pitch));
+                }
+            }
+        });
+        if let Some((yaw, pitch)) = go {
+            self.look_from(yaw, pitch, aspect);
+        }
+
+        ui.separator();
+        ui.strong("Cut away");
+        if let Some((lo, hi)) = self.scene.as_ref().and_then(|s| s.bounds) {
+            let mut cuts = self.asked.cuts;
+            ui.spacing_mut().slider_width = (ui.available_width() - 110.0).max(60.0);
+            for (name, side, axis) in [("Top", 3, 1), ("Bottom", 0, 1), ("West", 0, 0), ("East", 3, 0), ("North", 0, 2), ("South", 3, 2)] {
+                let i = side + axis;
+                let all = if side == 0 { lo[axis] } else { hi[axis] };
+                let (a, b) = (cuts[axis].unwrap_or(lo[axis]).max(lo[axis]), cuts[3 + axis].unwrap_or(hi[axis]).min(hi[axis]));
+                let range = if side == 0 { lo[axis]..=b.max(lo[axis]) } else { a.min(hi[axis])..=hi[axis] };
+                let mut v = cuts[i].unwrap_or(all);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(Vec2::new(50.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.set_min_width(50.0);
+                        ui.label(name);
+                    });
+                    if range.start() < range.end() && ui.add(egui::Slider::new(&mut v, range)).changed() {
+                        cuts[i] = (v != all).then_some(v);
+                    }
+                });
+            }
+            if ui.add_enabled(cuts != [None; 6], egui::Button::new("Show everything")).clicked() {
+                cuts = [None; 6];
+            }
+            ui.input(|i| {
+                let step = i.key_pressed(Key::PageUp) as i32 - i.key_pressed(Key::PageDown) as i32;
+                if step != 0 {
+                    let v = (cuts[4].unwrap_or(hi.y) + step).clamp(cuts[1].unwrap_or(lo.y), hi.y);
+                    cuts[4] = (v != hi.y).then_some(v);
+                }
+            });
+            if cuts != self.asked.cuts {
+                self.asked.cuts = cuts;
+                _ = self.want.send(self.asked.clone());
+            }
+        }
+
+        ui.separator();
+        ui.strong("Selected block");
+        match (self.selected, &self.scene) {
+            (Some((p, s)), Some(scene)) => {
+                let text = format!("{} at ({}, {}, {})", (scene.names)(s), p.x, p.y, p.z);
+                ui.add(egui::Label::new(&text).wrap());
+                if ui.button("Copy for Claude").clicked() {
+                    ui.ctx().copy_text(format!("In \"{}\": {text}", scene.name));
+                }
+            }
+            _ => _ = ui.weak("Click a block"),
+        }
+
+        ui.separator();
+        egui::Grid::new("help").num_columns(2).show(ui, |ui| {
+            for (a, b) in [("Drag", "Orbit"), ("Right-drag", "Look around"), ("Middle-drag", "Slide"), ("Scroll", "Zoom"), ("W A S D", "Fly"), ("Space / Shift", "Up / down"), ("Ctrl", "Faster"), ("Double-click", "Orbit that block"), ("Page Up / Down", "Top layer"), ("H", "Fullbright")] {
+                ui.weak(a);
+                ui.weak(b);
+                ui.end_row();
+            }
+        });
+    }
+
+    fn navigate(&mut self, ui: &egui::Ui, r: &egui::Response) {
+        let look = 0.25;
+        let d = r.drag_delta();
+        if r.dragged_by(PointerButton::Primary) {
+            self.yaw -= d.x * look;
+            self.pitch = (self.pitch + d.y * look).clamp(-89.9, 89.9);
+        }
+        if r.dragged_by(PointerButton::Secondary) {
+            let eye = self.camera().eye;
+            self.yaw -= d.x * look;
+            self.pitch = (self.pitch + d.y * look).clamp(-89.9, 89.9);
+            self.pivot = eye - Camera::back(self.yaw, self.pitch) * self.distance;
+        }
+        let back = Camera::back(self.yaw, self.pitch);
+        let right = Vec3::Y.cross(back).normalize();
+        if r.dragged_by(PointerButton::Middle) {
+            let scale = 2.0 * self.distance * (FOV / 2.0).to_radians().tan() / r.rect.height();
+            self.pivot += (back.cross(right) * d.y - right * d.x) * scale;
+        }
+        if r.hovered() {
+            // Holding Shift turns scrolling sideways and holding Ctrl turns it into a zoom gesture.
+            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta().x + i.smooth_scroll_delta().y, i.zoom_delta()));
+            self.distance = (self.distance * (-scroll * 0.003).exp() / zoom).clamp(0.5, 20_000.0);
+        }
+        // Typing in a control must not move the camera.
+        if ui.ctx().memory(|m| m.focused().is_none()) {
+            self.fullbright ^= ui.input(|i| i.key_pressed(Key::H));
+            let (go, dt) = ui.input(|i| {
+                let key = |k| i.key_down(k) as i32 as f32;
+                let ahead = Vec3::new(-back.x, 0.0, -back.z).normalize_or_zero();
+                let go = ahead * (key(Key::W) - key(Key::S)) + right * (key(Key::D) - key(Key::A)) + Vec3::Y * (key(Key::Space) - i.modifiers.shift as i32 as f32);
+                (go.normalize_or_zero() * if i.modifiers.ctrl { 40.0 } else { 12.0 }, i.stable_dt.min(0.1))
+            });
+            if go != Vec3::ZERO {
+                self.pivot += go * dt;
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
+    fn block_at(&self, at: Pos2, rect: Rect, m: Mat4) -> Option<(IVec3, StateId)> {
+        let s = self.scene.as_ref()?;
+        let n = (at - rect.min) / rect.size() * 2.0 - Vec2::splat(1.0);
+        let eye = self.camera().eye;
+        let far = m.inverse().project_point3(Vec3::new(n.x, -n.y, 0.001));
+        raycast(&s.shown, s.shown_bounds?, eye, (far - eye).normalize())
+    }
+
+    fn picture(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) -> Result<()> {
+        let (rect, r) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        self.navigate(ui, &r);
+        let aspect = rect.width() / rect.height().max(1.0);
+        let m = self.camera().matrix(aspect);
+        if let Some(at) = r.interact_pointer_pos()
+            && (r.clicked() || r.double_clicked())
+        {
+            self.selected = self.block_at(at, rect, m);
+            if let (true, Some((p, _))) = (r.double_clicked(), self.selected) {
+                let eye = self.camera().eye;
+                self.pivot = p.as_vec3() + 0.5;
+                let back = eye - self.pivot;
+                self.distance = back.length().max(0.5);
+                let back = back.normalize_or(Vec3::Z);
+                self.pitch = back.y.clamp(-1.0, 1.0).asin().to_degrees();
+                self.yaw = back.x.atan2(back.z).to_degrees();
+            }
+        }
+        if self.scene.is_none() {
+            let text = self.problem.clone().unwrap_or(if self.projects.is_empty() { "Loading Minecraft's blocks...".into() } else { "Opening the project...".into() });
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(18.0), ui.visuals().text_color());
+            return Ok(());
+        }
+        // Twice the window's resolution, averaged down when shown.
+        let scale = (ui.ctx().pixels_per_point() * 2.0).min(8192.0 / rect.width().max(rect.height()).max(1.0));
+        let (w, h) = (((rect.width() * scale) as u32).max(2), ((rect.height() * scale) as u32).max(2));
+        let state = frame.wgpu_render_state().context("the window has no graphics device")?;
+        let gpu = self.gpu.lock().unwrap();
+        if self.target.as_ref().is_none_or(|(t, _)| (t.width, t.height) != (w, h)) {
+            let t = gpu.target(w, h);
+            let view = t.color.create_view(&Default::default());
+            let mut ui_gpu = state.renderer.write();
+            let id = match &self.target {
+                Some((_, id)) => {
+                    ui_gpu.update_egui_texture_from_wgpu_texture(&gpu.device, &view, wgpu::FilterMode::Linear, *id);
+                    *id
+                }
+                None => ui_gpu.register_native_texture(&gpu.device, &view, wgpu::FilterMode::Linear),
+            };
+            self.target = Some((t, id));
+        }
+        let (target, id) = self.target.as_ref().unwrap();
+        let m = self.camera().matrix(w as f32 / h as f32);
+        if self.drawn != Some((m, w, h, self.fullbright)) {
+            gpu.draw(&self.camera(), target, SKY, self.fullbright)?;
+            self.drawn = Some((m, w, h, self.fullbright));
+        }
+        drop(gpu);
+        ui.painter().image(*id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        if let Some((p, _)) = self.selected {
+            self.outline_block(&ui.painter_at(rect), rect, m, p);
+        }
+        Ok(())
+    }
+
+    fn outline_block(&self, painter: &egui::Painter, rect: Rect, m: Mat4, p: IVec3) {
+        let at = |i: usize| {
+            let c = m * (p.as_vec3() + Vec3::new((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2) as f32)).extend(1.0);
+            (c.w > 0.05).then(|| rect.min + Vec2::new((c.x / c.w + 1.0) / 2.0 * rect.width(), (1.0 - c.y / c.w) / 2.0 * rect.height()))
+        };
+        for a in 0..8usize {
+            for b in [1, 2, 4].map(|bit| a | bit).into_iter().filter(|b| *b != a) {
+                if let (Some(a), Some(b)) = (at(a), at(b)) {
+                    painter.line_segment([a, b], Stroke::new(3.0, Color32::BLACK));
+                    painter.line_segment([a, b], Stroke::new(1.5, Color32::WHITE));
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for Viewer {
+    /// The self-test clicks like a person would, so the whole path from mouse to block is checked.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if self.screenshot.is_none() {
+            return;
+        }
+        match self.frames {
+            175 | 185 => input.events.push(egui::Event::ModifiersChanged(egui::Modifiers { shift: self.frames == 175, ..Default::default() })),
+            190 | 200 => input.events.push(egui::Event::Key { key: Key::Space, physical_key: None, pressed: self.frames == 190, repeat: false, modifiers: Default::default() }),
+            207 => input.events.push(egui::Event::Key { key: Key::H, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }),
+            _ => {}
+        }
+        if !(150..=156).contains(&self.frames) {
+            return;
+        }
+        let all = ctx.content_rect();
+        let pos = Pos2::new((all.left() + PANEL + all.right()) / 2.0, all.center().y);
+        input.events.push(egui::Event::PointerMoved(pos));
+        if let 153 | 155 = self.frames {
+            input.events.push(egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed: self.frames == 153, modifiers: Default::default() });
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let width = PANEL;
+        let all = ui.max_rect();
+        let aspect = ((all.width() - width) / all.height().max(1.0)).max(0.1);
+        self.listen(aspect);
+        egui::Panel::left("panel").exact_size(width).resizable(false).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.panel(ui, aspect));
+        });
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+            if let Err(e) = self.picture(ui, frame) {
+                self.problem = Some(format!("{e:#}"));
+            }
+            if let (Some(e), Some(_)) = (&self.problem, &self.scene) {
+                ui.painter().text(ui.max_rect().left_top() + Vec2::splat(8.0), egui::Align2::LEFT_TOP, e, egui::FontId::proportional(14.0), Color32::DARK_RED);
+            }
+        });
+        self.save_screenshot(ui.ctx());
+    }
+}
+
+impl Viewer {
+    /// For checking the window itself: saves a picture of it, then one with the top half cut
+    /// away and the middle of the view clicked. Then flies down and up, and closes.
+    fn save_screenshot(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.screenshot.clone() else { return };
+        ctx.request_repaint();
+        self.frames += self.scene.is_some() as u32;
+        let save = |path: PathBuf| {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |s| {
+                let bytes: Vec<u8> = s.pixels().iter().flat_map(|p| p.to_array()).collect();
+                let saved = image::RgbaImage::from_raw(s.resolution()[0] as u32, s.resolution()[1] as u32, bytes).map(|i| i.save(&path));
+                eprintln!("{}: {saved:?}", path.display());
+            })));
+        };
+        match self.frames {
+            20 => save(path),
+            40 => {
+                if let Some((lo, hi)) = self.scene.as_ref().and_then(|s| s.bounds) {
+                    self.asked.cuts[4] = Some((lo.y + hi.y) / 2 - 8);
+                    _ = self.want.send(self.asked.clone());
+                }
+            }
+            // Fit what is left, so the click below lands on it.
+            140 => {
+                if let Some((_, w, h, _)) = self.drawn {
+                    self.look_from(35.0, 25.0, w as f32 / h as f32);
+                }
+            }
+            170 => save(path.with_extension("cut.png")),
+            174 | 188 | 205 => eprintln!("height {}", self.pivot.y),
+            212 => save(path.with_extension("bright.png")),
+            240 => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            _ => {}
+        }
+    }
+}
+
+/// Hides the console Windows opens when the program is started by double-clicking it.
+#[cfg(windows)]
+fn hide_own_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+        fn FreeConsole() -> i32;
+    }
+    let mut list = [0u32; 2];
+    // SAFETY: the list is valid for the length passed, and neither call has other requirements.
+    unsafe {
+        if GetConsoleProcessList(list.as_mut_ptr(), 2) == 1 {
+            FreeConsole();
+        }
+    }
+}
+
+pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
+    #[cfg(windows)]
+    hide_own_console();
+    let gpu = Renderer::new()?;
+    let setup = egui_wgpu::WgpuSetup::Existing(egui_wgpu::WgpuSetupExisting { instance: gpu.instance.clone(), adapter: gpu.gpu.clone(), device: gpu.device.clone(), queue: gpu.queue.clone() });
+    let gpu = Arc::new(Mutex::new(gpu));
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_title("AIBuilder").with_inner_size([1280.0, 800.0]),
+        wgpu_options: egui_wgpu::WgpuConfiguration { wgpu_setup: setup, ..Default::default() },
+        ..Default::default()
+    };
+    let dir = data_dir()?.join("projects");
+    eframe::run_native(
+        "AIBuilder",
+        options,
+        Box::new(move |cc| {
+            let ((want, wanted), (news, heard)) = (channel(), channel());
+            let (ctx, shared) = (cc.egui_ctx.clone(), gpu.clone());
+            std::thread::spawn(move || work(shared, dir, wanted, news, ctx));
+            let asked = Want { project, cuts: [None; 6] };
+            want.send(asked.clone()).ok();
+            Ok(Box::new(Viewer {
+                gpu,
+                want,
+                news: heard,
+                follow: asked.project.is_none(),
+                asked,
+                projects: vec![],
+                scene: None,
+                problem: None,
+                pivot: Vec3::ZERO,
+                yaw: 35.0,
+                pitch: 25.0,
+                distance: 30.0,
+                target: None,
+                fullbright: false,
+                drawn: None,
+                selected: None,
+                screenshot,
+                frames: 0,
+            }))
+        }),
+    )
+    .map_err(|e| anyhow!("opening the window: {e}"))
+}

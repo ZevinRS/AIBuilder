@@ -1,6 +1,6 @@
 //! Headless drawing with wgpu.
 use crate::camera::Camera;
-use crate::mesh::{Mesh, Vertex};
+use crate::mesh::{Mesh, STEPS, Vertex};
 use aib_assets::{Atlas, atlas::PAGE};
 use aib_core::IVec3;
 use anyhow::{Context, Result};
@@ -24,6 +24,7 @@ struct Frame {
     page: f32,
     sky_color: [f32; 4],
     ambient: [f32; 4],
+    fullbright: [f32; 4],
 }
 
 struct Buffers {
@@ -34,9 +35,20 @@ struct Buffers {
     centers: Vec<Vec3>,
 }
 
+/// Where a view is drawn.
+pub struct Target {
+    pub color: wgpu::Texture,
+    depth: wgpu::Texture,
+    pub width: u32,
+    pub height: u32,
+}
+
 pub struct Renderer {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    /// Shared with the viewer window, which draws on the same device.
+    pub instance: wgpu::Instance,
+    pub gpu: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
     opaque: wgpu::RenderPipeline,
     translucent: wgpu::RenderPipeline,
@@ -51,11 +63,11 @@ pub struct Renderer {
 impl Renderer {
     pub fn new() -> Result<Renderer> {
         // Starting every backend at once takes seconds, so only fall back to DirectX when needed.
-        let adapter = [wgpu::Backends::VULKAN, wgpu::Backends::DX12]
+        let (instance, adapter) = [wgpu::Backends::VULKAN, wgpu::Backends::DX12]
             .into_iter()
             .find_map(|backends| {
                 let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
-                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).ok()
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).ok().map(|a| (instance, a))
             })
             .context("no usable graphics adapter")?;
         let limits = adapter.limits();
@@ -106,7 +118,7 @@ impl Renderer {
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, mipmap_filter: wgpu::MipmapFilterMode::Linear, ..Default::default() });
         let indices = index_buffer(&device, 4096);
         let info = adapter.get_info();
-        Ok(Renderer { layout, opaque, translucent, frame, sampler, pages: None, indices, sections: vec![], adapter: format!("{} ({:?})", info.name, info.backend), device, queue })
+        Ok(Renderer { layout, opaque, translucent, frame, sampler, pages: None, indices, sections: vec![], adapter: format!("{} ({:?})", info.name, info.backend), instance, gpu: adapter, device, queue })
     }
 
     /// Uploads changed texture pages with their mipmaps.
@@ -157,22 +169,29 @@ impl Renderer {
             translucent: buffer(&m.translucent),
             centers: m.translucent.chunks_exact(4).map(|q| {
                 let sum = q.iter().fold(Vec3::ZERO, |s, v| s + Vec3::new(v.pos[0] as f32, v.pos[1] as f32, v.pos[2] as f32));
-                sum / 4.0 / 65535.0 * 32.0 - 8.0 + (*k * 16).as_vec3()
+                sum / 4.0 / STEPS - 8.0 + (*k * 16).as_vec3()
             }).collect(),
         }).collect();
     }
 
-    /// Draws at twice the size and averages down, for smooth edges.
-    pub fn render(&self, camera: &Camera, width: u32, height: u32, background: [f32; 3]) -> Result<RgbaImage> {
-        let (w, h) = (width * 2, height * 2);
+    pub fn target(&self, width: u32, height: u32) -> Target {
+        let make = |format, usage| {
+            self.device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[] })
+        };
+        Target { color: make(COLOR, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING), depth: make(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), width, height }
+    }
+
+    /// Draws the current sections into `target`.
+    pub fn draw(&self, camera: &Camera, target: &Target, background: [f32; 3], fullbright: bool) -> Result<()> {
         let frame = Frame {
-            view_proj: camera.matrix(width as f32 / height as f32).to_cols_array_2d(),
+            view_proj: camera.matrix(target.width as f32 / target.height as f32).to_cols_array_2d(),
             sky_factor: 1.0,
             block_factor: 1.5,
             gamma: 0.5,
             page: PAGE as f32,
             sky_color: [1.0, 1.0, 1.0, 1.0],
             ambient: [0.04, 0.04, 0.04, 0.0],
+            fullbright: [fullbright as u8 as f32, 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&frame));
         let pages = &self.pages.as_ref().context("no textures uploaded")?.0;
@@ -185,14 +204,6 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         });
-        let target = |format, usage| {
-            self.device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[] })
-        };
-        let color = target(COLOR, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
-        let depth = target(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT);
-        let stride = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let out = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: stride as u64 * h as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
-
         // Blended faces need drawing back to front.
         let mut order: Vec<&Buffers> = self.sections.iter().collect();
         let distance = |b: &Buffers| (b.origin.as_vec3() + 8.0).distance_squared(camera.eye);
@@ -213,7 +224,7 @@ impl Renderer {
 
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
-            let (cv, dv) = (color.create_view(&Default::default()), depth.create_view(&Default::default()));
+            let (cv, dv) = (target.color.create_view(&Default::default()), target.depth.create_view(&Default::default()));
             let [r, g, b] = background.map(f64::from);
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -238,8 +249,20 @@ impl Renderer {
                 }
             }
         }
+        self.queue.submit([enc.finish()]);
+        Ok(())
+    }
+
+    /// Draws at twice the size and averages down, for smooth edges.
+    pub fn render(&self, camera: &Camera, width: u32, height: u32, background: [f32; 3]) -> Result<RgbaImage> {
+        let (w, h) = (width * 2, height * 2);
+        let target = self.target(w, h);
+        self.draw(camera, &target, background, false)?;
+        let stride = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let out = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: stride as u64 * h as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut enc = self.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
-            color.as_image_copy(),
+            target.color.as_image_copy(),
             wgpu::TexelCopyBufferInfo { buffer: &out, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: Some(h) } },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );

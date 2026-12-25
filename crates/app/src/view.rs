@@ -26,10 +26,10 @@ pub struct Options {
     pub labels: bool,
 }
 
-const SKY: [f32; 3] = [0.62, 0.75, 1.0];
+pub const SKY: [f32; 3] = [0.62, 0.75, 1.0];
 
 /// Keeps only the blocks inside a box.
-fn clip(world: &World, lo: IVec3, hi: IVec3) -> World {
+pub fn clip(world: &World, lo: IVec3, hi: IVec3) -> World {
     let mut out = world.clone();
     let keys: Vec<IVec3> = world.sections().map(|(k, _)| k).collect();
     for k in keys {
@@ -55,9 +55,28 @@ fn numbers<const N: usize>(text: &str) -> Result<[f32; N]> {
     v.try_into().map_err(|_| anyhow::anyhow!("expected {N} numbers, found \"{text}\""))
 }
 
-fn camera(view: &str, lo: Vec3, hi: Vec3, aspect: f32) -> Result<Camera> {
+/// Corners of the occupied 8-block cells: enough to frame a build closely without visiting
+/// every block for every view.
+pub fn outline(world: &World) -> Vec<Vec3> {
+    let mut out = vec![];
+    for (k, s) in world.sections() {
+        let mut cells = [None::<(IVec3, IVec3)>; 8];
+        for i in (0..4096).filter(|i| s.get(*i) != StateId::AIR) {
+            let p = aib_core::world::local_pos(i);
+            let c = &mut cells[((p.x >> 3) | (p.y >> 3) << 1 | (p.z >> 3) << 2) as usize];
+            *c = Some(c.map_or((p, p), |(a, b)| (a.min(p), b.max(p))));
+        }
+        for (a, b) in cells.into_iter().flatten() {
+            let (a, b) = ((k * 16 + a).as_vec3(), (k * 16 + b).as_vec3() + 1.0);
+            out.extend((0..8).map(|i| Vec3::new([a.x, b.x][i & 1], [a.y, b.y][i >> 1 & 1], [a.z, b.z][i >> 2])));
+        }
+    }
+    out
+}
+
+fn camera(view: &str, points: &[Vec3], aspect: f32) -> Result<Camera> {
     let (name, args) = view.split_once(':').unwrap_or((view, ""));
-    let orbit = |yaw, pitch, ortho| Ok(Camera::orbit(lo, hi, yaw, pitch, ortho, aspect));
+    let orbit = |yaw, pitch, ortho| Ok(Camera::fit(points, yaw, pitch, ortho, aspect));
     match name.trim() {
         "iso" | "southeast" => orbit(35.0, 30.0, false),
         "southwest" => orbit(-35.0, 30.0, false),
@@ -80,7 +99,7 @@ fn camera(view: &str, lo: Vec3, hi: Vec3, aspect: f32) -> Result<Camera> {
             if eye.distance(target) < 0.01 {
                 bail!("the eye and target are in the same place");
             }
-            Ok(Camera { eye, target, projection: aib_render::camera::Projection::Perspective { fov: 70.0 } })
+            Ok(Camera { eye, target, up: glam::Vec3::Y, projection: aib_render::camera::Projection::Perspective { fov: 70.0 } })
         }
         o => bail!("unknown view \"{o}\"; use iso, southwest, northeast, northwest, north, south, east, west, top, bottom, orbit:yaw,pitch or eye:x,y,z>x,y,z"),
     }
@@ -116,10 +135,15 @@ pub fn render(app: &mut App, o: &Options) -> Result<RgbaImage> {
     let mut out = RgbaImage::from_pixel(w * columns, h * rows, Rgba([255; 4]));
     let font = Font::new(app)?;
     app.shots.clear();
-    let (flo, fhi) = (lo.as_vec3(), hi.as_vec3() + 1.0);
+    let mut points = outline(&shown);
+    if o.labels {
+        // Leave room for the rulers around the base.
+        let (l, u) = (lo.as_vec3(), hi.as_vec3() + 1.0);
+        points.extend([Vec3::new(l.x, l.y, l.z), Vec3::new(u.x, l.y, l.z), Vec3::new(l.x, l.y, u.z), Vec3::new(u.x, l.y, u.z)]);
+    }
     for (i, v) in o.views.iter().enumerate() {
-        let cam = camera(v, flo, fhi, w as f32 / h as f32)?;
-        let mut img = app.gpu.as_ref().unwrap().render(&cam, w, h, SKY)?;
+        let cam = camera(v, &points, w as f32 / h as f32)?;
+        let mut img = app.gpu.as_ref().unwrap().lock().unwrap().render(&cam, w, h, SKY)?;
         let matrix = cam.matrix(w as f32 / h as f32);
         if o.labels {
             axes(&mut img, &font, matrix, lo, hi);

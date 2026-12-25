@@ -13,12 +13,6 @@ use serde::Deserialize;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const INSTRUCTIONS: &str = "Build in Minecraft blocks and see the result. This app stores and renders builds itself; it does not connect to the game.
-
-Workflow: open or create a project, read the guide tool once, then build in stages (outline, structure, roof, detail, surroundings). Render after each stage, look closely at the picture, and fix what looks wrong before moving on. Prefer one script that builds a whole stage over many small calls. Check more than one angle before calling a build finished.
-
-The user's style notes come back when a project is opened, and again if they change. Follow them over the guide's general advice. When the user states a lasting preference, save it with the notes tool.";
-
 #[derive(Clone)]
 pub struct Server {
     /// Loading takes a few seconds, so it happens in the background while this is locked.
@@ -50,7 +44,7 @@ struct BuildArgs {
     label: Option<String>,
     /// Join fences, walls, panes and stair corners automatically. On by default.
     connect: Option<bool>,
-    /// Views to picture afterwards, as in the render tool. Saves a separate call.
+    /// Views to picture afterwards, as in the render tool. Defaults to iso and northwest, which show opposite corners. Aim them at the part being worked on. Pass an empty list to skip pictures.
     render: Option<Vec<String>>,
 }
 
@@ -204,7 +198,7 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Run a Luau script that places blocks. The whole script is one undo step, and nothing changes if it fails. Read the guide tool before the first script.")]
+    #[tool(description = "Run a Luau script that places blocks, and see the result. The whole script is one undo step, and nothing changes if it fails. Read the guide tool before the first script.")]
     async fn build(&self, Parameters(a): Parameters<BuildArgs>) -> CallToolResult {
         self.run(move |app| {
             let reg = app.assets.registry.clone();
@@ -231,8 +225,13 @@ impl Server {
             let mut out = vec![ContentBlock::text(s)];
             let own = app.project_notes();
             out.extend(app.notes.changed(own.as_deref()).map(ContentBlock::text));
-            if let Some(views) = a.render {
-                out.extend(picture(app, RenderArgs { views: Some(views), region: None, cut: None, labels: None, width: None, height: None })?);
+            let views = a.render.unwrap_or_else(|| if changed { vec!["iso".into(), "northwest".into()] } else { vec![] });
+            if !views.is_empty() {
+                // The blocks are already placed, so a failed picture must not look like a failed build.
+                match picture(app, RenderArgs { views: Some(views), region: None, cut: None, labels: None, width: None, height: None }) {
+                    Ok(p) => out.extend(p),
+                    Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
+                }
             }
             Ok(out)
         })
@@ -344,16 +343,34 @@ impl Server {
         .await
     }
 
+    #[tool(description = "Open the viewer window on the user's screen. It shows the open project and updates as you build. Use it when the user asks to see or walk around a build themselves.")]
+    async fn viewer(&self) -> CallToolResult {
+        self.run(move |app| {
+            let mut c = std::process::Command::new(std::env::current_exe()?);
+            c.arg("view");
+            if let Some(p) = &app.project {
+                c.arg(&p.name);
+            }
+            // The viewer must not write into this server's message stream.
+            c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // no console window
+            c.spawn()?;
+            text("The viewer is opening. It takes a few seconds.")
+        })
+        .await
+    }
+
     #[tool(description = "How to write build scripts, with every function, plus building advice. Read once per session.")]
     async fn guide(&self) -> CallToolResult {
-        CallToolResult::success(vec![ContentBlock::text(include_str!("guide.md"))])
+        CallToolResult::success(vec![ContentBlock::text(crate::prompts::guide())])
     }
 }
 
 #[tool_handler]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(INSTRUCTIONS)
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(crate::prompts::instructions())
     }
 }
 

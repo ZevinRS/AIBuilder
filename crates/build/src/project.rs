@@ -45,6 +45,17 @@ struct FileSection {
     data: HashMap<String, Value>,
 }
 
+/// Swaps a finished file into place, waiting briefly if the viewer is reading the old one.
+fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    for _ in 0..40 {
+        match std::fs::rename(from, to) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => std::thread::sleep(std::time::Duration::from_millis(25)),
+            r => return r,
+        }
+    }
+    std::fs::rename(from, to)
+}
+
 pub fn valid_name(name: &str) -> Result<()> {
     let ok = !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_alphanumeric() || " -_".contains(c)) && name.trim() == name;
     if !ok {
@@ -110,13 +121,14 @@ impl Project {
         // Write beside the old file and swap, so a crash never leaves a half-written project.
         let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
         fastnbt::to_writer(GzEncoder::new(std::fs::File::create(&tmp)?, Compression::fast()), &file)?;
-        std::fs::rename(&tmp, &self.path).with_context(|| format!("saving {}", self.path.display()))
+        replace(&tmp, &self.path).with_context(|| format!("saving {}", self.path.display()))
     }
 
     pub fn open(reg: &Registry, dir: &Path, name: &str) -> Result<Project> {
         let mut p = Project::new(dir, name)?;
-        let f = std::fs::File::open(&p.path).with_context(|| format!("no project named \"{name}\""))?;
-        let file: File = fastnbt::from_reader(GzDecoder::new(std::io::BufReader::new(f))).with_context(|| format!("reading {}", p.path.display()))?;
+        // Read in one go, so the file is not held open while another program saves it.
+        let bytes = std::fs::read(&p.path).with_context(|| format!("no project named \"{name}\""))?;
+        let file: File = fastnbt::from_reader(GzDecoder::new(&bytes[..])).with_context(|| format!("reading {}", p.path.display()))?;
         if file.format != 1 {
             bail!("this project was saved by a newer version of AIBuilder");
         }

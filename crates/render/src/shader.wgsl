@@ -6,6 +6,8 @@ struct Frame {
     page: f32,
     sky_color: vec4<f32>,
     ambient: vec4<f32>,
+    /// Above 0, every block is shown at full brightness.
+    fullbright: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var pages: texture_2d_array<f32>;
@@ -29,7 +31,7 @@ struct Out {
 @vertex
 fn vs(v: In) -> Out {
     var o: Out;
-    let local = vec3<f32>(v.pos.xyz) / 65535.0 * 32.0 - 8.0;
+    let local = vec3<f32>(v.pos.xyz) / 2048.0 - 8.0;
     o.clip = frame.view_proj * vec4<f32>(local + vec3<f32>(v.origin), 1.0);
     o.uv = v.uv;
     o.color = v.color;
@@ -42,6 +44,7 @@ fn brightness(level: f32) -> f32 { return level / (4.0 - 3.0 * level); }
 
 // Same calculation as the game's lightmap shader.
 fn lightmap(block: f32, sky: f32) -> vec3<f32> {
+    if (frame.fullbright.x > 0.0) { return vec3<f32>(1.0); }
     var c = frame.ambient.rgb + frame.sky_color.rgb * brightness(sky) * frame.sky_factor;
     let m = (2.0 * block - 1.0) * (2.0 * block - 1.0);
     c += mix(vec3<f32>(1.0, 0.85, 0.69), vec3<f32>(1.0), 0.9 * m) * brightness(block) * frame.block_factor;

@@ -39,9 +39,21 @@ Anywhere a block goes:
 `noise(x,y,[z],[seed])` smooth 0 to 1, `rand(x,y,z,[seed])` repeatable 0 to 1, `print(...)`, and Lua's `math`, `table` and `string`.
 
 # Building well
-- Avoid flat walls. Recess windows by one, stand pillars proud by one, add sills, trim and brackets.
-- Use a main block, a second for structure, and a third for accents. Mix in close variants for texture.
-- Use stairs, slabs, walls, fences and trapdoors for detail smaller than a block.
-- Vary height and outline first; decorate last.
-- A player is 1.8 blocks tall. Doors are 2 high, and rooms feel right at 3 to 5.
-- Light interiors, and add a path, plants and fences so the build sits in its surroundings.
+
+Aim for the quality of a popular showcase build, even for a short request. "Small" limits the footprint, not the effort: a small house still needs a strong outline, deep walls and finished surroundings.
+
+**Outline.** Before writing any detail, combine at least three masses of different heights: a main body, a lower wing or lean-to, and something tall such as a tower, chimney or cupola. Offset them, and let upper floors overhang. A single box with a roof is not finished.
+
+**Roofs** carry most of the look. Make them steep, with two blocks of rise per step near the ridge and a shallower flare at the eaves. Trim the gable ends in a contrasting material, two blocks thick using upside-down stairs, one block past the wall. Mix two or three close variants across the surface. Break up large slopes with a dormer, chimney or skylight.
+
+**Walls** need three layers of depth: posts and beams one block proud, the wall, and windows recessed or framed. Leave no flat stretch wider than about four blocks. Keep infill visible between the timbers so the front does not turn into one colour.
+
+**Palette.** Use one stone, one dark wood, one light infill and one roof material, with a single small accent. Neighbouring parts should contrast in brightness. Shift stone from rough at the base to clean higher up.
+
+**Detail** at half-block scale: brackets under overhangs, planter boxes made of trapdoors, shutters, awnings, railings, hanging lanterns and signs, chimney caps, a hoist or banner. Give each building two or three features that tell its trade.
+
+**Surroundings.** Curved paths with worn edges, hedges, fences, a tree or two taller than the eaves, and tufts of grass and flowers. Avoid even scatter; cluster things and leave gaps.
+
+**Inside.** Doors are 2 high, and rooms feel right at 3 to 5. Light and furnish every room that can be entered.
+
+**Review** each picture as a critic would. Would the outline be recognisable as a silhouette? Is any side plain? Is a feature hidden behind another? Do two dark areas merge? Fix the worst one, then look again.

@@ -1,16 +1,23 @@
 //! AIBuilder: a Minecraft building app that Claude drives over MCP.
 mod catalog;
 mod notes;
+mod prompts;
 mod state;
 mod tools;
 mod view;
+mod viewer;
 
 use anyhow::{Result, bail};
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        None | Some("serve") => tokio::runtime::Runtime::new()?.block_on(tools::serve()),
+        None => viewer::run(None, None),
+        Some("view") => {
+            let shot = args.iter().position(|a| a == "--screenshot").map(|i| args.get(i + 1).cloned().unwrap_or("viewer.png".into()).into());
+            viewer::run(args.get(1).filter(|a| !a.starts_with("--")).cloned(), shot)
+        }
+        Some("serve") => tokio::runtime::Runtime::new()?.block_on(tools::serve()),
         Some("setup") => {
             let version = args.get(1).map_or(aib_assets::setup::DEFAULT_VERSION, String::as_str);
             eprintln!("Preparing Minecraft {version}. This takes about 20 seconds.");
@@ -18,6 +25,6 @@ fn main() -> Result<()> {
             eprintln!("Ready. Game data is in {}", paths.cache.display());
             Ok(())
         }
-        Some(o) => bail!("unknown command \"{o}\"; use `aibuilder setup` or `aibuilder serve`"),
+        Some(o) => bail!("unknown command \"{o}\"; use `aibuilder view`, `aibuilder setup` or `aibuilder serve`"),
     }
 }

@@ -7,11 +7,13 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
+egui-wgpu = { version = "0.38.1", default-features = false }
 aib-core = { path = "crates/core" }
 aib-assets = { path = "crates/assets" }
 aib-render = { path = "crates/render" }
 aib-build = { path = "crates/build" }
 anyhow = "1"
+eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "default_fonts", "wgpu_no_default_features"] }
 flate2 = "1"
 mlua = { version = "0.12", features = ["luau", "vendored"] }
 bytemuck = { version = "1", features = ["derive"] }

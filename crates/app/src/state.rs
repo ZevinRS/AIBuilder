@@ -8,11 +8,18 @@ use anyhow::{Context, Result};
 use glam::Vec3;
 use rayon::prelude::*;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+/// Where projects and style notes are kept.
+pub fn data_dir() -> Result<PathBuf> {
+    std::env::var_os("AIBUILDER_DATA").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("APPDATA")?).join("AIBuilder"))).context("APPDATA is not set")
+}
 
 pub struct App {
     pub assets: Assets,
     pub special: Special,
-    pub gpu: Option<Renderer>,
+    /// Shared so the viewer can keep drawing while the next scene is prepared.
+    pub gpu: Option<Arc<Mutex<Renderer>>>,
     pub project: Option<Project>,
     pub projects: PathBuf,
     pub notes: Notes,
@@ -28,7 +35,7 @@ impl App {
         let mut assets = Assets::load(setup::DEFAULT_VERSION)?;
         let mut special = Special::new(&mut assets)?;
         special.plain_banners(&mut assets)?;
-        let data = std::env::var_os("AIBUILDER_DATA").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("APPDATA")?).join("AIBuilder"))).context("APPDATA is not set")?;
+        let data = data_dir()?;
         Ok(App { assets, special, gpu: None, project: None, projects: data.join("projects"), notes: Notes::new(&data), scene: None, shots: vec![], last_edit: None })
     }
 
@@ -53,15 +60,17 @@ impl App {
             }
         }
         if self.gpu.is_none() {
-            self.gpu = Some(Renderer::new()?);
+            self.gpu = Some(Arc::new(Mutex::new(Renderer::new()?)));
         }
-        let gpu = self.gpu.as_mut().unwrap();
-        gpu.sync_atlas(&mut self.assets.atlas);
         let a = &self.assets;
         let light = Light::compute(&a.registry, world);
         let mesher = Mesher { reg: &a.registry, models: &a.models, atlas: &a.atlas, special: &self.special, tints: Tints::default() };
         let keys: Vec<IVec3> = world.sections().map(|(k, _)| k).collect();
-        gpu.set_sections(keys.par_iter().map(|k| (*k, mesher.section(world, &light, *k))).collect());
+        let meshes = keys.par_iter().map(|k| (*k, mesher.section(world, &light, *k))).collect();
+        let mut gpu = self.gpu.as_ref().unwrap().lock().unwrap();
+        gpu.sync_atlas(&mut self.assets.atlas);
+        gpu.set_sections(meshes);
+        drop(gpu);
         self.scene = Some(world.clone());
         Ok(())
     }

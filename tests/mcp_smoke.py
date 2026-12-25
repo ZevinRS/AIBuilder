@@ -39,6 +39,7 @@ def call(tool, /, image=None, fails=False, **args):
         if c["type"] == "image":
             with open(os.path.join(out, (image or tool) + ".png"), "wb") as f:
                 f.write(base64.b64decode(c["data"]))
+    call.pictures = sum(c["type"] == "image" for c in r["content"])
     assert bool(r.get("isError")) == fails, "unexpected result"
     return text
 
@@ -81,7 +82,10 @@ call("history", action="list")
 call("notes", action="add", scope="general", text="No diorite")
 call("notes", action="add", scope="project", text="Desert theme")
 call("notes", fails=True, action="remove", scope="general", text="marble")
-assert "No diorite" not in call("build", script="set(0,20,0,'stone')")
+assert "No diorite" not in call("build", script="set(0,20,0,'stone')", image="auto")
+assert call.pictures == 1, "builds picture themselves"
+call("build", script="set(0,20,0,'dirt')", render=[])
+assert call.pictures == 0
 with open(os.path.join(data.name, "style.md"), "a") as f:
     f.write("Deep windows\n")
 assert "Deep windows" in call("build", script="set(0,21,0,'stone')")
@@ -89,6 +93,8 @@ opened = call("project", action="open", name="Smoke")
 assert all(t in opened for t in ("No diorite", "Desert theme", "Deep windows"))
 call("project", action="create", name="Other")
 assert "Desert theme" not in call("notes", action="read")
+call("build", script="set(0,0,0,'stone')")
+assert "No picture" in call("build", script="set(0,0,0,'air')")
 print("OK", flush=True)
 p.stdin.close()
 p.wait(10)

@@ -44,7 +44,7 @@ impl Mesh {
         let page = s.page as u16 | if q.layer == Layer::Cutout { FLAG_CUTOUT } else { 0 };
         let out = if q.layer == Layer::Translucent { &mut self.translucent } else { &mut self.opaque };
         for i in 0..4 {
-            let p = ((q.pos[i] + 8.0) / 32.0 * 65535.0).round().clamp(Vec3::ZERO, Vec3::splat(65535.0));
+            let p = pack(q.pos[i]);
             // Pull in slightly so edges never sample the neighbouring sprite.
             let uv = |t: f32, at: u32, n: u32| {
                 let px = (t.clamp(0.0, 1.0) * n as f32).clamp(0.02, n as f32 - 0.02);
@@ -216,7 +216,7 @@ impl Mesher<'_> {
                 let lit = if model.ao && info.light == 0 { self.smooth(pad, s, p, q) } else { self.flat(pad, s, p, q) };
                 let emission = q.emission.max(if info.emissive { 15 } else { 0 }) as f32;
                 mesh.push(self.atlas, &Quad {
-                    pos: q.pos.map(|v| v + p.as_vec3() + offset),
+                    pos: q.pos.map(|v| keep_gap(v) + p.as_vec3() + offset),
                     uv: q.uv,
                     sprite: q.sprite,
                     color: std::array::from_fn(|i| {
@@ -371,4 +371,51 @@ fn pick(choice: &[(u32, std::sync::Arc<BakedModel>)], seed: i64, multipart: bool
         }
     }
     &choice[0].1
+}
+
+/// Positions are stored as steps of 1/2048 block, starting 8 blocks before the section. Whole
+/// blocks and pixels must be exact, or cracks open between neighbouring sections.
+pub const STEPS: f32 = 2048.0;
+
+fn pack(v: Vec3) -> Vec3 {
+    ((v + 8.0) * STEPS).round().clamp(Vec3::ZERO, Vec3::splat(65535.0))
+}
+
+/// Some models float a face a thousandth of a pixel off the block's edge so it does not flicker
+/// against the neighbour. Packed positions are too coarse for that, so widen such gaps to survive.
+fn keep_gap(v: Vec3) -> Vec3 {
+    const GAP: f32 = 0.001;
+    let edge = (v * 16.0).round() / 16.0;
+    let off = v - edge;
+    // Smaller differences are rounding noise from turning the model.
+    let tiny = off.abs().cmpgt(Vec3::splat(2e-5)) & off.abs().cmplt(Vec3::splat(3e-4));
+    Vec3::select(tiny, edge + off.signum() * GAP, v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sections_meet_exactly() {
+        for px in 0..=256 {
+            let v = Vec3::splat(px as f32 / 16.0);
+            assert_eq!(pack(v) / STEPS - 8.0, v);
+        }
+    }
+
+    #[test]
+    fn tiny_gaps_survive_packing() {
+        for block in 0..16 {
+            let b = block as f32;
+            for px in [0.001, 0.002] {
+                let v = keep_gap(Vec3::new(px / 16.0, 1.0 - px / 16.0, 0.5)) + b;
+                let (lo, hi) = (pack(Vec3::splat(b)), pack(Vec3::splat(b + 1.0)));
+                assert!(pack(v).x > lo.x && pack(v).y < hi.y, "block {block}, {px}: {v}");
+                assert_eq!(v.z, 0.5 + b);
+            }
+        }
+        let same = Vec3::new(1e-6, 1.0 - 1e-6, 0.01 / 16.0);
+        assert_eq!(keep_gap(same), same);
+    }
 }
