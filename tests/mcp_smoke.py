@@ -51,7 +51,8 @@ print("tools:", [t["name"] for t in send("tools/list")["result"]["tools"]])
 
 call("build", fails=True, script="set(0,0,0,'stone')")
 call("project", action="create", name="Smoke")
-call("project", fails=True, action="create", name="Smoke")
+assert "Smoke 2" in call("project", action="create", name="Smoke")
+call("project", action="open", name="Smoke")
 house = """
 fill(-4,0,-4, 14,0,12, "grass_block")
 fill(0,0,0, 10,0,8, "spruce_planks")

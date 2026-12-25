@@ -270,7 +270,7 @@ impl Server {
 
 #[tool_router]
 impl Server {
-    #[tool(description = "Create, open, save or list projects. Work is saved automatically after every change.")]
+    #[tool(description = "Create, open, save or list projects. Work is saved automatically after every change. Create a new project for every new request; if the name is taken it gets a number. Open or list existing ones only when the user refers to an earlier build.")]
     async fn project(&self, Parameters(a): Parameters<ProjectArgs>) -> CallToolResult {
         self.run(move |app| {
             let reg = app.assets.registry.clone();
@@ -278,9 +278,13 @@ impl Server {
             let version = a.version.as_deref().map(aib_core::versions::find).transpose()?;
             match a.action {
                 ProjectAction::Create => {
-                    let p = Project::new(&app.projects, &name()?)?;
-                    if p.path.exists() {
-                        bail!("a project named \"{}\" already exists; open it or pick another name", p.name);
+                    // The same request can be built more than once, each time from scratch.
+                    let name = name()?;
+                    let mut p = Project::new(&app.projects, &name)?;
+                    let mut n = 2;
+                    while p.path.exists() {
+                        p = Project::new(&app.projects, &format!("{name} {n}"))?;
+                        n += 1;
                     }
                     p.save(&reg)?;
                     app.project = Some(p);
