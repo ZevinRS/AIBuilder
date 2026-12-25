@@ -334,6 +334,19 @@ mod tests {
             // Cushions are newer than those releases, so they are left out and reported.
             let f = write(&reg, &w, "test", format, origin, version).unwrap();
             assert_eq!(f.lost.len(), version.is_some() as usize, "{:?}", f.lost);
+            if format == Format::Schem {
+                // What WorldEdit's reader insists on.
+                let root: Nbt = fastnbt::from_reader(flate2::read::GzDecoder::new(&f.bytes[..])).unwrap();
+                let Nbt::Compound(root) = &root else { panic!() };
+                let Nbt::Compound(s) = &root["Schematic"] else { panic!() };
+                let Nbt::List(l) = &s["Entities"] else { panic!() };
+                assert_eq!(l.len(), f.entities);
+                for e in l {
+                    let Nbt::Compound(e) = e else { panic!() };
+                    let Nbt::Compound(d) = &e["Data"] else { panic!() };
+                    assert!(matches!(&d["Rotation"], Nbt::List(r) if matches!(r[..], [Nbt::Float(_), Nbt::Float(_)])), "{e:?}");
+                }
+            }
             let r = read(&reg, &f.bytes).unwrap();
             assert!(r.skipped.is_empty(), "{:?}", r.skipped);
             let mut back = World::default();

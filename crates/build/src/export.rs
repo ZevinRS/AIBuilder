@@ -56,14 +56,17 @@ fn entity(e: &Entity, shift: IVec3, version: &str) -> (String, Map) {
     {
         m.insert("block_pos".into(), ints(IVec3::new(x, y, z) + shift));
     }
-    let m = data_in(m, version);
+    let mut m = data_in(m, version);
+    // WorldEdit refuses the whole file if any entity has no rotation.
+    let still = || Nbt::List(vec![Nbt::Float(0.0); 2]);
+    m.entry("Rotation".into()).or_insert_with(still);
     if e.kind != "shulker" {
         return (format!("minecraft:{}", e.kind), m);
     }
     // A shulker on its own snaps to the block grid. Riding something invisible keeps it where it belongs.
     let mut rider = m;
     rider.insert("id".into(), text("minecraft:shulker"));
-    let Nbt::Compound(mount) = compound([("width", Nbt::Float(0.0)), ("height", Nbt::Float(0.0)), ("Passengers", Nbt::List(vec![Nbt::Compound(rider)]))]) else { unreachable!() };
+    let Nbt::Compound(mount) = compound([("Rotation", still()), ("width", Nbt::Float(0.0)), ("height", Nbt::Float(0.0)), ("Passengers", Nbt::List(vec![Nbt::Compound(rider)]))]) else { unreachable!() };
     ("minecraft:interaction".into(), mount)
 }
 
