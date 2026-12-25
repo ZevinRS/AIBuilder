@@ -63,15 +63,6 @@ fn vs_live(v: LiveIn) -> Live {
     o.clip = look.view_proj * vec4<f32>(o.local + o.origin, 1.0);
     return o;
 }
-@vertex
-fn vs_live_mirror(v: LiveIn) -> Live {
-    var o = live(v);
-    var p = o.local + o.origin;
-    p.y = 2.0 * look.toward.w - p.y;
-    o.clip = look.view_proj * vec4<f32>(p, 1.0);
-    o.facts.z = 1u;
-    return o;
-}
 
 /// Direct sun with softened shadow edges. The samples lie in the surface, so it never shades itself.
 fn sun_at(pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
@@ -94,10 +85,11 @@ fn sun_at(pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return look.sun_color.rgb * slope * linear(tint) * lit / 12.0;
 }
 
-fn mirror_ray(pos: vec3<f32>, n: vec3<f32>, d: vec3<f32>, around: vec3<f32>, at: vec2<f32>, rough: f32) -> vec3<f32> {
-    let h = glimpse(pos + n * 0.01, d, 96.0, distance(pos, look.eye.xyz), rough);
+fn mirror_ray(pos: vec3<f32>, n: vec3<f32>, d: vec3<f32>, around: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
+    let h = glimpse(pos + n * 0.01, d, 96.0, distance(pos, look.eye.xyz), 0.2);
     if (!h.found) { return backdrop(at, d); }
-    return h.color * (around + sun_at(h.pos, h.normal)) + h.glow;
+    // Lamps must not glare off the water.
+    return min(h.color * (around + sun_at(h.pos, h.normal)) + h.glow, vec3<f32>(1.5));
 }
 
 fn shade(v: Live, blended: bool) -> vec4<f32> {
@@ -110,13 +102,8 @@ fn shade(v: Live, blended: bool) -> vec4<f32> {
         if (cover <= 0.0) { discard; }
     }
     let pos = v.local + v.origin;
-    var eye = look.eye.xyz;
     var view = look.toward.xyz;
-    if (v.facts.z == 1u) {
-        eye.y = 2.0 * look.toward.w - eye.y;
-        view.y = -view.y;
-    }
-    if (look.eye.w < 0.5) { view = normalize(pos - eye); }
+    if (look.eye.w < 0.5) { view = normalize(pos - look.eye.xyz); }
     if (max(max(abs(n.x), abs(n.y)), abs(n.z)) > 0.995) { n = round(n); }
     if (dot(n, view) > 0.0) { n = -n; }
     let kind = v.facts.y & 15u;
@@ -133,18 +120,14 @@ fn shade(v: Live, blended: bool) -> vec4<f32> {
     let rim = pow(1.0 - facing, 5.0);
     var keep = 1.0;
     var shiny = 0.0;
-    var rough = 0.0;
     var m = n;
     if (blended) {
         keep = select(c.a * v.color.a, 0.6, kind == 1u);
-        shiny = 0.03 + select(0.3, 0.45, kind == 1u) * rim;
+        shiny = 0.03 + select(0.08, 0.2, kind == 1u) * rim;
         if (kind == 1u && n.y > 0.5) {
             let w = pos.xz + vec2<f32>(look.base.xz & vec2<i32>(1023));
             m = normalize(vec3<f32>(0.03 * sin(w.x * 2.1 + w.y * 1.3) + 0.02 * sin(w.x * 5.3 - w.y * 3.7), 1.0, 0.03 * sin(w.y * 2.7 - w.x * 0.9) + 0.02 * sin(w.y * 6.1 + w.x * 2.9)));
         }
-    } else if (kind == 5u) {
-        shiny = 0.025 + 0.2 * rim;
-        rough = 0.3;
     }
     if (v.facts.y >= 16u) {
         out += shining(color, f32(v.facts.y >> 4u) / 15.0);
@@ -154,7 +137,7 @@ fn shade(v: Live, blended: bool) -> vec4<f32> {
     if (shiny > 0.02) {
         var d = reflect(view, m);
         if (dot(d, n) < 0.02) { d = normalize(d + n * (0.02 - dot(d, n))); }
-        out = mix(out, mirror_ray(pos, n, d, around, v.clip.xy, rough), shiny);
+        out = mix(out, mirror_ray(pos, n, d, around, v.clip.xy), shiny);
         alpha = mix(keep, 1.0, shiny);
     }
     if (look.size.w < 0.5 && look.eye.w < 0.5) {
@@ -191,7 +174,7 @@ fn fs_far(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(backdrop(at.xy, ray[1]), 0.0);
 }
 
-/// The studio floor: the backdrop darkened by shadows and lit by lamps, over the mirrored build.
+/// The studio floor: the backdrop darkened by shadows and lit by lamps.
 @fragment
 fn fs_ground(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let ray = ray_from(at.xy);
@@ -211,6 +194,5 @@ fn fs_ground(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         around = mix(around, sum.rgb / max(sum.w, 1e-3), smoothstep(0.0, 0.08, rim) * f32(sum.w > 1e-3));
     }
     let open = look.sun_color.rgb * look.sun.y + look.zenith.rgb;
-    let shine = 0.12 + 0.6 * pow(1.0 + ray[1].y, 3.0);
-    return vec4<f32>(backdrop(at.xy, ray[1]) * (around + sun_at(p, up)) / open, 1.0) * (1.0 - shine);
+    return vec4<f32>(backdrop(at.xy, ray[1]) * (around + sun_at(p, up)) / open, 1.0);
 }

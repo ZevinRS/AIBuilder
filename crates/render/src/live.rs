@@ -44,8 +44,8 @@ struct Screen {
 pub(crate) struct Live {
     uniform: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
-    /// Opaque then blended, plain then mirrored.
-    build: [[wgpu::RenderPipeline; 2]; 2],
+    /// Opaque then blended.
+    build: [wgpu::RenderPipeline; 2],
     far: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
     bake: wgpu::ComputePipeline,
@@ -109,7 +109,7 @@ impl Live {
         let linear = wgpu::FilterMode::Linear;
         Live {
             uniform: d.create_buffer(&wgpu::BufferDescriptor { label: None, size: size_of::<Uniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
-            build: [pair("vs_live", Face::Back), pair("vs_live_mirror", Face::Front)],
+            build: pair("vs_live", Face::Back),
             far: draw("vs_far", "fs_far", false, None, None, GreaterEqual),
             ground: draw("vs_far", "fs_ground", false, None, Some(floor), Always),
             bake: d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &light, entry_point: Some("bake"), compilation_options: Default::default(), cache: None }),
@@ -271,12 +271,10 @@ impl Renderer {
                 pass.set_pipeline(p);
                 pass.draw(0..3, 0..1);
             };
-            let [plain, mirrored] = &live.build;
+            let plain = &live.build;
             if look.studio {
                 far(&mut pass, &live.far);
                 if u.eye[1] > u.toward[3] {
-                    build(&mut pass, mirrored, false);
-                    build(&mut pass, mirrored, true);
                     far(&mut pass, &live.ground);
                 }
                 build(&mut pass, plain, false);

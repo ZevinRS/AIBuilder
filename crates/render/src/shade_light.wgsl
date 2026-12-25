@@ -103,7 +103,7 @@ fn gather(pos_in: vec3<f32>, n_in: vec3<f32>, bounces: i32, direct: i32) -> vec3
 fn reflection(pos: vec3<f32>, n: vec3<f32>, d: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
     let h = glimpse(pos + n * 0.01, d, 1e6, distance(pos, look.eye.xyz), 0.0);
     if (!h.found) { return backdrop(at, d); }
-    return h.color * gather(h.pos, h.normal, 0, 1) + h.glow;
+    return min(h.color * gather(h.pos, h.normal, 0, 1) + h.glow, vec3<f32>(1.5));
 }
 
 @compute @workgroup_size(8, 8)
@@ -124,22 +124,16 @@ fn light(@builtin(global_invocation_id) id: vec3<u32>) {
     let back = backdrop(at, ray);
     var out = back;
     var weight = 0.0;
-    var view = ray;
-    var seen = g.w == 1.0;
+    let view = ray;
+    let seen = g.w == 1.0;
     var fade = 1.0;
     let studio = look.size.w > 0.5;
     if (studio && !seen && ray.y < -1e-4 && start_at.y > look.toward.w) {
         // The studio floor is the backdrop itself, darkened by shadows and lit by lamps.
         let floor_at = start_at + ray * ((look.toward.w - start_at.y) / ray.y);
-        let shine = 0.12 + 0.6 * pow(1.0 + ray.y, 3.0);
-        if (rnd() < shine) {
-            seen = g.w == 2.0;
-            view.y = -view.y;
-        } else {
-            let up = vec3<f32>(0.0, 1.0, 0.0);
-            let open = look.sun_color.rgb * look.sun.y + look.zenith.rgb;
-            out = back * gather(floor_at + up * 0.002, up, 1, 1) / open;
-        }
+        let up = vec3<f32>(0.0, 1.0, 0.0);
+        let open = look.sun_color.rgb * look.sun.y + look.zenith.rgb;
+        out = back * gather(floor_at + up * 0.002, up, 1, 1) / open;
     }
     if (seen) {
         weight = 1.0;
@@ -156,12 +150,8 @@ fn light(@builtin(global_invocation_id) id: vec3<u32>) {
         let facing = clamp(-dot(n, view), 0.0, 1.0);
         let rim = pow(1.0 - facing, 5.0);
         var shiny = 0.0;
-        var rough = 0.0;
         if (kind == 1u || kind == 2u) {
-            shiny = (0.03 + select(0.3, 0.45, kind == 1u) * rim) / max(fract(e.w), 0.05);
-        } else if (kind == 5u) {
-            shiny = 0.025 + 0.2 * rim;
-            rough = 0.35;
+            shiny = (0.03 + select(0.08, 0.2, kind == 1u) * rim) / max(fract(e.w), 0.05);
         }
         if (rnd() < shiny) {
             var m = n;
@@ -170,7 +160,6 @@ fn light(@builtin(global_invocation_id) id: vec3<u32>) {
                 m = normalize(vec3<f32>(0.03 * sin(w.x * 2.1 + w.y * 1.3) + 0.02 * sin(w.x * 5.3 - w.y * 3.7), 1.0, 0.03 * sin(w.y * 2.7 - w.x * 0.9) + 0.02 * sin(w.y * 6.1 + w.x * 2.9)));
             }
             var d = reflect(view, m);
-            if (rough > 0.0) { d = normalize(d + rough * scatter(n)); }
             if (dot(d, n) < 0.02) { d = normalize(d + n * (0.02 - dot(d, n))); }
             out = reflection(g.xyz, n, d, at);
         } else {

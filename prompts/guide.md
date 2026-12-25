@@ -34,7 +34,7 @@ Use the `waxed_` form of copper blocks, so they keep their color. Leave it off o
 `roof{x1=0,x2=10,z1=0,z2=8,y=5, stairs="spruce_stairs", style="gable"|"hip", ridge="x"|"z", overhang=1, gable="oak_planks", slab="..."}`. `y` is the top row of the walls. `gable` fills the triangular ends.
 
 ## Finished pictures
-Check work in the normal style: it is exact, and dramatic light hides mistakes. Once a build is done, or when the user wants a nice picture, use `render` with `style="sunny"` (open sky) or `style="studio"` (plain backdrop and reflecting floor, good for props and statues). `sun=[direction, height]`: height 10 for golden hour, -30 for night, which shows off lanterns and lit windows. One large view from an `eye:` position usually looks best.
+Check work in the normal style: it is exact, and dramatic light hides mistakes. Once a build is done, or when the user wants a nice picture, use `render` with `style="sunny"` (open sky) or `style="studio"` (plain backdrop, good for props and statues). `sun=[direction, height]`: height 10 for golden hour, -30 for night, which shows off lanterns and lit windows. One large view from an `eye:` position usually looks best.
 
 ## Ready-made parts
 Each takes a table; only the options shown before `|` are required. Use them for the bulk of the shape, then add your own detail. A material is any family name such as `"dark_oak"` or `"stone_brick"`, or a mix such as `{dark_oak=3, spruce=1}`; stairs and slabs are found for you.
