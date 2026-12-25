@@ -49,7 +49,7 @@ pub fn default_origin(world: &World) -> Option<IVec3> {
 }
 
 /// An entity's name and data, with its anchor block moved by `shift`.
-fn entity(e: &Entity, shift: IVec3, version: &str) -> (String, Map) {
+pub(crate) fn entity(e: &Entity, shift: IVec3, version: &str) -> (String, Map) {
     let mut m = if let Nbt::Compound(m) = &e.data { m.clone() } else { Map::new() };
     if let Some(Nbt::IntArray(p)) = m.get("block_pos")
         && let [x, y, z] = p[..]

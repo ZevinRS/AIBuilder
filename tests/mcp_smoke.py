@@ -257,6 +257,12 @@ r = call("pack", image="pack_save", action="save", name="medieval/arched window"
 assert "Saved medieval/arched window (build, 5x6x3)" in r and call.pictures == 1, r
 r = call("pack", action="save", name="medieval/warm stone", palette='{wall=mix{stone_bricks=4,cracked_stone_bricks=1}, trim="dark_oak_planks"}', description="Walls and trim.", tags="palette, stone, warm")
 assert 'palette("medieval/warm stone")' in r, r
+r = call("export", format="world", ground=0, name="Smoke World")
+assert "Saved the world folder" in r and "creative" in r
+w = re.search(r"world folder (.+)", r).group(1)
+assert os.path.exists(os.path.join(w, "level.dat")) and os.listdir(os.path.join(w, "dimensions/minecraft/overworld/region"))
+assert "Smoke World 2" in call("export", format="world", name="Smoke World")
+assert "is a world itself" in call("export", fails=True, format="world", folder=w)
 call("build", label="themes", render=[], script='biome("savanna",{x=200,z=0,r=12}) fill(190,0,-10,210,0,10,"grass_block") tree{x=200,y=1,z=0,kind="acacia"} tree{x=230,y=1,z=0,kind="mushroom"} tree{x=260,y=1,z=0,kind="jungle"} tree{x=300,y=1,z=0,kind="conifer",snow=true} tree{x=330,y=1,z=0,kind="birch"}')
 call("build", label="remove themes", render=[], script='fill(170,-5,-40,360,50,40,"air")')
 r = call("pack", action="save", name="medieval/boulder", function="rock", example='fill(-5,0,-5,5,0,5,"grass_block") rock(0,0,3)', description="Boulder on the ground.", tags="rock, terrain")

@@ -5,6 +5,7 @@ use crate::state::{App, data_dir, raycast};
 use crate::view::{SKY, clip, outline};
 use crate::walk::{Input, Shapes, Walker};
 use aib_build::export::Format;
+use aib_build::level::Options;
 use aib_core::{IVec3, StateId, World};
 use aib_render::gpu::Target;
 use aib_render::{Camera, Look, Renderer, camera::Projection};
@@ -599,12 +600,18 @@ impl Viewer {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            for (label, format, about) in [(".schem", Format::Schem, "For WorldEdit"), (".litematic", Format::Litematic, "For Litematica")] {
+            for (label, format, about) in [(".schem", Some(Format::Schem), "For WorldEdit"), (".litematic", Some(Format::Litematic), "For Litematica"), ("World", None, "A new world with only this build in it")] {
                 if ui.add_enabled(self.exporting.is_none() && scene.whole.count() > 0, egui::Button::new(label)).on_hover_text(format!("{about}. Hidden pieces are left out.")).clicked() {
                     let (tell, hear) = channel();
                     let (world, heads, reg, name, origin, version) = (scene.whole.clone(), scene.heads.clone(), scene.reg.clone(), scene.name.clone(), self.origin, scene.version.clone());
                     let ctx = ui.ctx().clone();
                     std::thread::spawn(move || {
+                        let Some(format) = format else {
+                            let r = files::export_world(&reg, &world, &heads, &name, &Options { ground: None, spawn: None }, version.as_deref(), None);
+                            _ = tell.send(r.map_or_else(|e| format!("Not exported: {e:#}"), |(path, how)| format!("Saved {}\n{how}", path.file_name().unwrap_or_default().to_string_lossy())));
+                            ctx.request_repaint();
+                            return;
+                        };
                         let r = files::export(&reg, &world, &heads, &name, format, origin, version.as_deref(), None);
                         _ = tell.send(match r {
                             Ok((path, _, e)) => format!("Saved {}\n{}", path.file_name().unwrap_or_default().to_string_lossy(), files::how(&path, format, &e, files::breaking(&reg, &world))),

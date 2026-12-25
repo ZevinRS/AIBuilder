@@ -245,6 +245,8 @@ enum FileFormat {
     Schem,
     /// For Litematica. Each piece becomes its own region.
     Litematic,
+    /// A new world folder that opens in the newest Minecraft without any mods. Never changes an existing world.
+    World,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -279,10 +281,14 @@ struct ExportArgs {
     hide: Option<Vec<String>>,
     /// The block [x,y,z] the build is pasted from: it lands where the player stands. Defaults to the middle of the lowest layer.
     paste_from: Option<[i32; 3]>,
-    /// Full path of the folder to save in, when the user names one, such as their WorldEdit schematics folder. Defaults to AIBuilder's exports folder.
+    /// Full path of the folder to save in, when the user names one, such as their WorldEdit schematics folder, or Minecraft's saves folder for a world. Defaults to AIBuilder's exports folder.
     folder: Option<std::path::PathBuf>,
     /// File name without an extension. Defaults to the project's name.
     name: Option<String>,
+    /// For worlds: the height of flat grass around the build, usually the level its own ground is at. Without it, the build floats in an empty void.
+    ground: Option<i32>,
+    /// For worlds: where players start [x,y,z]. Defaults to the south side of the build.
+    spawn: Option<[i32; 3]>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -868,7 +874,7 @@ impl Server {
         self.run(move |app| find_references(app, a)).await
     }
 
-    #[tool(description = "Save the build as a schematic file to paste into a Minecraft world.")]
+    #[tool(description = "Save the build as a schematic to paste into a Minecraft world, or as a new world of its own.")]
     async fn export(&self, Parameters(a): Parameters<ExportArgs>) -> CallToolResult {
         self.run(move |app| {
             let reg = app.assets.registry.clone();
@@ -877,9 +883,15 @@ impl Server {
             aib_build::project::valid_name(&name).context("bad file name")?;
             let hidden = piece_numbers(&p.world, &a.hide.unwrap_or_default())?;
             let world = p.world.without(|n| hidden.contains(&n));
+            if let FileFormat::World = a.format {
+                let o = aib_build::level::Options { ground: a.ground, spawn: a.spawn.map(IVec3::from) };
+                let (path, how) = crate::files::export_world(&reg, &world, &p.heads, &name, &o, p.limits.version.as_deref(), a.folder.as_deref())?;
+                return text(format!("Saved the world folder {}\n{} blocks. {how}", path.display(), world.count()));
+            }
             let format = match a.format {
                 FileFormat::Schem => aib_build::export::Format::Schem,
                 FileFormat::Litematic => aib_build::export::Format::Litematic,
+                FileFormat::World => unreachable!(),
             };
             let (path, origin, e) = crate::files::export(&reg, &world, &p.heads, &name, format, a.paste_from.map(IVec3::from), p.limits.version.as_deref(), a.folder.as_deref())?;
             let breaking = crate::files::breaking(&reg, &world);

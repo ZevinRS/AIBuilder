@@ -2,7 +2,8 @@
 use crate::state::data_dir;
 use aib_build::export::{Exported, Format, default_origin, write};
 use aib_build::heads::{Heads, resolve};
-use aib_core::{IVec3, Registry, World};
+use aib_build::level::{self, Options};
+use aib_core::{IVec3, Registry, World, versions};
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
@@ -65,6 +66,29 @@ pub fn export(reg: &Registry, world: &World, heads: &Heads, name: &str, format: 
         }
     }
     unreachable!()
+}
+
+/// Exports a new world folder, never into one that exists. Returns the folder and how to open it.
+pub fn export_world(reg: &Registry, world: &World, heads: &Heads, name: &str, o: &Options, version: Option<&str>, to: Option<&Path>) -> Result<(PathBuf, String)> {
+    if let Some(v) = version.filter(|v| *v != versions::latest()) {
+        anyhow::bail!("world folders can only be made for {}, and this project is for {v}. Use a schem or litematic file, or set the project's version to latest first", versions::latest());
+    }
+    let (world, missing) = resolve(world, heads);
+    let dir = to.map_or_else(folder, |p| Ok(p.to_path_buf()))?;
+    anyhow::ensure!(dir.is_absolute(), "give the folder's full path");
+    anyhow::ensure!(!dir.join("level.dat").exists(), "{} is a world itself. Give the saves folder that holds it, and the build gets a new world of its own", dir.display());
+    std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+    let (path, title) = (1..).map(|n| if n == 1 { name.to_string() } else { format!("{name} {n}") }).map(|n| (dir.join(&n), n)).find(|(p, _)| !p.exists()).unwrap();
+    let w = level::write(reg, &world, &title, &path, o)?;
+    let mut s = if to.is_some_and(|p| p.ends_with("saves")) { "It is in your list of worlds now.".to_string() } else { "Move the folder into Minecraft's saves folder, and it shows up in the list of worlds.".into() };
+    s += &format!(" Needs {}. You start in creative mode at ({}, {}, {}), at noon with weather and mobs off.", versions::latest(), w.spawn.x, w.spawn.y, w.spawn.z);
+    if w.shift != 0 {
+        s += &format!("\nMoved {} by {} blocks to fit the world's height.", if w.shift > 0 { "up" } else { "down" }, w.shift.abs());
+    }
+    if !missing.is_empty() {
+        s += &format!("\nThese heads show a default face until they are published: {}.", missing.join(", "));
+    }
+    Ok((path, s))
 }
 
 /// Saves a picture from the viewer under the first free name.

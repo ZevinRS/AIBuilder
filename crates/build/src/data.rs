@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 pub const COLORS: [&str; 16] = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"];
 
-pub(crate) fn compound<const N: usize>(items: [(&str, Nbt); N]) -> Nbt {
+pub(crate) fn compound<'a>(items: impl IntoIterator<Item = (&'a str, Nbt)>) -> Nbt {
     Nbt::Compound(items.into_iter().map(|(k, v)| (k.to_string(), v)).collect::<HashMap<_, _>>())
 }
 
