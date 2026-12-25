@@ -600,7 +600,7 @@ impl Viewer {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            for (label, format, about) in [(".schem", Some(Format::Schem), "For WorldEdit"), (".litematic", Some(Format::Litematic), "For Litematica"), ("World", None, "A new world with only this build in it")] {
+            for (label, format, about) in [(".schem", Some(Format::Schem), "For WorldEdit"), ("FAWE", Some(Format::Fawe), "A .schem for FastAsyncWorldEdit servers"), (".litematic", Some(Format::Litematic), "For Litematica"), ("World", None, "A new world with only this build in it")] {
                 if ui.add_enabled(self.exporting.is_none() && scene.whole.count() > 0, egui::Button::new(label)).on_hover_text(format!("{about}. Hidden pieces are left out.")).clicked() {
                     let (tell, hear) = channel();
                     let (world, heads, reg, name, origin, version) = (scene.whole.clone(), scene.heads.clone(), scene.reg.clone(), scene.name.clone(), self.origin, scene.version.clone());

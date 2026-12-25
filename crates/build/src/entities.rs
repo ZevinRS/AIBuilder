@@ -428,6 +428,12 @@ fn tile(lo: DVec3, hi: DVec3, flush: bool) -> Vec<(DVec3, f64)> {
     aib_core::world::iter_box(IVec3::ZERO, n - 1).map(|i| (DVec3::new(at(0, i.x), at(1, i.y), at(2, i.z)), s)).collect()
 }
 
+/// How wide a shulker's cube is, in blocks.
+pub fn shulker_size(e: &Entity) -> f64 {
+    let Some(Nbt::List(l)) = e.field("attributes") else { return 1.0 };
+    l.iter().find_map(|a| if let Nbt::Compound(a) = a && let Some(Nbt::Double(v)) = a.get("base") { Some(*v) } else { None }).unwrap_or(1.0)
+}
+
 /// An unseen cube of collision. Exporting seats it on an empty interaction entity, since a loose shulker snaps to the grid.
 fn shulker(middle: DVec3, size: f64) -> Entity {
     let hidden = compound([("id", text("minecraft:invisibility")), ("duration", Nbt::Int(-1)), ("amplifier", Nbt::Byte(0)), ("show_particles", byte(false)), ("show_icon", byte(false))]);

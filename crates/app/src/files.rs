@@ -117,11 +117,14 @@ pub fn ticking(world: &World) -> &'static str {
 pub fn how(path: &Path, format: Format, e: &Exported, breaking: usize) -> String {
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     let mut s = match format {
-        Format::Schem => format!("Put it in WorldEdit's schematics folder, then use //schem load {name} and //paste -a{}. The -a keeps air from clearing your terrain.", if e.entities > 0 { " -e. The -e brings the entities" } else { "" }),
+        Format::Schem | Format::Fawe => format!("Put it in WorldEdit's schematics folder, then use //schem load {name} and //paste -a{}. The -a keeps air from clearing your terrain.", if e.entities > 0 { " -e. The -e brings the entities" } else { "" }),
         Format::Litematic => "Put it in Minecraft's schematics folder and load it with Litematica.".into(),
     };
+    if !e.commands.is_empty() {
+        s += &format!("\nThen run this once, close enough for the build to be loaded, or its solid displays have no collision:\n{}", e.commands.join("\n"));
+    }
     if breaking > 0 {
-        s += &format!("\n{breaking} blocks will break when they update. Ask Claude to fix them, or turn off block updates before pasting{}.", if format == Format::Schem { " with //perf neighbors off" } else { "" });
+        s += &format!("\n{breaking} blocks will break when they update. Ask Claude to fix them, or turn off block updates before pasting{}.", if format != Format::Litematic { " with //perf neighbors off" } else { "" });
     }
     if !e.lost.is_empty() {
         s += &format!("\nLeft out: {}.", e.lost.join("; "));

@@ -168,8 +168,6 @@ pub struct Hull {
 pub struct Piece {
     pub hull: Hull,
     pub label: String,
-    /// Equal for pieces that look alike.
-    pub same: String,
     /// Known to fill its box right up to its faces.
     pub full: bool,
 }
@@ -237,7 +235,8 @@ fn fights(p: &[Piece], block: &dyn Fn(DVec3, DVec3) -> bool) -> Vec<(usize, usiz
     let hidden = |i: usize, p1: DVec3| beside[i].iter().any(|&k| p[k].full && p[k].hull.holds(p1));
     let mut out = vec![];
     for (i, j) in pairs {
-        if !p[i].full || !p[j].full || p[i].same == p[j].same {
+        // Parts of the same block fight too, since each stretches the texture to its own size.
+        if !p[i].full || !p[j].full {
             continue;
         }
         for (f, a) in all[i].iter().enumerate() {
@@ -275,7 +274,7 @@ fn settle(p: &mut [Piece], block: &dyn Fn(DVec3, DVec3) -> bool) -> Vec<[f64; 3]
     /// Too little to notice, but enough for the game to tell surfaces apart from a distance.
     const HAIR: f64 = 0.004;
     let mut grown = vec![[1.0; 3]; p.len()];
-    for _ in 0..6 {
+    for _ in 0..12 {
         let found = fights(p, block);
         if found.is_empty() {
             break;
@@ -322,7 +321,7 @@ pub fn displays(reg: &Registry, w: &World) -> Vec<((IVec3, usize), Piece)> {
                 _ => continue,
             };
             let e = [m.x_axis, m.y_axis, m.z_axis].map(|a| a.truncate() * 0.5);
-            out.push(((k, n), Piece { hull: Hull { c: sec.entities[n].pos + m.transform_point3(middle), e }, same: label.clone(), label, full }));
+            out.push(((k, n), Piece { hull: Hull { c: sec.entities[n].pos + m.transform_point3(middle), e }, label, full }));
         }
     }
     out
@@ -428,7 +427,7 @@ impl Model {
         self.parts
             .iter()
             .filter(|p| !matches!(p.kind, Kind::Solid | Kind::Text(..)))
-            .map(|p| Piece { hull: p.hull(), label: p.label(), same: format!("{:?}", p.kind), full: matches!(&p.kind, Kind::Block(b) if reg.parse_state(b).is_ok_and(|s| reg.info(s).full_cube)) })
+            .map(|p| Piece { hull: p.hull(), label: p.label(), full: matches!(&p.kind, Kind::Block(b) if reg.parse_state(b).is_ok_and(|s| reg.info(s).full_cube)) })
             .collect()
     }
 
@@ -568,6 +567,14 @@ mod tests {
         // Surfaces in one plane are moved apart without being asked.
         let m = model(&format!(r#"{ok} part{{x=-8,y=1,z=2,size={{4,1,4}},block="gold_block"}}"#));
         assert!(m.parts[2].affine().y_axis.length() > 1.0 / 16.0 + 0.001 && m.parts[0].affine().y_axis.length() == 2.0 / 16.0);
+        assert!(fights(&m.pieces(&reg()), &|_, _| false).is_empty());
+    }
+
+    #[test]
+    fn crossing_parts_of_one_block_stop_flickering() {
+        let rims = "part{x=-1.8,y=0,z=-1.8,size={3.6,0.5,3.6},block='gold_block'} for _, s in {-1, 1} do part{x=-2.1,y=0.3,z=s*1.9-0.25,size={4.2,0.6,0.5},block='gold_block'} part{x=s*1.9-0.25,y=0.3,z=-2.1,size={0.5,0.6,4.2},block='gold_block'} end";
+        let m = model(rims);
+        assert!(m.parts.iter().any(|p| p.affine().y_axis.length() > 0.6 / 16.0 + 0.001), "nothing moved");
         assert!(fights(&m.pieces(&reg()), &|_, _| false).is_empty());
     }
 

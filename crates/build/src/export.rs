@@ -12,12 +12,14 @@ use rustc_hash::FxHashMap;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Format {
     Schem,
+    /// A .schem for FastAsyncWorldEdit, which leaves out anything riding an entity.
+    Fawe,
     Litematic,
 }
 
 impl Format {
     pub fn extension(self) -> &'static str {
-        if self == Format::Schem { "schem" } else { "litematic" }
+        if self == Format::Litematic { "litematic" } else { "schem" }
     }
 }
 
@@ -27,6 +29,23 @@ pub struct Exported {
     pub entities: usize,
     /// Anything the chosen release cannot hold.
     pub lost: Vec<String>,
+    /// To run once after pasting, so collision off the block grid ends up in place.
+    pub commands: Vec<String>,
+}
+
+/// Names shulkers of one size and the seats made for them.
+fn seat_tag(data: &Nbt) -> String {
+    let size = |m: &Map| match m.get("attributes") {
+        Some(Nbt::List(l)) => l.iter().find_map(|a| if let Nbt::Compound(a) = a && let Some(Nbt::Double(v)) = a.get("base") { Some(*v) } else { None }),
+        _ => None,
+    };
+    let size = if let Nbt::Compound(m) = data { size(m) } else { None };
+    format!("aib_seat_{}", (size.unwrap_or(1.0) * 1000.0).round())
+}
+
+/// Puts loose shulkers of one size on the nearest free seats. Short enough to type in chat.
+fn seating(tag: &str) -> String {
+    format!("/execute as @e[type=shulker,tag={tag}] at @s run ride @s mount @e[type=interaction,tag={tag},nbt=!{{Passengers:[{{}}]}},sort=nearest,limit=1]")
 }
 
 const MOST: i64 = 1_000_000_000;
@@ -89,13 +108,29 @@ pub fn write(reg: &Registry, world: &World, name: &str, format: Format, origin: 
     }
     let entities: Vec<&Entity> = world.entities().map(|e| &**e).filter(|e| fits(e)).collect();
     let count = entities.len();
+    let seats: std::collections::BTreeSet<String> = entities.iter().filter(|e| format == Format::Fawe && e.kind == "shulker").map(|e| seat_tag(&e.data)).collect();
+    let commands = seats.iter().map(|t| seating(t)).collect();
     let root = match format {
-        Format::Schem => schem(reg, world, name, lo, size, origin, &entities, version, number),
+        Format::Schem | Format::Fawe => schem(reg, world, name, lo, size, origin, &entities, version, number, format == Format::Fawe),
         Format::Litematic => litematic(reg, world, name, size, origin, version, number, &fits),
     };
     let mut out = GzEncoder::new(vec![], Compression::default());
-    fastnbt::to_writer(&mut out, &root)?;
-    Ok(Exported { bytes: out.finish()?, size, entities: count, lost })
+    fastnbt::to_writer(&mut out, &Ordered(&root))?;
+    Ok(Exported { bytes: out.finish()?, size, entities: count, lost, commands })
+}
+
+/// Writes fields in the order WorldEdit does. FAWE reads files in one pass, and never finishes when
+/// some fields, such as the entities, come before others.
+struct Ordered<'a>(&'a Nbt);
+
+impl serde::Serialize for Ordered<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        const ORDER: [&str; 13] = ["Version", "DataVersion", "Metadata", "Width", "Height", "Length", "Offset", "Blocks", "Biomes", "Palette", "Data", "BlockEntities", "Entities"];
+        let Nbt::Compound(m) = self.0 else { return self.0.serialize(s) };
+        let mut l: Vec<_> = m.iter().collect();
+        l.sort_by_key(|(k, _)| (ORDER.iter().position(|o| o == k).unwrap_or(ORDER.len()), *k));
+        s.collect_map(l.into_iter().map(|(k, v)| (k, Ordered(v))))
+    }
 }
 
 /// Block data by position.
@@ -114,7 +149,7 @@ fn block_data(reg: &Registry, world: &World, p: IVec3, v: &Nbt, version: &str) -
 }
 
 #[allow(clippy::too_many_arguments)]
-fn schem(reg: &Registry, world: &World, name: &str, lo: IVec3, size: IVec3, origin: IVec3, entities: &[&Entity], version: &str, number: i32) -> Nbt {
+fn schem(reg: &Registry, world: &World, name: &str, lo: IVec3, size: IVec3, origin: IVec3, entities: &[&Entity], version: &str, number: i32, loose: bool) -> Nbt {
     let hi = lo + size - 1;
     // Several states can end up with one name in an older release.
     let mut names: FxHashMap<String, u32> = FxHashMap::default();
@@ -137,9 +172,26 @@ fn schem(reg: &Registry, world: &World, name: &str, lo: IVec3, size: IVec3, orig
     // Anchor blocks are read relative to the paste point, but positions relative to the lowest corner.
     let entities = entities
         .iter()
-        .map(|e| {
-            let (id, m) = entity(e, -origin, version);
-            compound([("Pos", doubles(e.pos - lo.as_dvec3())), ("Id", text(id)), ("Data", Nbt::Compound(m))])
+        .flat_map(|e| {
+            let (id, mut m) = entity(e, -origin, version);
+            let made = |id: String, m: Map| compound([("Pos", doubles(e.pos - lo.as_dvec3())), ("Id", text(id)), ("Data", Nbt::Compound(m))]);
+            let rider = match m.remove("Passengers") {
+                Some(Nbt::List(mut l)) if loose => match l.pop() {
+                    Some(Nbt::Compound(mut r)) => {
+                        let tags = Nbt::List(vec![text(seat_tag(&e.data))]);
+                        m.insert("Tags".into(), tags.clone());
+                        r.insert("Tags".into(), tags);
+                        Some(made("minecraft:shulker".into(), r))
+                    }
+                    _ => None,
+                },
+                Some(l) => {
+                    m.insert("Passengers".into(), l);
+                    None
+                }
+                None => None,
+            };
+            [Some(made(id, m)), rider].into_iter().flatten()
         })
         .collect();
     let short = |v: i32| Nbt::Short(v as u16 as i16);

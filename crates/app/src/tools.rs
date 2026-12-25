@@ -243,6 +243,8 @@ struct ReferencesArgs {
 enum FileFormat {
     /// For WorldEdit.
     Schem,
+    /// A .schem for servers with FastAsyncWorldEdit (FAWE). Solid display entities need one command after pasting, which the result gives.
+    Fawe,
     /// For Litematica. Each piece becomes its own region.
     Litematic,
     /// A new world folder that opens in the newest Minecraft without any mods. Never changes an existing world.
@@ -889,7 +891,10 @@ impl Server {
                 return text(format!("Saved the world folder {}\n{} blocks, {} entities. {how}{}", path.display(), world.count(), world.entities().count(), crate::files::ticking(&world)));
             }
             let format = match a.format {
+                // The plugin's own folder gives away which one will paste it.
+                FileFormat::Schem if a.folder.as_ref().is_some_and(|f| f.to_string_lossy().contains("FastAsyncWorldEdit")) => aib_build::export::Format::Fawe,
                 FileFormat::Schem => aib_build::export::Format::Schem,
+                FileFormat::Fawe => aib_build::export::Format::Fawe,
                 FileFormat::Litematic => aib_build::export::Format::Litematic,
                 FileFormat::World => unreachable!(),
             };

@@ -113,8 +113,13 @@ impl Reader<'_> {
                 self.entity(id, pos, r.clone());
             }
         }
-        if kind == "interaction" && riders.is_some() {
+        // Files for FastAsyncWorldEdit list each seat just before the shulker meant for it.
+        let ours = matches!(m.get("Tags"), Some(Nbt::List(l)) if l.iter().any(|t| matches!(t, Nbt::String(t) if t.starts_with("aib_seat_"))));
+        if kind == "interaction" && (riders.is_some() || ours) {
             return;
+        }
+        if ours {
+            m.remove("Tags");
         }
         if !["cushion", "painting", "item_frame", "glow_item_frame", "armor_stand", "block_display", "item_display", "text_display", "shulker"].contains(&&*kind) || !pos.is_finite() {
             return self.skip(format!("{kind} (entity)"), 1);
@@ -343,17 +348,30 @@ mod tests {
         let w = crate::run(&reg, &World::default(), &crate::Setup { limits: limits.clone(), ..Default::default() }, code, true, std::time::Duration::from_secs(5)).unwrap().world;
         let (lo, hi) = w.bounds().unwrap();
         let origin = IVec3::new(2, 1, 0);
-        for (format, version) in [(Format::Schem, None), (Format::Litematic, None), (Format::Schem, Some("1.21.4")), (Format::Litematic, Some("1.21.1"))] {
+        for (format, version) in [(Format::Schem, None), (Format::Fawe, None), (Format::Litematic, None), (Format::Schem, Some("1.21.4")), (Format::Litematic, Some("1.21.1"))] {
             // Cushions are newer than those releases, so they are left out and reported.
             let f = write(&reg, &w, "test", format, origin, version).unwrap();
             assert_eq!(f.lost.len(), version.is_some() as usize, "{:?}", f.lost);
-            if format == Format::Schem {
+            // FAWE never finishes reading a file with its fields in some other orders.
+            if format != Format::Litematic {
+                let mut raw = vec![];
+                std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&f.bytes[..]), &mut raw).unwrap();
+                let at = |k: &str| {
+                    let k = [&(k.len() as u16).to_be_bytes()[..], k.as_bytes()].concat();
+                    raw.windows(k.len()).position(|w| w == k).unwrap()
+                };
+                let order = ["Version", "DataVersion", "Width", "Height", "Length", "Offset", "Blocks", "Palette", "Entities"].map(at);
+                assert!(order.is_sorted(), "{order:?}");
+            }
+            if format != Format::Litematic {
                 // What WorldEdit's reader insists on.
                 let root: Nbt = fastnbt::from_reader(flate2::read::GzDecoder::new(&f.bytes[..])).unwrap();
                 let Nbt::Compound(root) = &root else { panic!() };
                 let Nbt::Compound(s) = &root["Schematic"] else { panic!() };
                 let Nbt::List(l) = &s["Entities"] else { panic!() };
-                assert_eq!(l.len(), f.entities);
+                let loose = if format == Format::Fawe { w.entities().filter(|e| e.kind == "shulker").count() } else { 0 };
+                assert_eq!((l.len(), f.commands.is_empty()), (f.entities + loose, loose == 0));
+                assert!(f.commands.iter().all(|c| c.len() < 256), "too long for chat");
                 for e in l {
                     let Nbt::Compound(e) = e else { panic!() };
                     let Nbt::Compound(d) = &e["Data"] else { panic!() };
