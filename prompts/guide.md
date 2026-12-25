@@ -18,8 +18,10 @@ Combine: `a:union(b,[blend])`, `a:subtract(b,[blend])`, `a:intersect(b)`, `a:she
 
 ## Block choices
 Anywhere a block goes:
-- `"3 stone_bricks, 1 cracked_stone_bricks"` weighted mix
-- `mix{stone=3, andesite=1, scale=4}` mix in patches about 4 blocks across
+- `"3 stone_bricks, 1 cracked_stone_bricks"` weighted mix, in natural patches about 3 blocks across
+- `mix{stone=3, andesite=1, scale=6}` the same with larger patches. Use 5 to 10 on ground, cliffs and the undersides of islands, 2 to 3 on walls
+- `mix{stone=3, andesite=1, scale=5, cells=true}` distinct chunks (Voronoi), for rock faces, rubble, cracked ground and patchwork
+- `scale=0` picks every block separately. It looks like static on any large surface, so keep it for small scatter such as flowers
 - `gradient{from=0, to=20, blocks={"deepslate","stone","andesite"}, dither=1}` by height, or `from={x,y,z}, to={x,y,z}`
 - `function(x,y,z) return block or nil end` full control, slower
 
@@ -83,7 +85,7 @@ Only when the user asks for them, after setting `display_entities=true` with the
 Shulkers cost the server far more than barriers. Line solid pieces up with the grid where the design allows, keep a build to a few dozen shulkers, and never give collision to trim. Build the main masses from real blocks and save displays for what blocks cannot do.
 
 ## Helpers
-`noise(x,y,[z],[seed])` smooth 0 to 1, `rand(x,y,z,[seed])` repeatable 0 to 1, `print(...)`, and Lua's `math`, `table` and `string`.
+`noise(x,y,[z],[seed])` smooth 0 to 1, `perlin(x,y,[z],[seed],[octaves])` natural and evenly spread 0 to 1 (use it for terrain height and for choosing blocks), `voronoi(x,y,[z],[seed])` returns a 0 to 1 value shared by the whole cell and the distance in from its border (small means a crack or a path between cells). Divide positions by the feature size first, such as `perlin(x/12, z/12)`. `rand(x,y,z,[seed])` repeatable 0 to 1, `print(...)`, and Lua's `math`, `table` and `string`.
 
 # Building well
 
@@ -109,7 +111,7 @@ Aim for the quality of a popular showcase build, even for a short request. "Smal
 
 **Trees.** Give each a flared base, visible branches, and separate leaf clumps with gaps between them. Mix two leaf types, keep the underside flat or hanging, and top it with tufts. Conifers are about five times as tall as wide, with scattered leaves and trunk showing through. Vary the size within a group.
 
-**Terrain.** Start with one dominant landmark and a path that leads to it. Cliffs are steep with vertical ridges, broken by flat grassy shelves; plants grow on the flat parts. Give rock a clear direction instead of noise. Change material by region, and step shallows from sand to deep water.
+**Terrain.** Finish what is under a floating island too: taper it to uneven hanging points, going from dirt to stone in large patches. Start with one dominant landmark and a path that leads to it. Cliffs are steep with vertical ridges, broken by flat grassy shelves; plants grow on the flat parts. Give rock a clear direction instead of noise. Change material by region, and step shallows from sand to deep water.
 
 **Surroundings.** Curved paths with worn edges, hedges, fences, a tree or two taller than the eaves, and tufts of grass and flowers. Avoid even scatter; cluster things and leave gaps.
 

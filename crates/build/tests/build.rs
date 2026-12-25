@@ -270,3 +270,19 @@ fn sides_chosen_by_hand_stay() {
     assert!(!at(&again, 2, 1, 1).contains("north=true"));
     assert!(at(&again, 1, 1, 1).contains("south=true"));
 }
+
+#[test]
+fn mixes_come_in_patches_unless_asked_not_to() {
+    need_data!();
+    // How often a stone has another stone beside it. One in four is what chance alone gives.
+    let paired = |mix: &str| {
+        let o = exec(&format!("fill(0,0,0,47,3,47,{mix})")).unwrap();
+        let stone: Vec<_> = (0..47).flat_map(|x| (0..48).map(move |z| (x, z))).filter(|&(x, z)| at(&o, x, 0, z) == "stone").collect();
+        stone.iter().filter(|&&(x, z)| at(&o, x + 1, 0, z) == "stone").count() as f32 / stone.len() as f32
+    };
+    for mix in ["\"3 dirt, 1 stone\"", "mix{dirt=3,stone=1}", "mix{dirt=3,stone=1,scale=5,cells=true}"] {
+        assert!(paired(mix) > 0.45, "{mix}: {}", paired(mix));
+    }
+    assert!(paired("mix{dirt=3,stone=1,scale=0}") < 0.35);
+    exec("local v, edge = voronoi(3.2, 1.5, 0, 4) assert(v >= 0 and v < 1 and edge >= 0) local p = perlin(3.2, 1.5) assert(p >= 0 and p < 1)").unwrap();
+}

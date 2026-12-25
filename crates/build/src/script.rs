@@ -3,7 +3,7 @@ use crate::limits::Limits;
 use crate::connect;
 use crate::data;
 use crate::entities::{self, Place};
-use crate::palette::{Mask, Palette, hash, noise};
+use crate::palette::{Mask, PATCH, Palette, hash, noise, perlin, voronoi};
 use crate::shape::{Shape, smooth_path};
 use aib_core::transform::Turn;
 use aib_core::world::{SIZE, iter_box, local_index, section_of};
@@ -625,6 +625,7 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         for p in t.clone().pairs::<Value, Value>() {
             match p? {
                 (Value::String(k), Value::Integer(_) | Value::Number(_)) if matches!(&*k.to_str()?, "scale" | "seed") => {}
+                (Value::String(k), Value::Boolean(_)) if &*k.to_str()? == "cells" => {}
                 (k @ Value::String(_), v) => items.push((number(&v).unwrap_or(1.0) as f32, fixed(&c, &k)?)),
                 (_, v) => items.push((1.0, fixed(&c, &v)?)),
             }
@@ -634,7 +635,7 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         }
         // Table order is not fixed in Lua, so sort to keep results repeatable.
         items.sort_by_key(|(_, p)| p.pick(IVec3::ZERO));
-        Ok(LuaPalette(Palette::Mix { items, scale: t.get::<Option<f32>>("scale")?.unwrap_or(0.0), seed: t.get::<Option<u32>>("seed")?.unwrap_or(0) }))
+        Ok(LuaPalette(Palette::Mix { items, scale: t.get::<Option<f32>>("scale")?.unwrap_or(PATCH), cells: t.get::<Option<bool>>("cells")?.unwrap_or(false), seed: t.get::<Option<u32>>("seed")?.unwrap_or(0) }))
     });
     def!(g, "gradient", c, move |_, t: Table| {
         let items: Vec<Palette> = t.get::<Table>("blocks")?.sequence_values::<Value>().map(|v| fixed(&c, &v?)).collect::<mlua::Result<_>>()?;
@@ -650,6 +651,9 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         };
         Ok(LuaPalette(Palette::Gradient { from: end("from")?, to: end("to")?, items, dither: t.get::<Option<f32>>("dither")?.unwrap_or(1.0), seed: t.get::<Option<u32>>("seed")?.unwrap_or(0) }))
     });
+    type At = (f32, f32, Option<f32>, Option<u32>);
+    g.set("perlin", lua.create_function(|_, (x, y, z, seed, octaves): (f32, f32, Option<f32>, Option<u32>, Option<u32>)| Ok(perlin(Vec3::new(x, y, z.unwrap_or(0.0)), seed.unwrap_or(0), octaves.unwrap_or(3))))?)?;
+    g.set("voronoi", lua.create_function(|_, (x, y, z, seed): At| Ok(voronoi(Vec3::new(x, y, z.unwrap_or(0.0)), seed.unwrap_or(0))))?)?;
     g.set("noise", lua.create_function(|_, (x, y, z, seed): (f32, f32, Option<f32>, Option<u32>)| Ok(noise(Vec3::new(x, y, z.unwrap_or(0.0)), seed.unwrap_or(0))))?)?;
     g.set("rand", lua.create_function(|_, (x, y, z, seed): (f64, f64, f64, Option<u32>)| Ok(hash(IVec3::new(whole(x), whole(y), whole(z)), seed.unwrap_or(0))))?)?;
 
