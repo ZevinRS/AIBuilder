@@ -49,9 +49,41 @@ fn json(s: &str) -> Nbt {
     text(serde_json::to_string(&serde_json::json!({ "text": s })).unwrap())
 }
 
-fn item(v: Nbt) -> Nbt {
+/// A head's texture the way releases before 1.20.5 stored it, with an identity made from the texture itself.
+fn owner(profile: &Nbt, version: &str) -> Option<Nbt> {
+    let Nbt::Compound(p) = profile else { return None };
+    let Some(Nbt::List(l)) = p.get("properties") else { return None };
+    let value = l.iter().find_map(|p| if let Nbt::Compound(p) = p { string(p.get("value")) } else { None })?;
+    let mut id = [0u64; 2];
+    for (i, b) in value.bytes().enumerate() {
+        id[i % 2] = (id[i % 2] ^ b as u64).wrapping_mul(0x100_0000_01b3).rotate_left(5);
+    }
+    let hex = format!("{:016x}{:016x}", id[0], id[1]);
+    let id = if exists(Some("1.16"), version) {
+        Nbt::IntArray(fastnbt::IntArray::new((0..4).map(|i| u32::from_str_radix(&hex[i * 8..][..8], 16).unwrap() as i32).collect()))
+    } else {
+        text(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
+    };
+    Some(compound([("Id", id), ("Properties", compound([("textures", Nbt::List(vec![compound([("Value", text(value))])]))]))]))
+}
+
+/// The reverse: a profile from an older head.
+fn profile(owner: &Nbt) -> Option<Nbt> {
+    let Nbt::Compound(o) = owner else { return string(Some(owner)).map(|n| compound([("name", text(n))])) };
+    let Some(Nbt::Compound(p)) = o.get("Properties") else { return string(o.get("Name")).map(|n| compound([("name", text(n))])) };
+    let Some(Nbt::List(l)) = p.get("textures") else { return None };
+    let value = l.iter().find_map(|p| if let Nbt::Compound(p) = p { string(p.get("Value")) } else { None })?;
+    Some(compound([("properties", Nbt::List(vec![compound([("name", text("textures")), ("value", text(value))])]))]))
+}
+
+fn item(v: Nbt, version: &str) -> Nbt {
     match v {
         Nbt::Compound(mut m) => {
+            if let Some(Nbt::Compound(c)) = m.remove("components")
+                && let Some(o) = c.get("minecraft:profile").and_then(|p| owner(p, version))
+            {
+                m.insert("tag".into(), compound([("SkullOwner", o)]));
+            }
             if let Some(n) = m.remove("count").as_ref().and_then(number) {
                 m.insert("Count".into(), Nbt::Byte(n as i8));
             }
@@ -120,14 +152,17 @@ pub fn data_in(mut m: Map, version: &str) -> Map {
         m.insert("Attributes".into(), Nbt::List(l));
     }
     if before("1.20.5") {
+        if let Some(o) = m.remove("profile").and_then(|p| owner(&p, version)) {
+            m.insert(if before("1.16") { "Owner" } else { "SkullOwner" }.into(), o);
+        }
         for k in ["Item", "item"] {
             if let Some(v) = m.remove(k) {
-                m.insert(k.into(), item(v));
+                m.insert(k.into(), item(v, version));
             }
         }
         for k in ["ArmorItems", "HandItems"] {
             if let Some(Nbt::List(l)) = m.remove(k) {
-                m.insert(k.into(), Nbt::List(l.into_iter().map(item).collect()));
+                m.insert(k.into(), Nbt::List(l.into_iter().map(|v| item(v, version)).collect()));
             }
         }
     }
@@ -169,6 +204,9 @@ pub fn modernise(mut m: Map, version: i32) -> Map {
         rename(b, [("id", "Name"), ("properties", "Properties")]);
     }
     let old = version < 4325; // 1.21.5
+    if let Some(p) = m.remove("SkullOwner").or_else(|| m.remove("Owner")).as_ref().and_then(profile) {
+        m.insert("profile".into(), p);
+    }
     let line = |v: &Nbt| plain(v, old);
     if m.contains_key("Text1") {
         let lines = (1..=4).map(|i| m.remove(&format!("Text{i}")).map_or(text(""), |v| line(&v))).collect();
@@ -192,6 +230,11 @@ pub fn modernise(mut m: Map, version: i32) -> Map {
             if let Some(n) = i.remove("Count").as_ref().and_then(number) {
                 i.insert("count".into(), Nbt::Int(n as i32));
             }
+            if let Some(Nbt::Compound(t)) = i.remove("tag")
+                && let Some(p) = t.get("SkullOwner").and_then(profile)
+            {
+                i.insert("components".into(), compound([("minecraft:profile", p)]));
+            }
             Nbt::Compound(i)
         }
         v => v,
@@ -214,4 +257,23 @@ pub fn modernise(mut m: Map, version: i32) -> Map {
         m.insert("variant".into(), v);
     }
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heads_survive_older_releases() {
+        let m = || Map::from([("profile".to_string(), profile(&compound([("Properties", compound([("textures", Nbt::List(vec![compound([("Value", text("abc"))])]))]))])).unwrap())]);
+        let item = |m: Map| Nbt::Compound(Map::from([("id".to_string(), text("minecraft:player_head")), ("count".to_string(), Nbt::Int(1)), ("components".to_string(), compound([("minecraft:profile", m["profile"].clone())]))]));
+        for (version, number, key) in [("1.20.4", 3700, "SkullOwner"), ("1.16.5", 2586, "SkullOwner"), ("1.14.4", 1976, "Owner")] {
+            let old = data_in(m(), version);
+            assert!(old.contains_key(key) && !old.contains_key("profile"), "{old:?}");
+            assert_eq!(modernise(old, number), m());
+            let old = data_in(Map::from([("item".to_string(), item(m()))]), version);
+            assert_eq!(modernise(old, number)["item"], item(m()));
+        }
+        assert_eq!(data_in(m(), "1.21.4"), m());
+    }
 }

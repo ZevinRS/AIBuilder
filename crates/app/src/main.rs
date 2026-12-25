@@ -3,6 +3,7 @@ mod blueprint;
 mod catalog;
 mod checks;
 mod files;
+mod heads;
 mod inside;
 mod map_view;
 mod notes;

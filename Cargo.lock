@@ -54,6 +54,7 @@ version = "0.1.0"
 dependencies = [
  "aib-core",
  "anyhow",
+ "base64 0.22.1",
  "fastnbt",
  "flate2",
  "glam",
@@ -107,6 +108,7 @@ dependencies = [
  "base64 0.22.1",
  "eframe",
  "egui-wgpu",
+ "fastnbt",
  "glam",
  "image",
  "rayon",

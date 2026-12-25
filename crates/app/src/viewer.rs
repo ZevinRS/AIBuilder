@@ -56,6 +56,7 @@ struct Scene {
     whole: World,
     reg: Arc<aib_core::Registry>,
     version: Option<String>,
+    heads: Arc<aib_build::heads::Heads>,
     /// Height of each floor inside, where feet stand.
     floors: Vec<i32>,
     shapes: Shapes,
@@ -101,6 +102,7 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
     let mut version = None;
     let mut floors = vec![];
     let mut models = std::collections::BTreeMap::new();
+    let mut heads = Arc::default();
     let mut plan: Option<Arc<image::RgbaImage>> = None;
     let mut drawn: Option<Want> = None;
     loop {
@@ -123,6 +125,8 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
                     world = p.world;
                     version = p.limits.version;
                     models = p.models;
+                    heads = Arc::new(p.heads);
+                    app.wear(&heads);
                     let map = p.map.filter(|m| !m.items.is_empty()).and_then(|m| crate::map_view::draw(&mut app, &m, &m.check()).ok());
                     let rooms = p.plan.filter(|l| !l.floors.is_empty()).and_then(|l| match crate::blueprint::draw(&mut app, &l.build()) {
                         Ok(i) => Some(i),
@@ -184,6 +188,7 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
             names: Arc::new(move |s| reg.format_short(s)),
             whole,
             version: version.clone(),
+            heads: heads.clone(),
             floors: if model.is_some() { vec![] } else { floors.clone() },
             shapes,
         };
@@ -597,10 +602,10 @@ impl Viewer {
             for (label, format, about) in [(".schem", Format::Schem, "For WorldEdit"), (".litematic", Format::Litematic, "For Litematica")] {
                 if ui.add_enabled(self.exporting.is_none() && scene.whole.count() > 0, egui::Button::new(label)).on_hover_text(format!("{about}. Hidden pieces are left out.")).clicked() {
                     let (tell, hear) = channel();
-                    let (world, reg, name, origin, version) = (scene.whole.clone(), scene.reg.clone(), scene.name.clone(), self.origin, scene.version.clone());
+                    let (world, heads, reg, name, origin, version) = (scene.whole.clone(), scene.heads.clone(), scene.reg.clone(), scene.name.clone(), self.origin, scene.version.clone());
                     let ctx = ui.ctx().clone();
                     std::thread::spawn(move || {
-                        let r = files::export(&reg, &world, &name, format, origin, version.as_deref(), None);
+                        let r = files::export(&reg, &world, &heads, &name, format, origin, version.as_deref(), None);
                         _ = tell.send(match r {
                             Ok((path, _, e)) => format!("Saved {}\n{}", path.file_name().unwrap_or_default().to_string_lossy(), files::how(&path, format, &e, files::breaking(&reg, &world))),
                             Err(e) => format!("Not exported: {e:#}"),

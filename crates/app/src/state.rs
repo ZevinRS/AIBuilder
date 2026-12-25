@@ -31,6 +31,10 @@ pub struct App {
     /// Cameras of the last picture, for looking up blocks by pixel.
     pub shots: Vec<crate::view::Shot>,
     pub last_edit: Option<(IVec3, IVec3)>,
+    /// Skins of the custom heads ready to draw, by name.
+    pub worn: std::collections::BTreeMap<String, Vec<u8>>,
+    /// Texture values whose skin could not be downloaded.
+    pub no_skin: std::collections::HashSet<String>,
 }
 
 impl App {
@@ -39,7 +43,7 @@ impl App {
         let mut special = Special::new(&mut assets)?;
         special.plain_banners(&mut assets)?;
         let data = data_dir()?;
-        Ok(App { assets, special, gpu: None, project: None, projects: data.join("projects"), references: data.join("references"), notes: Notes::new(&data), scene: None, lit: None, shots: vec![], last_edit: None })
+        Ok(App { assets, special, gpu: None, project: None, projects: data.join("projects"), references: data.join("references"), notes: Notes::new(&data), scene: None, lit: None, shots: vec![], last_edit: None, worn: Default::default(), no_skin: Default::default() })
     }
 
     pub fn project(&mut self) -> Result<&mut Project> {
@@ -51,13 +55,23 @@ impl App {
         self.project.as_ref().map(|p| p.path.with_extension("md"))
     }
 
+    /// Makes the next picture start over, because something other than the blocks changed.
+    pub fn forget_scene(&mut self) {
+        self.scene = None;
+        self.lit = None;
+    }
+
     /// Makes the GPU hold `world`, redoing work only when it changed.
     pub fn show(&mut self, world: &World) -> Result<()> {
+        if let Some(p) = self.project.take() {
+            self.wear(&p.heads);
+            self.project = Some(p);
+        }
         if self.scene.as_ref().is_some_and(|s| s.changed_sections(world).is_empty()) {
             return Ok(());
         }
-        for (key, sec) in world.sections() {
-            let _ = key;
+        self.fetch_skins(world);
+        for (_, sec) in world.sections() {
             for (i, data) in &sec.block_entities {
                 self.special.prepare(&mut self.assets, sec.get(*i as usize), data)?;
             }

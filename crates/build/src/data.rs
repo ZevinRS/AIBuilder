@@ -23,8 +23,7 @@ pub(crate) fn namespaced(s: &str) -> String {
 }
 
 /// Builds block data from a script's options, or `None` when there are none for this block.
-/// `skin` turns a saved head's name into its texture value.
-pub fn from_options(reg: &Registry, s: StateId, o: &Table, skin: &dyn Fn(&str) -> Option<String>) -> mlua::Result<Option<Nbt>> {
+pub fn from_options(reg: &Registry, s: StateId, o: &Table) -> mlua::Result<Option<Nbt>> {
     let b = reg.block(s);
     let mut out: HashMap<String, Nbt> = HashMap::new();
     if b.is("SignBlock") {
@@ -67,11 +66,7 @@ pub fn from_options(reg: &Registry, s: StateId, o: &Table, skin: &dyn Fn(&str) -
         }
     } else if b.is("PlayerHeadBlock") || b.is("PlayerWallHeadBlock") {
         if let Some(name) = o.get::<Option<String>>("skin")? {
-            // Long values are texture values pasted in directly.
-            let Some(value) = skin(&name).or_else(|| (name.len() > 60).then(|| name.clone())) else {
-                return bad(format!("no head named \"{name}\"; create it with the head tool first"));
-            };
-            out.insert("profile".into(), compound([("properties", Nbt::List(vec![compound([("name", text("textures")), ("value", text(value))])]))]));
+            out.insert("profile".into(), crate::heads::wear(&name)?);
         }
     } else if b.short() == "decorated_pot"
         && let Some(t) = o.get::<Option<Table>>("sherds")?

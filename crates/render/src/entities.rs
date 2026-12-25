@@ -1,7 +1,7 @@
 //! Draws cushions, paintings, frames, armor stands and displays.
 use crate::Light;
 use crate::mesh::{Mesh, Mesher, Quad, rgb};
-use crate::special::{Builder, Face, Group, Special, Texture, entity_shade};
+use crate::special::{Builder, Face, Group, Special, Texture, entity_shade, item_skin};
 use crate::text::plain;
 use aib_assets::items::{self, Shape};
 use aib_assets::{Assets, BakedQuad, Layer, Part, SpriteId};
@@ -48,6 +48,8 @@ struct Pen<'a> {
     a: &'a mut Assets,
     light: [f32; 2],
     material: u8,
+    /// Worn by any head being drawn.
+    skin: SpriteId,
     out: Vec<(Quad, u8)>,
 }
 
@@ -82,7 +84,7 @@ impl Pen<'_> {
         for g in groups {
             let sprite = match &g.texture {
                 Texture::Fixed(t) => *t,
-                Texture::Skin => self.special.default_skin,
+                Texture::Skin => self.skin,
                 Texture::Sherd(_) => self.special.pot_side,
                 Texture::Banner(c) => self.special.banners.get(c).copied().unwrap_or(aib_assets::Atlas::MISSING),
             };
@@ -97,7 +99,9 @@ impl Pen<'_> {
         Ok(())
     }
 
-    fn item(&mut self, name: &str, context: &str, m: Mat4) -> Result<()> {
+    fn item(&mut self, stack: &Nbt, context: &str, m: Mat4) -> Result<()> {
+        let Some(name) = string(field(stack, "id")) else { return Ok(()) };
+        self.skin = item_skin(stack).and_then(|k| self.special.skins.get(&k)).copied().unwrap_or(self.special.default_skin);
         let parts = self.special.items.get(&mut self.a.source, &mut self.a.atlas, name, context)?;
         for p in parts.iter() {
             match &p.shape {
@@ -166,12 +170,12 @@ impl Pen<'_> {
                     let q = items::model(&mut self.a.source, &mut self.a.atlas, &format!("block/{}", e.kind))?;
                     self.quads(&q, m * shift(-0.5, -0.5, -0.5), &|_| [1.0; 3]);
                 }
-                let Some(name) = e.field("Item").and_then(|i| string(field(i, "id"))).map(String::from) else { return Ok(()) };
+                let Some(item) = e.field("Item") else { return Ok(()) };
                 let spin = e.field("ItemRotation").and_then(number).unwrap_or(0.0) * 45.0;
                 if glow {
                     self.light = [15.0; 2];
                 }
-                self.item(&name, "fixed", m * shift(0.0, 0.0, if hidden { 0.5 } else { 0.4375 }) * turn(Vec3::Z, spin) * Mat4::from_scale(Vec3::splat(0.5)))
+                self.item(item, "fixed", m * shift(0.0, 0.0, if hidden { 0.5 } else { 0.4375 }) * turn(Vec3::Z, spin) * Mat4::from_scale(Vec3::splat(0.5)))
             }
             "armor_stand" => self.armor_stand(e, here * turn(Vec3::Y, 180.0 - yaw), yaw),
             "block_display" => {
@@ -202,8 +206,7 @@ impl Pen<'_> {
                 Ok(())
             }
             "item_display" => {
-                let name = e.field("item").and_then(|i| string(field(i, "id"))).context("no item")?.to_string();
-                self.item(&name, "none", here * matrix(e) * turn(Vec3::Y, 180.0))
+                self.item(e.field("item").context("no item")?, "none", here * matrix(e) * turn(Vec3::Y, 180.0))
             }
             "text_display" => {
                 let words = e.field("text").map(plain).unwrap_or_default();
@@ -279,9 +282,22 @@ impl Pen<'_> {
             self.layer(&format!("{size}#main"), "entity/armorstand/armorstand", [1.0; 3], m, &|n, p| set(n, p) && (arms || !n.ends_with("_arm")) && (plate || n != "base_plate"))?;
         }
         let worn = e.field("equipment");
-        let held = |slot: &str| worn.and_then(|w| field(w, slot)).and_then(|i| string(field(i, "id"))).map(String::from);
+        let held = |slot: &str| worn.and_then(|w| field(w, slot));
         for (slot, layer) in [("feet", "boots"), ("legs", "leggings"), ("chest", "chestplate"), ("head", "helmet")] {
-            let Some(name) = held(slot) else { continue };
+            let Some(item) = held(slot) else { continue };
+            let name = string(field(item, "id")).unwrap_or("air");
+            if slot == "head" && !name.ends_with("_helmet") {
+                let Some(mut part) = find(self.a.layers.get(&format!("{size}#main"))?, "head") else { continue };
+                set("head", &mut part.1);
+                let head = m * part.0 * part.1.matrix();
+                let (context, fit) = if name.ends_with("_head") || name.ends_with("_skull") {
+                    ("none", Mat4::from_scale(Vec3::new(1.1875, -1.1875, -1.1875)) * shift(0.0, 0.5, 0.0))
+                } else {
+                    ("head", shift(0.0, -0.25, 0.0) * turn(Vec3::Y, 180.0) * Mat4::from_scale(Vec3::new(0.625, -0.625, -0.625)))
+                };
+                self.item(item, context, head * fit)?;
+                continue;
+            }
             let kind = match name.rsplit_once('_').map_or("", |n| n.0) {
                 "golden" => "gold",
                 "turtle" => "turtle_scute",
@@ -295,13 +311,13 @@ impl Pen<'_> {
             }
         }
         for (slot, arm, side, context) in [("mainhand", "right_arm", 1.0, "thirdperson_righthand"), ("offhand", "left_arm", -1.0, "thirdperson_lefthand")] {
-            let Some(name) = held(slot) else { continue };
+            let Some(item) = held(slot) else { continue };
             let Some(mut part) = find(self.a.layers.get(&format!("{size}#main"))?, arm) else { continue };
             set(arm, &mut part.1);
             let hand = m * part.0 * part.1.matrix() * turn(Vec3::X, -90.0) * turn(Vec3::Y, 180.0) * shift(side / 16.0, 0.125, -0.625);
             // Models only describe the right hand unless the left differs.
             let context = if context.ends_with("lefthand") { "thirdperson_righthand" } else { context };
-            self.item(&name, context, hand)?;
+            self.item(item, context, hand)?;
         }
         Ok(())
     }
@@ -337,7 +353,8 @@ impl Special {
             if let Some(b) = e.field("brightness") {
                 lit = ["block", "sky"].map(|k| field(b, k).and_then(number).unwrap_or(0.0));
             }
-            let mut pen = Pen { special: self, a, light: lit, material: 0, out: vec![] };
+            let skin = self.default_skin;
+            let mut pen = Pen { special: self, a, light: lit, material: 0, skin, out: vec![] };
             let at = (e.pos - (key * 16).as_dvec3()).as_vec3();
             if let Err(err) = pen.draw(e, at) {
                 // One odd entity must not cost the whole picture.

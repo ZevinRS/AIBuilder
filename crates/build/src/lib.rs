@@ -4,6 +4,7 @@ pub mod cuts;
 pub mod data;
 pub mod entities;
 pub mod export;
+pub mod heads;
 pub mod import;
 pub mod legacy;
 pub mod library;

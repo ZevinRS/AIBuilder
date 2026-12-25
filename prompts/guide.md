@@ -96,7 +96,6 @@ Build each thing in a `piece` of the same name. The app then says when it leaves
 ## Block data (4th argument of set)
 - Signs: `{text={"line 1","line 2"}}` or `{text={lines={...}, color="white", glow=true}, back=...}`
 - Banners: `{patterns={{"creeper","black"},{"border","white"}}}`, bottom layer first
-- Player heads: `{skin="name"}`
 - Decorated pots: `{sherds={"angler","brick","heart","brick"}}` as back, left, right, front
 
 ## Pieces
@@ -110,12 +109,27 @@ Blocks placed in or under water fill with it as in the game, so stairs and slabs
 
 Put the ground a build is displayed on in `island`, with loose terrain, ponds and wild trees. Paths, gardens and yards that belong to the design get their own pieces, such as `garden`. The build must be complete without the island: foundations, floors and steps stay in `main`. Check with `hide=["island"]` in the render tool.
 
+## Heads
+Player heads are cubes of half a block with 8x8 pixels on each side, painted with the head tool. Use them for small detailed props: food, crates, lamps, toys, potted things, globes, machines, faces.
+- `head(x,y,z,facing,name,[{wall=true}])` places one looking towards `facing`, which can be `"southeast"` or degrees. `wall` hangs it on the wall behind it.
+- `"head:name"` works wherever an item does: item frames, armor stand heads and hands, and `display{item="head:name"}`, which can be any size.
+- Repainting a head changes every copy in the build.
+
+The head tool's script starts from plain grey with a clear outer layer, and paints with:
+- `fill(face,color)`, `rect(face,x,y,w,h,color)`, `pixel(face,x,y,color)`, `clear(face)`. Pixels count from 0 at the top left.
+- `rows(face, {"..oo..","..oo.."}, {o="#c0392b", ["."]="#fff"}, [x,y])` draws a small picture; spaces are skipped.
+- `texture(face,"block/oak_planks",[{x=0,y=0,size=16}])` copies a game texture. `size=8` takes a quarter of it pixel for pixel, 16 shrinks all of it.
+- `noise(face,0.06,[seed])` varies brightness a little, `mirror(from,to)`, `copy(from,to)`, `shade(color,-0.2)`, `mix(a,b,0.5)`, `get(face,x,y)`
+- Faces: `front back left right top bottom`, with left and right as seen by someone facing it. `sides` and `all` paint several, and `wrap` is one strip of 32 pixels around all four sides: left, front, right, back.
+- `hat_` before any face paints the outer layer, slightly larger than the head and see-through where it is clear. Use it for hair, brims, leaves, frames and anything that should stand out.
+- Colors are `"#rrggbb"`. Shade each side: lighter near the top, darker at the bottom and edges, with a little noise. Flat colors look unfinished.
+
 ## Entities
 On unless the user asks for none. Fractions work here: the block at 3 fills 3 to 4.
 - `cushion(x,y,z,color,[facing])` a quarter block tall. Put `y` at the surface it rests on, such as 1.5 on a slab. Added in 26.3.
 - `painting(x,y,z,facing,name)` `x,y,z` is the lower left block space seen from the front, and `facing` points away from the wall. A wrong name lists them all with sizes.
 - `item_frame(x,y,z,facing,[item],[{rotate=45, glow=true, invisible=true, fixed=true}])` `facing` can also be `"up"` or `"down"`. Invisible frames turn items into decoration on tables, shelves and walls.
-- `armor_stand(x,y,z,[{facing="south", arms=true, small=true, base=false, invisible=true, head="iron_helmet", chest, legs, feet, mainhand="iron_sword", offhand, pose={right_arm={-90,0,0}, left_arm, head, body, left_leg, right_leg}}])`
+- `armor_stand(x,y,z,[{facing="south", arms=true, small=true, base=false, invisible=true, head="iron_helmet" (or any block, or "head:name"), chest, legs, feet, mainhand="iron_sword", offhand, pose={right_arm={-90,0,0}, left_arm, head, body, left_leg, right_leg}}])`
 - `remove_entities(x1,y1,z1,x2,y2,z2,[kind])` `kind` is a name such as `"painting"`, or `"display"` for displays and their collision. Filling with air does not remove entities.
 
 ## Display entities

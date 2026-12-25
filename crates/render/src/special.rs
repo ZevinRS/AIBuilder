@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use fastnbt::Value as Nbt;
 use glam::{Mat4, Vec3};
 use image::RgbaImage;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
 pub(crate) struct Face {
@@ -38,7 +38,7 @@ pub(crate) enum Texture {
 pub struct Special {
     pub(crate) models: Vec<Vec<Group>>,
     pub(crate) items: aib_assets::items::Items,
-    skins: FxHashMap<String, SpriteId>,
+    pub(crate) skins: FxHashMap<String, SpriteId>,
     pub(crate) banners: FxHashMap<String, SpriteId>,
     sherds: FxHashMap<String, SpriteId>,
     pub(crate) pot_side: SpriteId,
@@ -313,8 +313,18 @@ impl Special {
 
     /// Registers a 64x64 skin under a texture key, for player heads.
     pub fn add_skin(&mut self, atlas: &mut Atlas, key: &str, skin: &RgbaImage) {
-        let id = atlas.insert(&format!("skin/{key}"), skin);
+        // Only the head is drawn, and the body would show as a line along its lower edge.
+        let head = RgbaImage::from_fn(skin.width(), skin.height(), |x, y| if y < 16 { *skin.get_pixel(x, y) } else { image::Rgba([0; 4]) });
+        let id = atlas.insert(&format!("skin/{key}"), &head);
         self.skins.insert(key.to_string(), id);
+    }
+
+    pub fn remove_skin(&mut self, key: &str) {
+        self.skins.remove(key);
+    }
+
+    pub fn has_skin(&self, key: &str) -> bool {
+        self.skins.contains_key(key)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -388,7 +398,30 @@ fn banner_key(color: &str, data: Option<&Nbt>) -> String {
 
 /// The profile's texture value, which identifies a skin.
 fn skin_key(data: Option<&Nbt>) -> Option<String> {
-    let profile = field(data?, "profile")?;
+    profile_key(field(data?, "profile")?)
+}
+
+/// The skin an item wears, when it is a head.
+pub(crate) fn item_skin(item: &Nbt) -> Option<String> {
+    profile_key(field(field(item, "components")?, "minecraft:profile")?)
+}
+
+/// Texture values of every head in a world.
+pub fn skins_in(world: &aib_core::World) -> FxHashSet<String> {
+    let mut out = FxHashSet::default();
+    for (_, s) in world.sections() {
+        out.extend(s.block_entities.values().filter_map(|d| skin_key(Some(d))));
+        for e in &s.entities {
+            out.extend(["Item", "item"].iter().filter_map(|k| item_skin(e.field(k)?)));
+            if let Some(Nbt::Compound(w)) = e.field("equipment") {
+                out.extend(w.values().filter_map(item_skin));
+            }
+        }
+    }
+    out
+}
+
+fn profile_key(profile: &Nbt) -> Option<String> {
     let Nbt::List(props) = field(profile, "properties")? else { return None };
     props.iter().find(|p| field(p, "name").and_then(string) == Some("textures")).and_then(|p| field(p, "value")).and_then(string).map(String::from)
 }

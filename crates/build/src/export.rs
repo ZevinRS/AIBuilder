@@ -84,8 +84,8 @@ pub fn write(reg: &Registry, world: &World, name: &str, format: Format, origin: 
     if gone > 0 {
         lost.push(format!("{gone} entities, because {version} does not have them"));
     }
-    if !versions::exists(Some("1.20.5"), version) && world.sections().any(|(_, s)| s.block_entities.values().any(|v| matches!(&**v, Nbt::Compound(m) if ["patterns", "profile"].iter().any(|k| m.contains_key(*k))))) {
-        lost.push(format!("banner patterns and custom heads, because {version} stores them differently"));
+    if !versions::exists(Some("1.20.5"), version) && world.sections().any(|(_, s)| s.block_entities.values().any(|v| matches!(&**v, Nbt::Compound(m) if m.contains_key("patterns")))) {
+        lost.push(format!("banner patterns, because {version} stores them differently"));
     }
     let entities: Vec<&Entity> = world.entities().map(|e| &**e).filter(|e| fits(e)).collect();
     let count = entities.len();

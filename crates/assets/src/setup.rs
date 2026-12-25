@@ -18,10 +18,14 @@ pub struct Paths {
     pub cache: PathBuf,
 }
 
+/// Where downloaded game files are kept.
+pub fn root() -> Result<PathBuf> {
+    Ok(std::env::var_os("LOCALAPPDATA").map(PathBuf::from).context("LOCALAPPDATA is not set")?.join("AIBuilder"))
+}
+
 impl Paths {
     pub fn new(version: &str) -> Result<Paths> {
-        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).context("LOCALAPPDATA is not set")?;
-        let cache = local.join("AIBuilder").join(version);
+        let cache = root()?.join(version);
         Ok(Paths { jar: cache.join("client.jar"), cache, version: version.to_string() })
     }
     pub fn blocks(&self) -> PathBuf {

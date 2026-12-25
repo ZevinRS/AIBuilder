@@ -26,8 +26,8 @@ pub struct Project {
     pub undo: Vec<Step>,
     pub redo: Vec<Step>,
     pub checkpoints: Vec<Step>,
-    /// Texture values of custom heads by name.
-    pub heads: HashMap<String, String>,
+    /// Custom heads by name.
+    pub heads: crate::heads::Heads,
     pub limits: Limits,
     /// The blueprint, if one was drawn.
     pub plan: Option<Plan>,
@@ -48,6 +48,7 @@ struct File {
     minecraft: String,
     palette: Vec<String>,
     sections: Vec<FileSection>,
+    /// Each as JSON.
     #[serde(default)]
     heads: HashMap<String, String>,
     #[serde(default)]
@@ -123,7 +124,7 @@ impl Project {
     pub fn new(dir: &Path, name: &str) -> Result<Project> {
         valid_name(name)?;
         let path = dir.join(format!("{name}.aib"));
-        Ok(Project { name: name.into(), world: World::default(), undo: vec![], redo: vec![], checkpoints: vec![], heads: HashMap::new(), limits: Limits::default(), plan: None, map: None, models: BTreeMap::new(), functions: BTreeMap::new(), locks: BTreeMap::new(), path })
+        Ok(Project { name: name.into(), world: World::default(), undo: vec![], redo: vec![], checkpoints: vec![], heads: BTreeMap::new(), limits: Limits::default(), plan: None, map: None, models: BTreeMap::new(), functions: BTreeMap::new(), locks: BTreeMap::new(), path })
     }
 
     /// Replaces the world, keeping the previous one for undo.
@@ -177,7 +178,7 @@ impl Project {
                 },
             })
             .collect();
-        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.clone(), survival: self.limits.survival, target: self.limits.version.clone(), no_entities: self.limits.no_entities, displays: self.limits.displays, stable: self.limits.stable, pieces: self.world.piece_names().skip(1).map(String::from).collect(), plan: self.plan.as_ref().map(serde_json::to_string).transpose()?, models: (!self.models.is_empty()).then(|| serde_json::to_string(&self.models)).transpose()?, map: self.map.as_ref().map(serde_json::to_string).transpose()?, functions: self.functions.clone(), locks: self.locks.clone(), palette };
+        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.iter().map(|(k, h)| Ok((k.clone(), serde_json::to_string(h)?))).collect::<Result<_>>()?, survival: self.limits.survival, target: self.limits.version.clone(), no_entities: self.limits.no_entities, displays: self.limits.displays, stable: self.limits.stable, pieces: self.world.piece_names().skip(1).map(String::from).collect(), plan: self.plan.as_ref().map(serde_json::to_string).transpose()?, models: (!self.models.is_empty()).then(|| serde_json::to_string(&self.models)).transpose()?, map: self.map.as_ref().map(serde_json::to_string).transpose()?, functions: self.functions.clone(), locks: self.locks.clone(), palette };
         std::fs::create_dir_all(self.path.parent().context("bad project path")?)?;
         // Write beside the old file and swap, so a crash never leaves a half-written project.
         let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
@@ -232,7 +233,7 @@ impl Project {
         }
         p.plan = file.plan.map(|s| serde_json::from_str(&s)).transpose().context("damaged project file")?;
         p.models = file.models.map(|s| serde_json::from_str(&s)).transpose().context("damaged project file")?.unwrap_or_default();
-        p.heads = file.heads;
+        p.heads = file.heads.into_iter().map(|(k, v)| Ok((k, serde_json::from_str(&v)?))).collect::<Result<_>>().context("damaged project file")?;
         p.map = file.map.map(|s| serde_json::from_str(&s)).transpose().context("damaged project file")?;
         p.functions = file.functions;
         p.locks = file.locks;

@@ -78,6 +78,9 @@ fn level(p: Place, v: &Value) -> mlua::Result<f64> {
 }
 
 pub fn item(name: &str) -> mlua::Result<Nbt> {
+    if let Some(head) = name.strip_prefix("head:") {
+        return crate::heads::item(head);
+    }
     let short = name.trim_start_matches("minecraft:");
     if !entity::is_item(short) {
         return bad(format!("there is no item \"{short}\". Similar: {}", entity::similar_items(short).join(", ")));
@@ -166,7 +169,8 @@ pub fn armor_stand(p: Place, at: DVec3, o: Option<&Table>) -> mlua::Result<Entit
     let mut worn = std::collections::HashMap::new();
     for (slot, ends) in [("head", "_helmet"), ("chest", "_chestplate"), ("legs", "_leggings"), ("feet", "_boots"), ("mainhand", ""), ("offhand", "")] {
         if let Some(name) = o.map_or(Ok(None), |o| o.get::<Option<String>>(slot))? {
-            if !name.ends_with(ends) {
+            // Any head or block can be worn as a hat.
+            if slot != "head" && !name.ends_with(ends) {
                 return bad(format!("{slot} takes armor ending in {ends}"));
             }
             worn.insert(slot.to_string(), item(&name)?);

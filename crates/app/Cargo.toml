@@ -13,6 +13,7 @@ base64.workspace = true
 eframe.workspace = true
 egui-wgpu.workspace = true
 glam.workspace = true
+fastnbt.workspace = true
 image.workspace = true
 rayon.workspace = true
 rmcp.workspace = true

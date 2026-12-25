@@ -239,6 +239,15 @@ assert "yellow_concrete cutting into smooth_quartz_slab" in r and "close by" in 
 assert "Locked pieces: Boulders" in call("project", action="status")
 r = call("build", script='replace(-60,0,-60,60,9,60,"smooth_quartz","air") set(0,1,0,"red_wool_stairs") replace(0,1,0,0,1,0,"red_wool","air")', render=[])
 assert "left 1 red_wool_stairs" in r, r
+r = call("head", name="lamp", script='fill("all","#443322") rect("wrap",0,2,32,3,"#ffcc55") noise("all",0.05) fill("hat_top","#221100")', image="head")
+assert "Not published" in r and call.pictures == 1, r
+r = call("build", script='head(0,60,0,"south","lamp") head(0,61,0,45,"lamp") armor_stand(2,60,0,{head="head:lamp"})', render=[])
+assert "Placed" in r or "placed" in r, r
+assert "no head named" in call("build", script='head(0,60,0,"south","nope")', fails=True)
+r = call("export", format="schem", hide=["Boulders"])
+assert "not published yet: lamp" in r, r
+r = call("head", name="lamp", script='pixel("front",0,0,"#ff0000")', keep=True)
+assert "lamp: painted" in call("head"), r
 p.stdin.close()
 p.wait(10)
 os._exit(0)

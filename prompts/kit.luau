@@ -920,6 +920,19 @@ function scatter(t)
 	return found
 end
 
+-- A player head looking towards facing: a direction such as "south" or "northeast", or degrees.
+local TURNS = {north=0, northeast=2, east=4, southeast=6, south=8, southwest=10, west=12, northwest=14}
+function head(x, y, z, facing, skin, o)
+  local data = skin and {skin=skin}
+  if o and o.wall then
+    set(x, y, z, "player_wall_head[facing="..facing.."]", data)
+  else
+    local r = type(facing)=="number" and math.floor((facing/22.5+8)%16+0.5)%16 or TURNS[facing or "south"]
+    if not r then error('facing must be a direction such as "south" or degrees', 2) end
+    set(x, y, z, "player_head[rotation="..r.."]", data)
+  end
+end
+
 function on_map(name, x, z, margin)
 	local t = map and map[name] or fail("there is nothing called " .. tostring(name) .. " on the map")
 	local function near(d)

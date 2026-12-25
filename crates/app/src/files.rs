@@ -1,6 +1,7 @@
 //! Saving schematics where the user can find them.
 use crate::state::data_dir;
 use aib_build::export::{Exported, Format, default_origin, write};
+use aib_build::heads::{Heads, resolve};
 use aib_core::{IVec3, Registry, World};
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
@@ -39,9 +40,14 @@ pub fn open_folder(dir: &Path) -> Result<()> {
 }
 
 /// Exports to a new file, never over an old one. Goes in the app's own folder unless another is given.
-pub fn export(reg: &Registry, world: &World, name: &str, format: Format, origin: Option<IVec3>, version: Option<&str>, to: Option<&Path>) -> Result<(PathBuf, IVec3, Exported)> {
+#[allow(clippy::too_many_arguments)]
+pub fn export(reg: &Registry, world: &World, heads: &Heads, name: &str, format: Format, origin: Option<IVec3>, version: Option<&str>, to: Option<&Path>) -> Result<(PathBuf, IVec3, Exported)> {
     let origin = origin.or_else(|| default_origin(world)).context("there is nothing to export")?;
-    let e = write(reg, world, name, format, origin, version)?;
+    let (world, missing) = resolve(world, heads);
+    let mut e = write(reg, &world, name, format, origin, version)?;
+    if !missing.is_empty() {
+        e.lost.push(format!("the look of these heads, which are not published yet: {}. They show a default face in the game until they are", missing.join(", ")));
+    }
     let dir = to.map_or_else(folder, |p| Ok(p.to_path_buf()))?;
     anyhow::ensure!(dir.is_absolute(), "give the folder's full path");
     std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;

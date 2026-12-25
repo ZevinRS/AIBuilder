@@ -1,6 +1,6 @@
 //! The MCP tools.
 use crate::state::App;
-use crate::{blueprint, modeling, catalog, checks, inside, map_view, notes, references, view};
+use crate::{blueprint, heads, modeling, catalog, checks, inside, map_view, notes, references, view};
 use aib_build::{Project, loose};
 use aib_core::IVec3;
 use aib_core::world::iter_box;
@@ -248,6 +248,31 @@ enum FileFormat {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
+struct HeadArgs {
+    /// Leave out to see every head in the project.
+    name: Option<String>,
+    /// Luau that paints the whole skin with fill, rect, rows, pixel and the other functions in the guide.
+    script: Option<String>,
+    /// Paint over what the head looks like now instead of starting blank.
+    #[serde(default)]
+    keep: bool,
+    /// Use a player's current skin.
+    player: Option<String>,
+    /// A texture value from a head website.
+    value: Option<String>,
+    /// Full path of a 64x64 skin picture.
+    file: Option<std::path::PathBuf>,
+    /// Upload the skin to MineSkin so the head shows in the real game. The picture leaves this computer, so only when the user asks.
+    #[serde(default)]
+    publish: bool,
+    /// Delete the head.
+    #[serde(default)]
+    remove: bool,
+    /// Up to 4, such as "south", "top" or "orbit:yaw,pitch".
+    views: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 struct ExportArgs {
     format: FileFormat,
     /// Pieces to leave out. Leave out the display island unless the user wants it.
@@ -417,6 +442,87 @@ impl Server {
         .await
     }
 
+    #[tool(description = "Paint a custom player head, or get one from a player or a texture value, and see it from all sides. Heads are half-block cubes with 8x8 pixels on each side, and make good small props: food, crates, plush toys, globes, lamps, statues' faces. Place one in a build script with head(x, y, z, \"south\", \"name\"). Read the guide's part on heads first. With no name, shows every head in the project.")]
+    async fn head(&self, Parameters(a): Parameters<HeadArgs>) -> CallToolResult {
+        self.run(move |app| {
+            let reg = app.assets.registry.clone();
+            let Some(name) = a.name else {
+                let all = app.project()?.heads.clone();
+                if all.is_empty() {
+                    return text("No heads yet.");
+                }
+                let l: Vec<String> = all.iter().map(|(n, h)| format!("{n}: {}{}", h.from, if h.value.is_some() { "" } else { ", not published" })).collect();
+                let names: Vec<&str> = all.keys().map(|k| &k[..]).take(36).collect();
+                let img = heads::render(app, &all, &names, &["orbit:20,35".into()])?;
+                return Ok(vec![ContentBlock::text(l.join("\n")), png(img)?]);
+            };
+            aib_build::project::valid_name(&name).context("bad head name")?;
+            if a.remove {
+                let p = app.project()?;
+                p.heads.remove(&name).with_context(|| format!("no head named \"{name}\""))?;
+                p.save(&reg)?;
+                return text(format!("Removed {name}. Copies still in the build now show the default face."));
+            }
+            let old = app.project()?.heads.get(&name).cloned();
+            let mut s = String::new();
+            let given = [a.script.is_some(), a.player.is_some(), a.value.is_some(), a.file.is_some()].iter().filter(|g| **g).count();
+            if given > 1 {
+                bail!("give one of script, player, value or file");
+            }
+            let new = if let Some(code) = &a.script {
+                if a.keep && old.is_none() {
+                    bail!("there is no head named \"{name}\" to keep painting on");
+                }
+                let source = &mut app.assets.source;
+                let mut find = |n: &str| source.texture(&format!("minecraft:{}", n.trim_start_matches("minecraft:"))).ok().map(|i| (i.width(), i.height(), i.into_raw()));
+                let (skin, said) = aib_build::heads::paint(old.as_ref().filter(|_| a.keep), code, &mut find, Duration::from_secs(5))?;
+                s += &said;
+                let script = match old.as_ref().and_then(|h| h.script.clone()).filter(|_| a.keep) {
+                    Some(before) => format!("{before}\n{code}"),
+                    None => code.clone(),
+                };
+                Some(aib_build::heads::Head { skin, script: Some(script), value: None, from: "painted".into() })
+            } else if let Some(p) = &a.player {
+                Some(heads::from_player(p)?)
+            } else if let Some(v) = &a.value {
+                Some(heads::from_value(v, "a texture value".into())?)
+            } else if let Some(f) = &a.file {
+                Some(heads::from_file(f)?)
+            } else {
+                None
+            };
+            let made = new.is_some();
+            let mut h = new.or(old.clone()).with_context(|| format!("no head named \"{name}\"; send a script to paint it"))?;
+            // Painting the same thing again keeps what was published.
+            if let Some(o) = &old
+                && o.skin == h.skin
+            {
+                h.value = h.value.or(o.value.clone());
+            }
+            if a.publish && h.value.is_none() {
+                h.value = Some(heads::publish(&h)?);
+                s += "Published. It will show in the game from the next export.\n";
+            }
+            let p = app.project()?;
+            if old.as_ref() != Some(&h) {
+                p.heads.insert(name.clone(), h.clone());
+                p.save(&reg)?;
+            }
+            s += &format!("{name}: {}. {}", h.from, if h.value.is_some() { "It will look the same in the game." } else { "Not published, so exports show a default face. Publish it only when the user asks." });
+            if !made && let Some(code) = &h.script {
+                s += &format!("\nScript:\n{code}");
+            }
+            let views = a.views.filter(|v| !v.is_empty()).unwrap_or_else(|| ["orbit:30,25", "orbit:-150,25", "south", "top"].map(String::from).to_vec());
+            if views.len() > 4 {
+                bail!("ask for up to 4 views at once");
+            }
+            let all = app.project()?.heads.clone();
+            let img = heads::render(app, &all, &[&name], &views)?;
+            Ok(vec![ContentBlock::text(s), png(img)?])
+        })
+        .await
+    }
+
     #[tool(description = "Make a detailed model out of display entities by itself, before it goes in the build: furniture, vehicles, animals, statues, signs. Work in pixels on an empty grid, look at it from all sides, refine it, then put copies in the build with place_model(name, x, y, z, {rotate=90}) in a build script. Only for projects with display entities turned on. Read the guide's part on models first.")]
     async fn model(&self, Parameters(a): Parameters<ModelArgs>) -> CallToolResult {
         self.run(move |app| {
@@ -438,7 +544,7 @@ impl Server {
                     bail!("Models are made of display entities, which are off in this project. Turn them on with the project tool if the user asked for them.");
                 }
                 let t = Instant::now();
-                let (m, printed) = aib_build::model::make(&reg, &crate::prompts::kit(), &p.functions, &code, Duration::from_secs(20))?;
+                let (m, printed) = aib_build::model::make(&reg, &crate::prompts::kit(), &p.functions, &p.heads.keys().cloned().collect(), &code, Duration::from_secs(20))?;
                 if m.parts.is_empty() {
                     bail!("the script made no parts");
                 }
@@ -483,7 +589,7 @@ impl Server {
             let t = Instant::now();
             let plan = p.plan.as_ref().map(|l| l.build());
             let kit = format!("{}\n{}", crate::prompts::kit(), plan.as_ref().map_or(String::new(), |b| b.luau()) + &p.map.as_ref().map_or(String::new(), |m| m.luau()));
-            let mut setup = aib_build::Setup { heads: p.heads.clone(), models: p.models.clone(), limits: p.limits.clone(), kit, functions: p.functions.clone(), locks: p.locks.clone() };
+            let mut setup = aib_build::Setup { heads: p.heads.keys().cloned().collect(), models: p.models.clone(), limits: p.limits.clone(), kit, functions: p.functions.clone(), locks: p.locks.clone() };
             let mut saved = String::new();
             if !a.functions.is_empty() {
                 for (name, code) in &a.functions {
@@ -760,7 +866,7 @@ impl Server {
                 FileFormat::Schem => aib_build::export::Format::Schem,
                 FileFormat::Litematic => aib_build::export::Format::Litematic,
             };
-            let (path, origin, e) = crate::files::export(&reg, &world, &name, format, a.paste_from.map(IVec3::from), p.limits.version.as_deref(), a.folder.as_deref())?;
+            let (path, origin, e) = crate::files::export(&reg, &world, &p.heads, &name, format, a.paste_from.map(IVec3::from), p.limits.version.as_deref(), a.folder.as_deref())?;
             let breaking = crate::files::breaking(&reg, &world);
             let pieces: Vec<String> = world.pieces().into_iter().map(|p| p.0).collect();
             text(format!("Saved {}\n{}x{}x{}, {} blocks, {} entities. Pieces: {}. Pastes from {}.\n{}", path.display(), e.size.x, e.size.y, e.size.z, world.count(), e.entities, pieces.join(", "), at(origin), crate::files::how(&path, format, &e, breaking)))

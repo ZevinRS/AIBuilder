@@ -10,14 +10,15 @@ fn bare(code: &str) -> bool {
 }
 
 /// Makes each one available to scripts under its name.
-/// `wrap` may put something around each of them.
-pub fn load(lua: &Lua, functions: &Functions, wrap: impl Fn(Function) -> mlua::Result<Function>) -> anyhow::Result<()> {
+/// `wrap` may put something around each of them. `fixed` are the names they may not take; the ready-made
+/// parts can be replaced, so a part added later never breaks a project that has its own.
+pub fn load(lua: &Lua, functions: &Functions, fixed: &std::collections::HashSet<String>, wrap: impl Fn(Function) -> mlua::Result<Function>) -> anyhow::Result<()> {
     let g = lua.globals();
     for name in functions.keys() {
         if name.is_empty() || name.len() > 40 || name.starts_with(|c: char| c.is_ascii_digit()) || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             anyhow::bail!("\"{name}\" cannot be a function name; use letters, digits and _");
         }
-        if !g.get::<Value>(name.as_str()).is_ok_and(|v| v.is_nil()) {
+        if fixed.contains(name) {
             anyhow::bail!("{name} is built in already; save yours under another name");
         }
     }

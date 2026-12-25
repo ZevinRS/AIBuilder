@@ -19,7 +19,7 @@ use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods, UserData
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,7 +29,7 @@ const MAX_VOLUME: i64 = 400_000_000;
 /// What a project brings to its scripts.
 #[derive(Default, Clone)]
 pub struct Setup {
-    pub heads: HashMap<String, String>,
+    pub heads: BTreeSet<String>,
     pub models: BTreeMap<String, Model>,
     pub limits: Limits,
     /// Defines extra functions in the same language.
@@ -70,7 +70,7 @@ struct Ctx {
     limits: Limits,
     reg: Arc<Registry>,
     world: World,
-    heads: HashMap<String, String>,
+    heads: BTreeSet<String>,
     frames: Vec<Frame>,
     output: String,
     placed: u64,
@@ -587,8 +587,8 @@ pub fn run(reg: &Arc<Registry>, world: &World, setup: &Setup, code: &str, auto_c
 }
 
 /// Runs a script that makes a model, returning its parts and anything it printed.
-pub fn bench(reg: &Arc<Registry>, kit: &str, functions: &Functions, code: &str, limit: Duration) -> Result<(Vec<Part>, String)> {
-    let ctx = Rc::new(RefCell::new(Ctx { bench: Some(Bench::default()), ..Ctx::new(reg) }));
+pub fn bench(reg: &Arc<Registry>, kit: &str, functions: &Functions, heads: &BTreeSet<String>, code: &str, limit: Duration) -> Result<(Vec<Part>, String)> {
+    let ctx = Rc::new(RefCell::new(Ctx { bench: Some(Bench::default()), heads: heads.clone(), ..Ctx::new(reg) }));
     execute(&ctx, kit, functions, code, limit)?;
     let mut c = ctx.borrow_mut();
     if c.placed > 0 || c.extra[0] > 0 {
@@ -606,7 +606,7 @@ impl Ctx {
         Ctx {
             reg: reg.clone(),
             world: World::default(),
-            heads: HashMap::new(),
+            heads: BTreeSet::new(),
             limits: Limits::default(),
             models: BTreeMap::new(),
             bench: None,
@@ -656,13 +656,15 @@ fn leftovers(reg: &Registry, world: &World, swapped: &[(String, IVec3, IVec3)]) 
 }
 
 fn execute(ctx: &Shared, kit: &str, functions: &Functions, code: &str, limit: Duration) -> Result<()> {
+    let _known = crate::heads::allow(ctx.borrow().heads.clone());
     let lua = Lua::new();
     lua.set_memory_limit(1 << 30).ok();
     api(&lua, ctx).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let fixed = lua.globals().pairs::<Value, Value>().filter_map(|p| p.ok()?.0.as_string()?.to_str().ok().map(|s| s.to_string())).collect();
     lua.load(kit).set_name("=kit").exec().map_err(|e| anyhow::anyhow!("kit.luau has a mistake: {}", clean(&e.to_string())))?;
     let start = Instant::now();
     lua.set_interrupt(move |_| if start.elapsed() > limit { Err(mlua::Error::runtime(format!("stopped after {} seconds; use fill and shapes instead of looping over single blocks", limit.as_secs()))) } else { Ok(VmState::Continue) });
-    library::load(&lua, functions, |f| {
+    library::load(&lua, functions, &fixed, |f| {
         let c = ctx.clone();
         lua.create_function(move |_, args: MultiValue| object(&c, || f.call(args)))
     })?;
@@ -850,7 +852,7 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         let nbt = match &o {
             Some(o) => {
                 let c = c.borrow();
-                data::from_options(&c.reg, s, o, &|n| c.heads.get(n).cloned())?
+                data::from_options(&c.reg, s, o)?
             }
             None => None,
         };
