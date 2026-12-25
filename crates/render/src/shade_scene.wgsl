@@ -17,6 +17,7 @@ struct Out {
     @location(4) @interpolate(flat) origin: vec3<f32>,
     @location(5) @interpolate(flat) material: u32,
     @location(6) @interpolate(flat) mirrored: u32,
+    @location(7) @interpolate(flat) slot: vec3<f32>,
 }
 
 fn vertex(v: In) -> Out {
@@ -27,6 +28,7 @@ fn vertex(v: In) -> Out {
     // Undo the game's own shading.
     o.color = vec4<f32>(min(v.color.rgb / max(v.light.w, 0.02), vec3<f32>(1.0)), v.color.a);
     o.page = v.pos.w;
+    o.slot = slot_of(v.uv, v.pos.w, look.extra.x);
     o.material = u32(v.light.z * 255.0 + 0.5);
     o.mirrored = 0u;
     return o;
@@ -61,17 +63,6 @@ fn vs_sun(v: In) -> Out {
     return o;
 }
 
-fn sample_texel(uv: vec2<f32>, page: u32) -> vec4<f32> {
-    let px = 1.0 / look.extra.x;
-    let du = dpdx(uv);
-    let dv = dpdy(uv);
-    let size = max(sqrt(du * du + dv * dv), vec2<f32>(1e-9));
-    let t = uv / px;
-    let center = round(t) - 0.5;
-    let off = clamp((t - center - 0.5) * px / size + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
-    return textureSampleGrad(pages, samp, (center + off) * px, page, du, dv);
-}
-
 struct Surface {
     /// Colour as stored in textures, and emitted light.
     @location(0) color: vec4<f32>,
@@ -82,7 +73,7 @@ struct Surface {
 }
 
 fn surface(v: Out, see_through: bool) -> Surface {
-    var c = sample_texel(v.uv, v.page & 0xffu);
+    var c = sample_texel(v.uv, v.page, v.slot, look.extra.x);
     let n = cross(dpdx(v.local), dpdy(v.local));
     if ((v.page & 0x100u) != 0u && c.a < 0.5) { discard; }
     let kind = v.material & 15u;
@@ -113,14 +104,14 @@ fn fs_clear(v: Out) -> Surface { return surface(v, true); }
 
 @fragment
 fn fs_sun(v: Out) -> @location(0) vec4<f32> {
-    let c = sample_texel(v.uv, v.page & 0xffu);
+    let c = sample_texel(v.uv, v.page, v.slot, look.extra.x);
     if ((v.page & 0x100u) != 0u && c.a < 0.5) { discard; }
     return vec4<f32>(1.0);
 }
 // Light passing through coloured glass and water takes on their colour.
 @fragment
 fn fs_tint(v: Out) -> @location(0) vec4<f32> {
-    let c = sample_texel(v.uv, v.page & 0xffu);
+    let c = sample_texel(v.uv, v.page, v.slot, look.extra.x);
     let color = c.rgb * v.color.rgb;
     let strength = select(min(c.a * 1.4, 1.0), 0.35, (v.material & 15u) == 1u);
     return vec4<f32>(mix(vec3<f32>(1.0), color, strength), 1.0);

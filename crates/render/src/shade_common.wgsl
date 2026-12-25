@@ -19,6 +19,8 @@ struct Look {
     base: vec4<i32>,
     /// Atlas page size, reflection blur x and z, haze distance.
     extra: vec4<f32>,
+    /// Points of light on the studio floor: first x and z, distance apart, how many along each side.
+    ground: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> look: Look;
 

@@ -3,6 +3,7 @@ pub mod camera;
 mod fluid;
 pub mod gpu;
 pub mod light;
+mod live;
 pub mod mesh;
 pub mod shade;
 pub mod special;

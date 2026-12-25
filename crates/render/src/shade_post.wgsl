@@ -1,4 +1,3 @@
-@group(0) @binding(1) var<storage, read> total: array<vec4<f32>>;
 @group(0) @binding(2) var source: texture_2d<f32>;
 @group(0) @binding(3) var smooth_samp: sampler;
 
@@ -7,7 +6,7 @@ struct Full { @builtin(position) clip: vec4<f32>, @location(0) @interpolate(flat
 fn mean(p: vec2<i32>) -> vec4<f32> {
     let size = vec2<i32>(look.size.xy);
     let q = clamp(p, vec2<i32>(0), size - 1);
-    return total[u32(q.y * size.x + q.x)] / max(look.size.z, 1.0);
+    return pixel(q);
 }
 
 fn corner(i: u32) -> vec4<f32> { return vec4<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0); }

@@ -26,6 +26,7 @@ struct Out {
     @location(1) color: vec4<f32>,
     @location(2) light: vec2<f32>,
     @location(3) @interpolate(flat) page: u32,
+    @location(4) @interpolate(flat) slot: vec3<f32>,
 }
 
 @vertex
@@ -37,6 +38,7 @@ fn vs(v: In) -> Out {
     o.color = v.color;
     o.light = v.light.xy;
     o.page = v.pos.w;
+    o.slot = slot_of(v.uv, v.pos.w, frame.page);
     return o;
 }
 
@@ -54,21 +56,9 @@ fn lightmap(block: f32, sky: f32) -> vec3<f32> {
     return mix(c, c * ((1.0 - inv * inv * inv * inv) / top), frame.gamma);
 }
 
-// The game's crisp-pixel sampling: sharp texels with antialiased edges.
-fn sample_texel(uv: vec2<f32>, page: u32) -> vec4<f32> {
-    let px = 1.0 / frame.page;
-    let du = dpdx(uv);
-    let dv = dpdy(uv);
-    let size = max(sqrt(du * du + dv * dv), vec2<f32>(1e-9));
-    let t = uv / px;
-    let center = round(t) - 0.5;
-    let off = clamp((t - center - 0.5) * px / size + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
-    return textureSampleGrad(pages, samp, (center + off) * px, page, du, dv);
-}
-
 @fragment
 fn fs(v: Out) -> @location(0) vec4<f32> {
-    var c = sample_texel(v.uv, v.page & 0xffu);
+    var c = sample_texel(v.uv, v.page, v.slot, frame.page);
     if ((v.page & 0x100u) != 0u) {
         if (c.a < 0.5) { discard; }
         c.a = 1.0;

@@ -54,7 +54,9 @@ pub struct Quad {
 impl Mesh {
     pub fn push(&mut self, atlas: &Atlas, q: &Quad) {
         let s = atlas.sprite(q.sprite);
-        let page = s.page as u16 | if q.layer == Layer::Cutout { FLAG_CUTOUT } else { 0 };
+        // The shader needs the size of the square the sprite sits in, to stay inside it.
+        let slot = s.w.max(s.h).max(16).next_power_of_two().ilog2() as u16;
+        let page = s.page as u16 | slot << 9 | if q.layer == Layer::Cutout { FLAG_CUTOUT } else { 0 };
         let out = if q.layer == Layer::Translucent { &mut self.translucent } else { &mut self.opaque };
         for i in 0..4 {
             let p = pack(q.pos[i]);

@@ -4,7 +4,7 @@ use crate::state::{App, data_dir, raycast};
 use crate::view::{SKY, clip, outline};
 use aib_core::{IVec3, StateId, World};
 use aib_render::gpu::Target;
-use aib_render::{Camera, Look, Renderer, camera::Projection, shade::Canvas};
+use aib_render::{Camera, Look, Renderer, camera::Projection};
 use anyhow::{Context as _, Result, anyhow};
 use eframe::egui::{self, Color32, Key, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::{Mat4, Vec3};
@@ -154,7 +154,8 @@ struct Viewer {
     drawn: Option<(Mat4, u32, u32, bool, Option<Look>)>,
     /// Shader mode, when it is on.
     look: Option<Look>,
-    canvas: Option<Canvas>,
+    /// Shader mode is still working out its light.
+    settling: bool,
     selected: Option<(IVec3, StateId)>,
     screenshot: Option<PathBuf>,
     frames: u32,
@@ -419,7 +420,7 @@ impl Viewer {
         let scale = (ui.ctx().pixels_per_point() * if look.is_some() { 1.0 } else { 2.0 }).min(8192.0 / rect.width().max(rect.height()).max(1.0));
         let (w, h) = (((rect.width() * scale) as u32).max(2), ((rect.height() * scale) as u32).max(2));
         let state = frame.wgpu_render_state().context("the window has no graphics device")?;
-        let gpu = self.gpu.lock().unwrap();
+        let mut gpu = self.gpu.lock().unwrap();
         if self.target.as_ref().is_none_or(|(t, _)| (t.width, t.height) != (w, h)) {
             let t = gpu.target(w, h);
             let view = t.color.create_view(&Default::default());
@@ -438,18 +439,16 @@ impl Viewer {
         let now = Some((m, w, h, self.fullbright, look));
         let camera = Camera { eye: self.pivot + Camera::back(self.yaw, self.pitch) * self.distance, target: self.pivot, up: Camera::up(self.yaw, self.pitch), projection: Projection::Perspective { fov: FOV } };
         if let Some(look) = look {
-            if self.canvas.as_ref().is_none_or(|c| (c.width, c.height) != (w, h)) {
-                self.canvas = Some(gpu.canvas(w, h));
-            }
-            let canvas = self.canvas.as_mut().unwrap();
-            if self.drawn != now {
-                canvas.reset();
-            }
-            // Starts grainy and clears up while the view is still.
-            if canvas.samples < 400 {
-                gpu.trace(canvas, &camera, &look, 6)?;
-                gpu.develop(canvas, target)?;
-                ui.ctx().request_repaint();
+            if self.drawn != now || self.settling {
+                let start = std::time::Instant::now();
+                self.settling = gpu.draw_live(&camera, &look, target)?;
+                if self.settling {
+                    ui.ctx().request_repaint();
+                }
+                if self.screenshot.is_some() {
+                    gpu.device.poll(eframe::wgpu::PollType::wait_indefinitely())?;
+                    eprintln!("shader frame {w}x{h}: {:.1} ms{}", start.elapsed().as_secs_f32() * 1000.0, if self.settling { ", settling" } else { "" });
+                }
             }
         } else if self.drawn != now {
             gpu.draw(&camera, target, SKY, self.fullbright)?;
@@ -554,8 +553,23 @@ impl Viewer {
             170 => save(path.with_extension("cut.png")),
             174 | 188 | 205 => eprintln!("height {}", self.pivot.y),
             212 => save(path.with_extension("bright.png")),
+            // Turning all the way round shows what a moving view costs.
+            301..=330 => self.yaw += 12.0,
             340 => save(path.with_extension("sunny.png")),
-            380 => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            350 => self.distance *= 3.0,
+            360 => save(path.with_extension("far.png")),
+            362 => self.look = None,
+            372 => save(path.with_extension("far_game.png")),
+            380 => {
+                self.distance /= 3.0;
+                self.look = Some(Look { studio: true, sun: [-35.0, 40.0] });
+            }
+            400 => save(path.with_extension("studio.png")),
+            402 => self.look = Some(Look { studio: false, sun: [-35.0, -30.0] }),
+            422 => save(path.with_extension("night.png")),
+            424 => self.look = Some(Look { studio: false, sun: [60.0, 8.0] }),
+            444 => save(path.with_extension("golden.png")),
+            460 => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             _ => {}
         }
     }
@@ -616,7 +630,7 @@ pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
                 fullbright: false,
                 drawn: None,
                 look: None,
-                canvas: None,
+                settling: false,
                 selected: None,
                 screenshot,
                 frames: 0,
