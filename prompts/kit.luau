@@ -296,7 +296,7 @@ end
 function spire(t)
 	local o = options("spire", t, {
 		x = REQUIRED, y = REQUIRED, z = REQUIRED, r = REQUIRED, block = REQUIRED,
-		height = "", trim = "", sides = "round", shape = "flare", overhang = 1, finial = "lightning_rod",
+		height = "", trim = "", sides = "round", shape = "flare", overhang = 1, finial = exists("waxed_lightning_rod") and "waxed_lightning_rod" or "lightning_rod",
 	})
 	local curve = profile(o.shape, "spire")
 	local reach = o.r + o.overhang + 0.5
@@ -327,6 +327,10 @@ function spire(t)
 	local x, z = floor(o.x), floor(o.z)
 	local y = ceil(tops[x][z])
 	if o.finial then
+		-- A slab would leave a gap under the tip.
+		if tops[x][z] % 1 ~= 0 then
+			set(x, y - 1, z, main(x, y - 1, z).full)
+		end
 		for _, block in type(o.finial) == "table" and o.finial or { o.finial } do
 			set(x, y, z, block)
 			y += 1

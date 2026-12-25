@@ -1,6 +1,6 @@
 //! The MCP tools.
 use crate::state::App;
-use crate::{catalog, inside, notes, references, view};
+use crate::{catalog, checks, inside, notes, references, view};
 use aib_build::{Project, loose};
 use aib_core::IVec3;
 use aib_core::world::iter_box;
@@ -65,6 +65,8 @@ struct RenderArgs {
     views: Option<Vec<String>>,
     /// Picture every floor inside the build instead of the views: a plan from straight above cut at head height, an angled view with the ceiling off, and from standing height. Also lists openings in floors. Combine with region to pick out one part of a large build.
     inside: Option<bool>,
+    /// Close views of the most detailed spots all over the build instead of the views, nine to a page, most detailed first. Give the page number, from 1. Flaws hidden in wide pictures show up here, so go through the pages in the final review.
+    tour: Option<usize>,
     /// Names of pieces to leave out, such as ["island"].
     hide: Option<Vec<String>>,
     /// Show only this box: [x1,y1,z1,x2,y2,z2].
@@ -321,7 +323,9 @@ impl Server {
                 bail!("Nothing was placed, because this project rules out some of the blocks. {}. Swap those and keep the design as ambitious as it was.", bad.join("; "));
             }
             let changed = !o.world.changed_sections(&p.world).is_empty();
-            let loose = loose::find(&reg, &o.world, Some(&before));
+            let found = checks::find(&reg, &app.assets.models, &o.world, Some(&before));
+            let loose = found.loose.clone();
+            let p = app.project()?;
             if p.limits.stable && loose.iter().any(|l| l.breaks) {
                 let l: Vec<_> = loose.into_iter().filter(|l| l.breaks).collect();
                 bail!("Nothing was placed, because this project is update safe and these would break, fall or change:\n{}\nGive them proper support, or find another way to get the same look.{}", loose::lines(&l).join("\n"), hold(&reg, &o.world, &l, p.limits.survival));
@@ -367,13 +371,19 @@ impl Server {
             let views = a.render.unwrap_or_else(|| if changed { vec!["iso".into(), "northwest".into()] } else { vec![] });
             if !views.is_empty() {
                 // The blocks are already placed, so a failed picture must not look like a failed build.
-                match picture(app, RenderArgs { views: Some(views), inside: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
+                match picture(app, RenderArgs { views: Some(views), inside: None, tour: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
                     Ok(p) => out.extend(p),
                     Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
                 }
                 match interior(app, o.bounds, Some(&before)) {
                     Ok(p) => out.extend(p),
                     Err(e) => out.push(ContentBlock::text(format!("No interior picture: {e:#}"))),
+                }
+                if changed {
+                    match closer(app, &found, &before) {
+                        Ok(p) => out.extend(p),
+                        Err(e) => out.push(ContentBlock::text(format!("No close-ups: {e:#}"))),
+                    }
                 }
             }
             Ok(out)
@@ -398,8 +408,14 @@ impl Server {
             let world = app.project()?.world.clone();
             let reg = &app.assets.registry;
             if a.loose == Some(true) {
-                let l = loose::find(reg, &world, None);
-                return text(if l.is_empty() { "Nothing would break, fall or change when it updates, and nothing looks like a slip.".into() } else { loose::lines(&l).join("\n") });
+                let found = checks::find(reg, &app.assets.models, &world, None);
+                if found.loose.is_empty() {
+                    return text("Nothing would break, fall or change when it updates, and nothing looks like a slip.");
+                }
+                let spots = checks::flagged(reg, &world, &found, 9);
+                let mut out = vec![ContentBlock::text(loose::lines(&found.loose).join("\n"))];
+                out.push(png(view::closeups(app, &world, &spots)?)?);
+                return Ok(out);
             }
             if let Some(p) = a.at {
                 return text(match world.piece_at(p.into()) {
@@ -563,7 +579,7 @@ impl Server {
                 out.push(ContentBlock::text(format!("Outside this project's settings: {}", bad.join("; "))));
             }
             out.extend(status(app)?);
-            match picture(app, RenderArgs { views: None, inside: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
+            match picture(app, RenderArgs { views: None, inside: None, tour: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
                 Ok(p) => out.extend(p),
                 Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
             }
@@ -651,8 +667,10 @@ fn status(app: &mut App) -> Reply {
     let reg = app.assets.registry.clone();
     let p = app.project()?;
     let mode = p.limits.describe();
-    let n: usize = loose::find(&reg, &p.world, None).iter().map(|l| l.places.len()).sum();
+    let world = p.world.clone();
+    let n: usize = checks::find(&reg, &app.assets.models, &world, None).loose.iter().map(|l| l.places.len()).sum();
     let loose = if n > 0 { format!("\n{n} blocks would break when they update, or look like slips; inspect with loose=true lists them.") } else { String::new() };
+    let p = app.project()?;
     let pieces = p.world.pieces();
     let pieces = if pieces.len() < 2 { String::new() } else { format!("\nPieces: {}", pieces.iter().map(|(n, b, e)| format!("{n} ({b} blocks{})", if *e > 0 { format!(", {e} entities") } else { String::new() })).collect::<Vec<_>>().join(", ")) };
     text(match p.world.bounds() {
@@ -701,6 +719,24 @@ fn interior(app: &mut App, area: Option<(IVec3, IVec3)>, before: Option<&aib_cor
     Ok(out)
 }
 
+/// Close-ups of what an edit got wrong, then of the finest detail it added.
+fn closer(app: &mut App, found: &checks::Found, before: &aib_core::World) -> Reply {
+    let world = app.project()?.world.clone();
+    let reg = app.assets.registry.clone();
+    let mut spots = checks::flagged(&reg, &world, found, 6);
+    let room = 6 - spots.len();
+    let near = |s: &checks::Spot, all: &[checks::Spot]| all.iter().any(|o| o.area.0.distance_squared(s.area.0) < 25);
+    let more: Vec<_> = checks::detailed(&reg, &world, Some(before), 8).into_iter().filter(|s| !near(s, &spots)).take(room).collect();
+    spots.extend(more);
+    if spots.is_empty() {
+        return Ok(vec![]);
+    }
+    let marked = spots.iter().any(|s| s.flagged);
+    let mut out = vec![ContentBlock::text(if marked { "Close-ups, with likely mistakes outlined in red:" } else { "Close-ups of the new detail:" })];
+    out.push(png(view::closeups(app, &world, &spots)?)?);
+    Ok(out)
+}
+
 fn png(img: image::RgbaImage) -> Result<ContentBlock> {
     let mut png = vec![];
     image::DynamicImage::ImageRgba8(img).to_rgb8().write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
@@ -711,6 +747,20 @@ fn picture(app: &mut App, a: RenderArgs) -> Reply {
     if a.inside == Some(true) {
         let out = interior(app, a.region.map(corners), None)?;
         return if out.is_empty() { text("No enclosed floors found. Use cut or an eye view to look inside.") } else { Ok(out) };
+    }
+    if let Some(page) = a.tour {
+        let hidden = piece_numbers(&app.project()?.world, &a.hide.unwrap_or_default())?;
+        let mut world = app.project()?.world.without(|p| hidden.contains(&p));
+        if let Some((lo, hi)) = a.region.map(corners) {
+            world = view::clip(&world, lo, hi);
+        }
+        let spots = checks::detailed(&app.assets.registry, &world, None, 10);
+        let pages = spots.len().div_ceil(9);
+        if page == 0 || page > pages {
+            bail!("the tour has {pages} pages");
+        }
+        let img = view::closeups(app, &world, &spots[(page - 1) * 9..(page * 9).min(spots.len())])?;
+        return Ok(vec![ContentBlock::text(format!("Tour page {page} of {pages}.")), png(img)?]);
     }
     let views = a.views.filter(|v| !v.is_empty()).unwrap_or_else(|| vec!["iso".into(), "northwest".into()]);
     if views.len() > 6 {

@@ -49,7 +49,7 @@ impl Shapes {
     }
 }
 
-fn solids(reg: &Registry, models: &aib_assets::BlockModels, s: StateId) -> Vec<Solid> {
+pub fn solids(reg: &Registry, models: &aib_assets::BlockModels, s: StateId) -> Vec<Solid> {
     let (info, b) = (reg.info(s), reg.block(s));
     if !info.blocks_motion || ["DoorBlock", "FenceGateBlock", "LadderBlock", "ScaffoldingBlock"].iter().any(|c| b.is(c)) {
         return vec![];
@@ -81,7 +81,7 @@ fn solids(reg: &Registry, models: &aib_assets::BlockModels, s: StateId) -> Vec<S
     if out.is_empty() { full } else { out }
 }
 
-fn stairs(reg: &Registry, s: StateId) -> Vec<Solid> {
+pub fn stairs(reg: &Registry, s: StateId) -> Vec<Solid> {
     let get = |p| reg.get(s, p).unwrap_or("");
     let top = get("half") == "top";
     let (slab, step) = if top { (0.5, 0.0) } else { (0.0, 0.5) };

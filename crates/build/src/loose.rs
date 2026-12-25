@@ -1,13 +1,10 @@
-//! Finds blocks that would break, fall or change as soon as they update, and bits left floating.
+//! Finds blocks that would break, fall or change as soon as they update, and some that look like slips.
 use aib_core::support::{self, Trouble};
 use aib_core::world::local_pos;
 use aib_core::{Dir, IVec3, Registry, StateId, World};
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
-
-/// Groups this small that touch nothing are taken for leftovers.
-const LEFTOVER: usize = 6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Loose {
@@ -18,12 +15,12 @@ pub struct Loose {
     pub places: Vec<IVec3>,
 }
 
-fn wet(reg: &Registry, s: StateId) -> bool {
+pub fn wet(reg: &Registry, s: StateId) -> bool {
     reg.block(s).short() == "water" || reg.get(s, "waterlogged") == Some("true")
 }
 
 /// What is wrong with the block at a position, if anything.
-fn trouble(reg: &Registry, world: &World, p: IVec3) -> Option<String> {
+pub fn trouble(reg: &Registry, world: &World, p: IVec3) -> Option<String> {
     let s = world.get(p);
     let b = reg.block(s);
     let at = |d: Dir| world.get(p + d.offset());
@@ -81,6 +78,9 @@ fn material(name: &str) -> &str {
 fn slip(reg: &Registry, world: &World, p: IVec3) -> Option<String> {
     let s = world.get(p);
     let b = reg.block(s);
+    if crate::connect::soaked(reg, world, p).is_some() {
+        return Some(format!("{} holding an air pocket in water; use waterlogged=true", b.short()));
+    }
     let get = |q: IVec3| world.get(q);
     if b.is("IronBarsBlock") {
         let on = |d: Dir| reg.get(s, d.name()) == Some("true");
@@ -118,32 +118,10 @@ fn slip(reg: &Registry, world: &World, p: IVec3) -> Option<String> {
     None
 }
 
-fn counts(reg: &Registry, s: StateId) -> bool {
+/// Whether a block is part of what was built, rather than water, fire and the like.
+pub fn counts(reg: &Registry, s: StateId) -> bool {
     let i = reg.info(s);
     !i.air && !matches!(reg.block(s).short(), "water" | "lava" | "light" | "barrier" | "structure_void" | "fire" | "soul_fire" | "bubble_column")
-}
-
-/// The small group a block belongs to, if it touches nothing else, not even at a corner. A barrier
-/// beside it means someone put it there on purpose.
-fn leftover(reg: &Registry, world: &World, p: IVec3) -> Option<Vec<IVec3>> {
-    let mut group = vec![p];
-    let mut i = 0;
-    while i < group.len() {
-        for d in aib_core::world::iter_box(-IVec3::ONE, IVec3::ONE) {
-            let q = group[i] + d;
-            if d.abs().element_sum() == 1 && reg.block(world.get(q)).short() == "barrier" {
-                return None;
-            }
-            if !group.contains(&q) && counts(reg, world.get(q)) {
-                if group.len() == LEFTOVER {
-                    return None;
-                }
-                group.push(q);
-            }
-        }
-        i += 1;
-    }
-    Some(group)
 }
 
 /// Everything loose in `world`. With `before`, only what was not already so.
@@ -156,7 +134,6 @@ pub fn find(reg: &Registry, world: &World, before: Option<&World>) -> Vec<Loose>
         Some(b) => world.changed_sections(b).into_iter().flat_map(|k| Dir::ALL.map(|d| k + d.offset()).into_iter().chain([k])).collect::<FxHashSet<_>>().into_iter().collect(),
         None => world.sections().map(|(k, _)| k).collect(),
     };
-    let alone = world.count() <= LEFTOVER;
     let mut found: Vec<(String, bool, IVec3)> = keys
         .par_iter()
         .filter_map(|k| Some((k, world.section(*k)?)))
@@ -175,13 +152,6 @@ pub fn find(reg: &Registry, world: &World, before: Option<&World>) -> Vec<Loose>
                 } else if let Some(what) = slip(reg, world, p) {
                     if before.is_none_or(|b| slip(reg, b, p).as_ref() != Some(&what)) {
                         out.push((what, false, p));
-                    }
-                } else if !alone && counts(reg, s) {
-                    let Some(group) = leftover(reg, world, p) else { continue };
-                    let first = group.iter().min_by_key(|q| (q.y, q.z, q.x)) == Some(&p);
-                    if first && !group.iter().any(|q| trouble(reg, world, *q).is_some()) && before.is_none_or(|b| b.get(p) != s || leftover(reg, b, p).is_none()) {
-                        let more = group.len() - 1;
-                        out.push((format!("{}{} touching nothing", reg.block(s).short(), if more > 0 { format!(" and {more} more") } else { String::new() }), false, p));
                     }
                 }
             }
@@ -286,7 +256,6 @@ mod tests {
                 ("oak_door missing its other half", true),
                 ("oak_leaves that will decay; use persistent=true", true),
                 ("oak_log showing through mangrove_stairs", false),
-                ("oak_planks and 1 more touching nothing", false),
                 ("poppy on stone", true),
                 ("sand with nothing under it, so it falls", true),
                 ("tube_coral_block out of water, so it dies", true),

@@ -39,7 +39,7 @@ Check work in the normal style: it is exact, and dramatic light hides mistakes. 
 ## Ready-made parts
 Each takes a table; only the options shown before `|` are required. Use them for the bulk of the shape, then add your own detail. A material is any family name such as `"dark_oak"` or `"stone_brick"`, or a mix such as `{dark_oak=3, spruce=1}`; stairs and slabs are found for you.
 - `curved_roof{x1,x2,z1,z2,y,block | trim, gable, height, overhang=2, ends=1, ridge="x"|"z", ribs=3, shape="flare"|"swell"|"straight"}` steep near the ridge and shallow at the eaves. `y` is the top row of the walls. `trim` frames the gable ends and ridge. Returns the y of the ridge.
-- `spire{x,y,z,r,block | height, trim, sides="round"|"square"|"octagon", overhang=1, shape, finial={"stone_brick_wall","lightning_rod"}}` for towers and turrets. `y` is the top row of the walls. Returns the y of the tip.
+- `spire{x,y,z,r,block | height, trim, sides="round"|"square"|"octagon", overhang=1, shape, finial={"stone_brick_wall","waxed_lightning_rod"}}` for towers and turrets. `y` is the top row of the walls. Returns the y of the tip.
 - `surface{x1,x2,z1,z2,block,height=function(x,z) return y end | thickness=1}` turns any height formula into stairs and slabs: hills, domed or sagging roofs, tents. Halves give slabs, nil leaves a gap. `block` may be a function of x,z for patterns.
 - `awning{x1,x2,z1,z2,y,facing | colors={"mangrove","birch"}, stripe=1, drop, hem=true, post, ground}` slopes from `y` at the wall towards `facing`.
 - `canopy{x1,x2,z1,z2,y | height=4, colors, stripe=2, sag, lift, post="spruce_fence"}` cloth on four posts standing at `y`.
@@ -56,6 +56,8 @@ Each takes a table; only the options shown before `|` are required. Use them for
 Name the parts of a build the user may want without the rest. They can hide pieces in the viewer and leave them out of exports.
 - `piece(name, function() ... end)` everything placed inside belongs to that piece. `piece(name)` alone lasts for the rest of the script. Each script starts in `main`.
 - `to_piece(x1,y1,z1,x2,y2,z2,name,[{only="grass_block,dirt"}])` moves what is already built.
+
+Blocks placed in or under water fill with it as in the game, so stairs and slabs leave no air pockets. Write `waterlogged=false` on one that should stay dry.
 
 Put the ground a build is displayed on in `island`, with loose terrain, ponds and wild trees. Paths, gardens and yards that belong to the design get their own pieces, such as `garden`. The build must be complete without the island: foundations, floors and steps stay in `main`. Check with `hide=["island"]` in the render tool.
 

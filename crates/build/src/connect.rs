@@ -76,6 +76,64 @@ pub fn resolve(reg: &Registry, before: &World, world: &mut World, pins: &FxHashS
     changed
 }
 
+/// The state of a block that water would fill if it were placed in the game, where it would not run
+/// out the other side.
+pub fn soaked(reg: &Registry, w: &World, p: IVec3) -> Option<StateId> {
+    let s = w.get(p);
+    if reg.get(s, "waterlogged") != Some("false") || matches!(reg.block(s).short(), "barrier" | "light") {
+        return None;
+    }
+    let open = |s: StateId, d: Dir| reg.face_masks[reg.info(s).faces[d as usize] as usize].iter().any(|m| *m as u64 != u64::MAX);
+    let source = |s: StateId| reg.get(s, "waterlogged") == Some("true") || reg.block(s).short() == "water" && reg.get(s, "level") == Some("0");
+    let mut sides = 0;
+    let mut under = false;
+    for d in Dir::ALL.into_iter().filter(|d| open(s, *d)) {
+        let n = w.get(p + d.offset());
+        if source(n) && open(n, d.opposite()) {
+            match d {
+                Dir::Up => under = true,
+                Dir::Down => {}
+                _ => sides += 1,
+            }
+        } else if d != Dir::Up && reg.info(n).fluid.is_none() && reg.get(n, "waterlogged").is_none() && !reg.info(n).blocks_motion {
+            return None;
+        }
+    }
+    // Slabs and trapdoors at the water's edge are often a deck, meant to stay dry.
+    let flat = reg.block(s).is("SlabBlock") || reg.block(s).is("TrapDoorBlock");
+    (under || sides >= if flat { 2 } else { 1 }).then(|| reg.with(s, "waterlogged", "true")).flatten()
+}
+
+/// Fills changed blocks with the water around them, except those in `dry`.
+pub fn soak(reg: &Registry, before: &World, world: &mut World, dry: &FxHashSet<IVec3>) -> usize {
+    let mut todo = vec![];
+    for key in world.changed_sections(before) {
+        let (old, new) = (before.section(key), world.section(key));
+        for i in 0..4096 {
+            let (a, b) = (old.map_or(StateId::AIR, |s| s.get(i)), new.map_or(StateId::AIR, |s| s.get(i)));
+            if a != b && b != StateId::AIR {
+                let p = key * SIZE + local_pos(i);
+                todo.push(p);
+                if reg.info(b).fluid.is_some() {
+                    todo.extend(Dir::ALL.map(|d| p + d.offset()));
+                }
+            }
+        }
+    }
+    let mut n = 0;
+    while let Some(p) = todo.pop() {
+        if dry.contains(&p) {
+            continue;
+        }
+        if let Some(s) = soaked(reg, world, p) {
+            world.update(p, s);
+            n += 1;
+            todo.extend(Dir::ALL.map(|d| p + d.offset()));
+        }
+    }
+    n
+}
+
 /// Solid-looking blocks that fences and panes still refuse to join.
 fn never_joins(b: &Block) -> bool {
     b.is("LeavesBlock") || b.is("ShulkerBoxBlock") || matches!(b.short(), "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin")

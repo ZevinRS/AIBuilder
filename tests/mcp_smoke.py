@@ -83,7 +83,7 @@ call("notes", action="add", scope="general", text="No diorite")
 call("notes", action="add", scope="project", text="Desert theme")
 call("notes", fails=True, action="remove", scope="general", text="marble")
 assert "No diorite" not in call("build", script="set(0,20,0,'stone')", image="auto")
-assert call.pictures == 1, "builds picture themselves"
+assert call.pictures == 2, "builds picture themselves"
 call("build", script="set(0,20,0,'dirt')", render=[])
 assert call.pictures == 0
 with open(os.path.join(data.name, "style.md"), "a") as f:
@@ -177,6 +177,16 @@ r = str(call("build", script='set(6,20,1,"lantern[hanging=true]") set(6,21,1,"ba
 assert "Did you mean" not in r, r
 call("project", action="status", survival=True)
 assert "invisible barrier" not in call("build", script='set(9,20,1,"lantern[hanging=true]")', fails=True)
+call("project", action="create", name="closer")
+r = call("build", image="closeups", script='''fill(0,0,0,12,0,12,"stone") fill(2,-1,2,6,0,6,"stone") fill(3,0,3,5,0,5,"water") set(3,0,3,"stone_brick_stairs") set(5,0,5,"oak_slab[waterlogged=false]")
+fill(8,4,4,11,4,4,"white_wool") fill(8,2,7,11,2,7,"spruce_trapdoor[open=true,facing=south]") fill(8,1,4,8,2,4,"oak_fence")
+fill(1,1,9,1,2,9,"stone") set(1,2,10,"red_wall_banner[facing=south]") set(1,2,11,"stone")''')
+for s in ("4 spruce_trapdoor touching nothing", "oak_fence post ending short of white_wool", "red_wall_banner facing straight into stone", "oak_slab holding an air pocket", "outlined in red"):
+    assert s in r, (s, r)
+assert "waterlogged=true" in call("inspect", at=[3, 0, 3])
+assert "4 spruce_trapdoor" in call("inspect", loose=True, image="loose")
+assert "Tour page 1 of" in call("render", tour=1, image="tour")
+call("render", tour=99, fails=True)
 p.stdin.close()
 p.wait(10)
 os._exit(0)

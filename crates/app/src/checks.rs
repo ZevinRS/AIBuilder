@@ -1,0 +1,529 @@
+//! Mistakes that only show once the real shapes of blocks are known: parts that float, posts that
+//! stop short, and banners hanging into something. Also picks the spots worth a closer look.
+use aib_build::loose::{self, Loose};
+use aib_core::world::iter_box;
+use aib_core::{Dir, IVec3, Registry, StateId, World};
+use glam::Vec3;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+type Part = (Vec3, Vec3);
+type Area = (IVec3, IVec3);
+
+/// Larger parts that float are taken to be meant, such as a second island.
+const FLOATING: usize = 600;
+/// Ladders and vines sit this far off the wall they hang on.
+const NEAR: f32 = 0.07;
+
+#[derive(Default)]
+pub struct Found {
+    pub loose: Vec<Loose>,
+    /// How far the thing at a place reaches, where it is more than one block.
+    pub reach: FxHashMap<IVec3, Area>,
+}
+
+/// The boxes each block state is made of.
+struct Parts<'a> {
+    reg: &'a Registry,
+    models: &'a aib_assets::BlockModels,
+    known: FxHashMap<StateId, Vec<Part>>,
+    touching: FxHashMap<(StateId, StateId, IVec3), bool>,
+}
+
+impl Parts<'_> {
+    fn of(&mut self, s: StateId) -> &[Part] {
+        let (reg, models) = (self.reg, self.models);
+        self.known.entry(s).or_insert_with(|| {
+            let full = vec![(Vec3::ZERO, Vec3::ONE)];
+            if reg.info(s).full_cube {
+                return full;
+            }
+            if reg.block(s).is("StairBlock") {
+                return crate::walk::stairs(reg, s);
+            }
+            let parts: Vec<Part> = models
+                .get(s)
+                .iter()
+                .filter_map(|part| part.first()?.1.quads.iter().flat_map(|q| q.pos).fold(None, |e: Option<Part>, v| Some(e.map_or((v, v), |(a, b)| (a.min(v), b.max(v))))))
+                .collect();
+            if parts.is_empty() { full } else { parts }
+        })
+    }
+
+    fn touch(&mut self, a: StateId, b: StateId, d: IVec3) -> bool {
+        if self.reg.info(a).full_cube && self.reg.info(b).full_cube {
+            return true;
+        }
+        if let Some(t) = self.touching.get(&(a, b, d)) {
+            return *t;
+        }
+        let other = self.of(b).to_vec();
+        let t = self.of(a).iter().any(|(al, ah)| other.iter().any(|(bl, bh)| (*bl + d.as_vec3() - NEAR).cmple(*ah).all() && (*bh + d.as_vec3() + NEAR).cmpge(*al).all()));
+        self.touching.insert((a, b, d), t);
+        t
+    }
+
+    fn lowest(&mut self, s: StateId) -> f32 {
+        self.of(s).iter().map(|p| p.0.y).fold(1.0, f32::min)
+    }
+}
+
+/// Everything loose or misplaced. With `before`, only what an edit brought about.
+pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, before: Option<&World>) -> Found {
+    let mut out = Found { loose: loose::find(reg, world, before), reach: FxHashMap::default() };
+    let mut parts = Parts { reg, models, known: FxHashMap::default(), touching: FxHashMap::default() };
+    let mut more: Vec<(String, IVec3)> = vec![];
+    floating(&mut parts, world, before, &mut more, &mut out.reach);
+    let keys: Vec<IVec3> = match before {
+        Some(b) => world.changed_sections(b).into_iter().flat_map(|k| Dir::ALL.map(|d| k + d.offset()).into_iter().chain([k])).collect::<FxHashSet<_>>().into_iter().collect(),
+        None => world.sections().map(|(k, _)| k).collect(),
+    };
+    for k in keys {
+        let Some(sec) = world.section(k) else { continue };
+        for i in 0..4096 {
+            if sec.get(i) == StateId::AIR {
+                continue;
+            }
+            let p = k * 16 + aib_core::world::local_pos(i);
+            for what in [short_post(&mut parts, world, p), hung_wrong(&mut parts, world, p)].into_iter().flatten() {
+                let news = |b: &World| iter_box(p - IVec3::ONE, p + IVec3::new(1, 2, 1)).any(|q| b.get(q) != world.get(q)) && short_post(&mut parts, b, p).or_else(|| hung_wrong(&mut parts, b, p)).as_ref() != Some(&what);
+                if before.is_none_or(news) {
+                    more.push((what, p));
+                }
+            }
+        }
+    }
+    dead_ends(reg, models, world, before, &mut more);
+    more.sort_by_key(|(_, p)| (p.y, p.z, p.x));
+    for (what, p) in more {
+        match out.loose.iter_mut().find(|l| !l.breaks && l.what == what) {
+            Some(l) => l.places.push(p),
+            None => out.loose.push(Loose { what, breaks: false, places: vec![p] }),
+        }
+    }
+    out
+}
+
+/// Parts of the build that touch neither the rest of it nor its lowest layer.
+fn floating(parts: &mut Parts, world: &World, before: Option<&World>, out: &mut Vec<(String, IVec3)>, reach: &mut FxHashMap<IVec3, Area>) {
+    let reg = parts.reg;
+    let Some((low, _)) = world.bounds() else { return };
+    let mut blocks: Vec<(IVec3, StateId)> = Vec::with_capacity(world.count());
+    for (k, sec) in world.sections() {
+        blocks.extend((0..4096).filter(|i| loose::counts(reg, sec.get(*i))).map(|i| (k * 16 + aib_core::world::local_pos(i), sec.get(i))));
+    }
+    let index: FxHashMap<IVec3, u32> = blocks.iter().enumerate().map(|(i, b)| (b.0, i as u32)).collect();
+    let mut up: Vec<u32> = (0..blocks.len() as u32).collect();
+    fn root(up: &mut [u32], mut i: u32) -> u32 {
+        while up[i as usize] != i {
+            up[i as usize] = up[up[i as usize] as usize];
+            i = up[i as usize];
+        }
+        i
+    }
+    // Half of the neighbours, since the other half look back.
+    let ahead: Vec<IVec3> = iter_box(-IVec3::ONE, IVec3::ONE).filter(|d| (d.y, d.z, d.x) > (0, 0, 0)).collect();
+    for (i, &(p, s)) in blocks.iter().enumerate() {
+        for d in &ahead {
+            let Some(&j) = index.get(&(p + *d)) else { continue };
+            let (a, b) = (root(&mut up, i as u32), root(&mut up, j));
+            if a != b && parts.touch(s, blocks[j as usize].1, *d) {
+                up[a as usize] = b;
+            }
+        }
+    }
+    let mut size = vec![0u32; blocks.len()];
+    for i in 0..blocks.len() as u32 {
+        size[root(&mut up, i) as usize] += 1;
+    }
+    let Some(largest) = (0..size.len()).max_by_key(|i| size[*i]) else { return };
+    let mut groups: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
+    for i in 0..blocks.len() {
+        let r = root(&mut up, i as u32);
+        if r as usize != largest && size[r as usize] as usize <= FLOATING {
+            groups.entry(r).or_default().push(i);
+        }
+    }
+    let displays: Vec<IVec3> = world.entities().filter(|e| e.kind.ends_with("_display")).map(|e| e.cell()).collect();
+    for g in groups.into_values() {
+        let cells: Vec<(IVec3, StateId)> = g.iter().map(|i| blocks[*i]).collect();
+        let (lo, hi) = cells.iter().fold((cells[0].0, cells[0].0), |(a, b), c| (a.min(c.0), b.max(c.0)));
+        let held = |p: IVec3| Dir::ALL.into_iter().any(|d| reg.block(world.get(p + d.offset())).short() == "barrier") || loose::wet(reg, world.get(p - IVec3::Y));
+        let changed = |b: &World| cells.iter().any(|c| iter_box(c.0 - 1, c.0 + 1).any(|q| b.get(q) != world.get(q)));
+        if lo.y == low.y
+            || displays.iter().any(|d| d.cmpge(lo - 1).all() && d.cmple(hi + 1).all())
+            || !before.is_none_or(changed)
+            || cells.iter().any(|c| held(c.0) || loose::trouble(reg, world, c.0).is_some())
+        {
+            continue;
+        }
+        let mut kinds: FxHashMap<&str, usize> = FxHashMap::default();
+        cells.iter().for_each(|c| *kinds.entry(reg.block(c.1).short()).or_default() += 1);
+        let (name, n) = kinds.iter().max_by_key(|(k, n)| (**n, **k)).unwrap();
+        let rest = cells.len() - n;
+        let first = cells.iter().map(|c| c.0).min_by_key(|p| (p.y, p.z, p.x)).unwrap();
+        out.push((format!("{}{name}{} touching nothing", if *n > 1 { format!("{n} ") } else { String::new() }, if rest > 0 { format!(" and {rest} more") } else { String::new() }), first));
+        reach.insert(first, (lo, hi));
+    }
+}
+
+/// Flights of steps with no way on at the top, or no way onto them at the foot.
+fn dead_ends(reg: &Registry, models: &aib_assets::BlockModels, world: &World, before: Option<&World>, out: &mut Vec<(String, IVec3)>) {
+    /// The most a player climbs by jumping.
+    const CLIMB: f32 = 1.25;
+    let mut solid: FxHashMap<StateId, Vec<Part>> = FxHashMap::default();
+    // Where a player can stand, and how high.
+    let mut ground: FxHashMap<IVec3, f32> = FxHashMap::default();
+    for (k, sec) in world.sections() {
+        for i in 0..4096 {
+            let s = sec.get(i);
+            let p = k * 16 + aib_core::world::local_pos(i);
+            let b = reg.block(s);
+            if !reg.info(s).blocks_motion || reg.info(world.get(p + IVec3::Y)).full_cube || ["FenceBlock", "WallBlock", "IronBarsBlock", "LeavesBlock"].iter().any(|c| b.is(c)) {
+                continue;
+            }
+            let mut of = |s: StateId| solid.entry(s).or_insert_with(|| crate::walk::solids(reg, models, s)).clone();
+            let Some(top) = of(s).iter().map(|b| b.1.y).reduce(f32::max) else { continue };
+            let blocked = (1..=2).any(|up| of(world.get(p + IVec3::Y * up)).iter().any(|b| b.0.y + (up as f32) < top + 1.8));
+            if !blocked {
+                ground.insert(p, p.y as f32 + top);
+            }
+        }
+    }
+    let step = |p: IVec3| reg.block(world.get(p)).is("StairBlock") || reg.block(world.get(p)).is("SlabBlock");
+    let around = |p: IVec3| {
+        let ground = &ground;
+        let h = ground[&p];
+        Dir::HORIZONTAL.into_iter().flat_map(move |d| (-2..=2).filter_map(move |y| ground.get(&(p + d.offset() + IVec3::Y * y)).map(|g| (p + d.offset() + IVec3::Y * y, *g, d)))).filter(move |n| (n.1 - h).abs() <= CLIMB)
+    };
+    let mut all: Vec<IVec3> = ground.keys().copied().filter(|p| step(*p) || around(*p).any(|n| step(n.0))).collect();
+    all.sort_by_key(|p| (p.y, p.z, p.x));
+    // Once for the top of each flight, and once upside down for its foot.
+    for sign in [1.0, -1.0] {
+        let level = |p: IVec3| sign * ground[&p];
+        let mut seen: FxHashSet<IVec3> = FxHashSet::default();
+        for &t in all.iter().filter(|t| sign > 0.0 || step(**t)) {
+            if seen.contains(&t) {
+                continue;
+            }
+            // The landing: everything about as high. Any way on from it, or a second way back, leads somewhere.
+            let mut landing = vec![t];
+            let mut back: Vec<(IVec3, Dir)> = vec![];
+            let (mut i, mut on) = (0, false);
+            while i < landing.len() && !on {
+                for (q, _, d) in around(landing[i]) {
+                    let rise = level(q) - level(t);
+                    if rise > 0.3 {
+                        on = true;
+                    } else if rise < -0.3 {
+                        back.push((q, d));
+                    } else if !landing.contains(&q) {
+                        landing.push(q);
+                    }
+                }
+                on |= landing.len() > 5;
+                i += 1;
+            }
+            let climbs = |p: IVec3| iter_box(p - IVec3::new(1, 0, 1), p + IVec3::new(1, 3, 1)).any(|q| ["LadderBlock", "VineBlock", "ScaffoldingBlock", "DoorBlock", "TrapDoorBlock"].iter().any(|c| reg.block(world.get(q)).is(c)));
+            let straight = |l: &[IVec3]| l.iter().all(|p| p.x == l[0].x) || l.iter().all(|p| p.z == l[0].z);
+            if on || !(landing.len() <= 2 || straight(&landing)) || back.is_empty() || back.iter().any(|d| d.1 != back[0].1) || landing.iter().any(|p| climbs(*p)) {
+                continue;
+            }
+            seen.extend(landing.iter().copied());
+            // Follow the steps back until they reach open floor.
+            let (mut at, mut steps, mut walked) = (back[0].0, usize::from(step(t)), 1);
+            let end = loop {
+                walked += 1;
+                steps += usize::from(step(at));
+                let mut flat = vec![at];
+                let (mut i, mut next) = (0, vec![]);
+                while i < flat.len() && flat.len() < 12 {
+                    for (q, ..) in around(flat[i]) {
+                        if level(q) < level(at) - 0.3 {
+                            next.push((flat[i] != at, !step(q), q));
+                        } else if level(q) < level(at) + 0.3 && !flat.contains(&q) {
+                            flat.push(q);
+                        }
+                    }
+                    i += 1;
+                }
+                if flat.len() >= 12 && !straight(&flat) {
+                    break Some(at);
+                }
+                // Straight on if possible, otherwise across a landing to the next flight.
+                match next.iter().min_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(level(b.2).total_cmp(&level(a.2)))) {
+                    Some(n) => at = n.2,
+                    None => break None,
+                }
+            };
+            let Some(end) = end else { continue };
+            let news = |w: &World| iter_box(t - IVec3::new(2, 2, 2), t + IVec3::new(2, 3, 2)).any(|q| w.get(q) != world.get(q));
+            if steps >= 3 && steps * 2 >= walked && level(t) - level(end) >= 1.9 && before.is_none_or(news) {
+                out.push((if sign > 0.0 { "stairs leading nowhere at the top" } else { "stairs that cannot be stepped onto at the foot" }.into(), t));
+            }
+        }
+    }
+}
+
+/// A post that ends just below what it should hold up.
+fn short_post(parts: &mut Parts, world: &World, p: IVec3) -> Option<String> {
+    let reg = parts.reg;
+    let s = world.get(p);
+    let b = reg.block(s);
+    let log = b.short().ends_with("_log") && reg.get(s, "axis") == Some("y");
+    if !(b.is("FenceBlock") || b.is("WallBlock") || log) || reg.block(world.get(p - IVec3::Y)).id != b.id {
+        return None;
+    }
+    let (above, next) = (world.get(p + IVec3::Y), world.get(p + IVec3::Y * 2));
+    let holds = |s: StateId| reg.info(s).blocks_motion && loose::counts(reg, s) && !reg.block(s).is("LeavesBlock") && !reg.block(s).is("LanternBlock");
+    let over = if reg.info(above).air && holds(next) {
+        next
+    } else if holds(above) && parts.lowest(above) > 0.3 {
+        above
+    } else {
+        return None;
+    };
+    Some(format!("{} post ending short of {}", b.short(), reg.block(over).short()))
+}
+
+/// A banner or sign that runs into a block or faces straight into one.
+fn hung_wrong(parts: &mut Parts, world: &World, p: IVec3) -> Option<String> {
+    let reg = parts.reg;
+    let s = world.get(p);
+    let b = reg.block(s);
+    let name = |s: StateId| reg.block(s).short();
+    if b.is("BannerBlock") {
+        let above = world.get(p + IVec3::Y);
+        return reg.info(above).full_cube.then(|| format!("{} running into {} above it", b.short(), name(above)));
+    }
+    if !(b.is("WallBannerBlock") || b.is("WallSignBlock")) {
+        return None;
+    }
+    let f = Dir::from_name(reg.get(s, "facing")?)?.offset();
+    let front = world.get(p + f);
+    if reg.info(front).full_cube {
+        return Some(format!("{} facing straight into {}", b.short(), name(front)));
+    }
+    let below = world.get(p - IVec3::Y);
+    if b.is("WallBannerBlock") && loose::counts(reg, below) {
+        // The cloth hangs against the wall and reaches almost a block below its own cell.
+        let (mut lo, mut hi) = (Vec3::new(0.1, 0.15, 0.1), Vec3::new(0.9, 0.95, 0.9));
+        for i in [0, 2] {
+            match f[i] {
+                1 => (lo[i], hi[i]) = (0.02, 0.14),
+                -1 => (lo[i], hi[i]) = (0.86, 0.98),
+                _ => {}
+            }
+        }
+        if parts.of(below).iter().any(|(a, b)| a.cmplt(hi).all() && b.cmpgt(lo).all()) {
+            return Some(format!("{} hanging into {}", b.short(), name(below)));
+        }
+    }
+    None
+}
+
+/// Somewhere worth a closer look.
+pub struct Spot {
+    pub text: String,
+    pub area: Area,
+    pub eye: Vec3,
+    /// Whether to outline it.
+    pub flagged: bool,
+}
+
+/// The clearest place to stand for a look at an area, and how far off it is.
+fn stand(reg: &Registry, world: &World, (lo, hi): Area, reach: f32) -> (Vec3, f32) {
+    let (a, b) = (lo.as_vec3(), hi.as_vec3() + 1.0);
+    let middle = (a + b) / 2.0;
+    let mut best = (middle + Vec3::new(0.0, 1.0, 1.0), 0.0, f32::MIN);
+    for (pitch, cost) in [(12.0f32, 0.0), (32.0, 0.4), (-22.0, 0.8), (60.0, 1.5)] {
+        for yaw in 0..16 {
+            let (y, x) = pitch.to_radians().sin_cos();
+            let (s, c) = (yaw as f32 * 22.5 + 11.0).to_radians().sin_cos();
+            let dir = Vec3::new(s * x, y, c * x);
+            let (mut far, mut out) = (0.0f32, 0.0f32);
+            while out < reach {
+                far += 0.2;
+                let q = middle + dir * far;
+                if q.cmpge(a).all() && q.cmple(b).all() {
+                    continue;
+                }
+                out += 0.2;
+                let s = world.get(q.floor().as_ivec3());
+                if loose::counts(reg, s) && (reg.info(s).blocks_motion || out < 1.0) {
+                    out -= 0.4;
+                    far -= 0.4;
+                    break;
+                }
+            }
+            if out - cost > best.2 {
+                best = (middle + dir * far, out, out - cost);
+            }
+        }
+    }
+    (best.0, best.1)
+}
+
+/// The first place of each kind of trouble, then more of them while there is room.
+pub fn flagged(reg: &Registry, world: &World, f: &Found, most: usize) -> Vec<Spot> {
+    let deepest = f.loose.iter().map(|l| l.places.len()).max().unwrap_or(0);
+    let mut out: Vec<Spot> = vec![];
+    for round in 0..deepest {
+        for l in &f.loose {
+            let Some(&p) = l.places.get(round) else { continue };
+            if out.len() == most {
+                return out;
+            }
+            // Several of a kind side by side need only one picture.
+            if round > 0 && out.iter().any(|s| s.area.0.distance_squared(p) < 64) {
+                continue;
+            }
+            let area = f.reach.get(&p).copied().unwrap_or((p, p));
+            let size = (area.1 - area.0 + 1).max_element() as f32;
+            out.push(Spot { text: l.what.clone(), area, eye: stand(reg, world, area, 3.5 + size * 1.2).0, flagged: true });
+        }
+    }
+    out
+}
+
+/// The most detailed spots, best first. With `before`, only among changed blocks.
+pub fn detailed(reg: &Registry, world: &World, before: Option<&World>, cell: i32) -> Vec<Spot> {
+    let mut cells: FxHashMap<IVec3, Vec<(IVec3, StateId)>> = FxHashMap::default();
+    let keys: Vec<IVec3> = before.map_or_else(|| world.sections().map(|(k, _)| k).collect(), |b| world.changed_sections(b).into_iter().collect());
+    for k in keys {
+        let Some(sec) = world.section(k) else { continue };
+        for i in 0..4096 {
+            let s = sec.get(i);
+            if s == StateId::AIR || reg.info(s).full_cube || !loose::counts(reg, s) || !(reg.info(s).blocks_motion || reg.info(s).special.is_some() || reg.info(s).light > 0) {
+                continue;
+            }
+            let p = k * 16 + aib_core::world::local_pos(i);
+            if before.is_none_or(|b| b.get(p) != s) {
+                cells.entry(p.div_euclid(IVec3::splat(cell))).or_default().push((p, s));
+            }
+        }
+    }
+    let mut ranked: Vec<(f32, IVec3, Vec<IVec3>)> = cells
+        .into_iter()
+        .map(|(k, v)| {
+            let kinds: FxHashSet<u16> = v.iter().map(|b| reg.info(b.1).block).collect();
+            (kinds.len() as f32 * 3.0 + v.len().min(40) as f32 / 4.0, k, v.into_iter().map(|b| b.0).collect())
+        })
+        .filter(|c| c.0 >= 6.0)
+        .collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then((a.1.y, a.1.z, a.1.x).cmp(&(b.1.y, b.1.z, b.1.x))));
+    let mut out: Vec<Spot> = vec![];
+    for (_, _, mut places) in ranked {
+        let middle = places.iter().sum::<IVec3>() / places.len() as i32;
+        places.sort_by_key(|p| (p.distance_squared(middle), p.y, p.z, p.x));
+        // Whichever block near the middle can be seen from furthest off.
+        let Some((p, (eye, far))) = places.iter().take(6).map(|p| (*p, stand(reg, world, (*p, *p), 7.0))).max_by(|a, b| a.1.1.total_cmp(&b.1.1)) else { continue };
+        if far > 2.0 && !out.iter().any(|s| s.area.0.distance_squared(p) < cell * cell / 2) {
+            out.push(Spot { text: "detail".into(), area: (p, p), eye, flagged: false });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_floating_parts_short_posts_and_bad_banners() {
+        let assets = aib_assets::Assets::load(aib_assets::setup::DEFAULT_VERSION).unwrap();
+        let reg = &assets.registry;
+        let mut w = World::default();
+        let put = |w: &mut World, x: i32, y: i32, z: i32, s: &str| w.set(IVec3::new(x, y, z), reg.parse_state(s).unwrap());
+        (0..60).for_each(|x| (0..5).for_each(|z| put(&mut w, x, 0, z, "stone")));
+        // A stall as it should be, with a banner, a ladder, a lantern and a boat of slabs on water.
+        for (x, y, z, s) in [
+            (1, 1, 1, "oak_fence"), (1, 2, 1, "oak_fence"), (1, 3, 1, "white_wool"), (2, 3, 1, "white_wool"), (2, 3, 2, "spruce_trapdoor[open=true,facing=south]"), (2, 2, 1, "lantern[hanging=true]"),
+            (5, 1, 0, "stone"), (5, 2, 0, "stone"), (5, 2, 1, "red_wall_banner[facing=south]"), (6, 1, 0, "stone"), (6, 1, 1, "ladder[facing=south]"),
+            (9, 0, 2, "water"), (9, 1, 2, "oak_slab"),
+        ] {
+            put(&mut w, x, y, z, s);
+        }
+        let none: Vec<Loose> = find(reg, &assets.models, &w, None).loose.into_iter().filter(|l| !l.breaks).collect();
+        assert_eq!(none, []);
+        let before = w.clone();
+        // A row of open trapdoors on the far side of their cells, so they miss the awning.
+        for x in 20..24 {
+            put(&mut w, x, 4, 1, "white_wool");
+            put(&mut w, x, 3, 2, "spruce_trapdoor[open=true,facing=south]");
+            put(&mut w, x, 4, 0, "white_wool");
+        }
+        for (x, y, z, s) in [
+            (20, 1, 0, "oak_fence"), (20, 2, 0, "oak_fence"), (23, 1, 0, "stone"), (23, 2, 0, "stone"), (23, 3, 0, "stone"),
+            (30, 1, 0, "stone"), (30, 2, 0, "stone"), (30, 2, 1, "red_wall_banner[facing=south]"), (30, 2, 2, "stone"), (30, 1, 2, "stone"),
+            (34, 1, 0, "stone"), (34, 2, 0, "stone"), (34, 2, 1, "red_wall_banner[facing=south]"), (34, 1, 1, "stone"),
+        ] {
+            put(&mut w, x, y, z, s);
+        }
+        for x in 20..24 {
+            put(&mut w, x, 3, 2, "air");
+            put(&mut w, x, 2, 3, "spruce_trapdoor[open=true,facing=south]");
+        }
+        aib_build::connect::resolve(reg, &before, &mut w, &Default::default());
+        let f = find(reg, &assets.models, &w, Some(&before));
+        let mut names: Vec<&str> = f.loose.iter().filter(|l| !l.breaks).map(|l| l.what.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["4 spruce_trapdoor touching nothing", "oak_fence post ending short of white_wool", "red_wall_banner facing straight into stone", "red_wall_banner hanging into stone"]);
+        assert_eq!(f.reach.values().next(), Some(&(IVec3::new(20, 2, 3), IVec3::new(23, 2, 3))));
+        let spots = flagged(reg, &w, &f, 6);
+        assert_eq!(spots.len(), 4);
+        assert!(spots.iter().all(|s| w.get(s.eye.floor().as_ivec3()) == StateId::AIR));
+        assert!(find(reg, &assets.models, &w, Some(&w)).loose.is_empty());
+        // A flight into thin air, and the same with somewhere to go.
+        let plain = {
+            let mut w = World::default();
+            (0..16).for_each(|x| (0..8).for_each(|z| put(&mut w, x, 0, z, "stone")));
+            (0..4).for_each(|i| put(&mut w, 3 + i, 1 + i, 3, "oak_stairs[facing=east]"));
+            w
+        };
+        let loose = |w: &World| find(reg, &assets.models, w, None).loose.into_iter().map(|l| (l.what, l.places)).collect::<Vec<_>>();
+        assert_eq!(loose(&plain), [("stairs leading nowhere at the top".to_string(), vec![IVec3::new(6, 4, 3)])]);
+        let mut loft = plain.clone();
+        (7..12).for_each(|x| (2..6).for_each(|z| put(&mut loft, x, 4, z, "oak_planks")));
+        assert_eq!(loose(&loft), []);
+        // The same loft, with the foot of the stairs run into a wall and a block too high.
+        let mut foot = World::default();
+        (0..16).for_each(|x| (0..8).for_each(|z| put(&mut foot, x, 0, z, "stone")));
+        (0..4).for_each(|i| put(&mut foot, 3 + i, 2 + i, 3, "oak_stairs[facing=east]"));
+        (0..5).for_each(|i| (2..5).for_each(|z| put(&mut foot, 2, 1 + i, z, "stone")));
+        (7..12).for_each(|x| (2..6).for_each(|z| put(&mut foot, x, 5, z, "oak_planks")));
+        (1..5).for_each(|y| put(&mut foot, 11, y, 5, "stone"));
+        assert_eq!(loose(&foot), [("stairs that cannot be stepped onto at the foot".to_string(), vec![IVec3::new(3, 2, 3)])]);
+    }
+
+    /// Lists flights of stairs in a saved project: AIB_FLIGHTS="folder|project".
+    #[test]
+    #[ignore]
+    fn flights() {
+        let v = std::env::var("AIB_FLIGHTS").unwrap();
+        let (dir, name) = v.split_once('|').unwrap();
+        let assets = aib_assets::Assets::load(aib_assets::setup::DEFAULT_VERSION).unwrap();
+        let reg = &assets.registry;
+        let w = aib_build::Project::open(reg, std::path::Path::new(dir), name).unwrap().world;
+        let up = |p: IVec3| {
+            let s = w.get(p);
+            (reg.block(s).is("StairBlock") && reg.get(s, "half") == Some("bottom")).then(|| Dir::from_name(reg.get(s, "facing").unwrap()).unwrap())
+        };
+        let (lo, hi) = w.bounds().unwrap();
+        for p in iter_box(lo, hi) {
+            let Some(f) = up(p) else { continue };
+            if up(p - f.offset() - IVec3::Y) == Some(f) || reg.block(w.get(p)).short().contains("copper") {
+                continue;
+            }
+            let (mut q, mut n) = (p, 1);
+            while up(q + f.offset() + IVec3::Y) == Some(f) {
+                q += f.offset() + IVec3::Y;
+                n += 1;
+            }
+            if n >= 4 {
+                let ahead: Vec<&str> = (0..4).map(|y| reg.block(w.get(q + f.offset() + IVec3::Y * y)).short()).collect();
+                let over: Vec<&str> = (1..4).map(|y| reg.block(w.get(q + IVec3::Y * y)).short()).collect();
+                println!("{n} {} {p} to {q} facing {}: ahead {ahead:?} over {over:?}", reg.block(w.get(p)).short(), f.name());
+            }
+        }
+    }
+}

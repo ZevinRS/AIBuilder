@@ -208,6 +208,37 @@ pub fn interior(app: &mut App, floors: &[crate::inside::Floor]) -> Result<RgbaIm
     Ok(out)
 }
 
+/// Close views of single spots, three to a row, with the flagged ones outlined.
+pub fn closeups(app: &mut App, world: &World, spots: &[crate::checks::Spot]) -> Result<RgbaImage> {
+    let (w, h) = (480, 360);
+    let columns = (spots.len() as u32).clamp(1, 3);
+    app.show(world)?;
+    let bounds = world.bounds().context("there is nothing to show")?;
+    let mut out = RgbaImage::new(w * columns, h * (spots.len() as u32).div_ceil(columns).max(1));
+    let font = Font::new(app)?;
+    app.shots.clear();
+    for (i, s) in spots.iter().enumerate() {
+        let (a, b) = (s.area.0.as_vec3(), s.area.1.as_vec3() + 1.0);
+        let cam = Camera { eye: s.eye, target: (a + b) / 2.0, up: Vec3::Y, projection: aib_render::camera::Projection::Perspective { fov: 65.0 } };
+        let mut img = app.gpu.as_ref().unwrap().lock().unwrap().render(&cam, w, h, SKY)?;
+        let matrix = cam.matrix(w as f32 / h as f32);
+        if s.flagged {
+            let corner = |i: usize| project(matrix, Vec3::new([a.x, b.x][i & 1], [a.y, b.y][i >> 1 & 1], [a.z, b.z][i >> 2]), w, h);
+            for (p, q) in (0..8).flat_map(|i| [1, 2, 4].into_iter().filter(move |d| i & d == 0).map(move |d| (i, i | d))) {
+                if let (Some(p), Some(q)) = (corner(p), corner(q)) {
+                    line(&mut img, p, q, [255, 40, 40]);
+                }
+            }
+        }
+        let p = s.area.0;
+        font.draw(&mut img, 6, 6, &format!("{} at {}, {}, {}", s.text, p.x, p.y, p.z), 1);
+        let (x, y) = (i as u32 % columns * w, i as u32 / columns * h);
+        image::imageops::replace(&mut out, &img, x as i64, y as i64);
+        app.shots.push(Shot { x, y, w, h, matrix, world: world.clone(), bounds });
+    }
+    Ok(out)
+}
+
 /// Small versions of several pictures with their names, three to a row.
 pub fn sheet(app: &mut App, pictures: &[(String, image::DynamicImage)]) -> Result<RgbaImage> {
     let (w, h) = (460, 300);
