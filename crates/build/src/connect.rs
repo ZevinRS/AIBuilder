@@ -1,6 +1,7 @@
 //! Joins up fences, walls, panes and stairs after an edit, as the game does when blocks are placed.
 use aib_core::world::{SIZE, local_pos};
 use aib_core::{Block, Dir, IVec3, Registry, StateId, World};
+use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -36,12 +37,21 @@ pub fn joined(reg: &Registry, w: &World, p: IVec3) -> StateId {
     }
 }
 
+/// The changed sections in or beside which `of` has a block it matters for.
+fn worth(reg: &Registry, before: &World, world: &World, of: impl Fn(StateId) -> bool) -> Vec<IVec3> {
+    let of: Vec<bool> = (0..reg.states.len() as u16).map(|i| of(StateId(i))).collect();
+    let changed = world.changed_sections(before);
+    let near: FxHashSet<IVec3> = changed.iter().flat_map(|k| Dir::ALL.map(|d| *k + d.offset()).into_iter().chain([*k])).collect();
+    let has: FxHashSet<IVec3> = near.into_par_iter().filter(|k| world.section(*k).is_some_and(|s| match s.uniform() { Some(u) => of[u.0 as usize], None => (0..4096).any(|i| of[s.get(i).0 as usize]) })).collect();
+    changed.into_iter().filter(|k| has.contains(k) || Dir::ALL.iter().any(|d| has.contains(&(*k + d.offset())))).collect()
+}
+
 /// Updates everything touched by the difference between `before` and `world`, except `pins`:
 /// blocks whose sides were chosen by hand.
 pub fn resolve(reg: &Registry, before: &World, world: &mut World, pins: &FxHashSet<IVec3>) -> usize {
     let kinds: Vec<Option<Kind>> = reg.blocks.iter().map(kind).collect();
     let mut todo: FxHashSet<IVec3> = FxHashSet::default();
-    for key in world.changed_sections(before) {
+    for key in worth(reg, before, world, |s| kinds[reg.info(s).block as usize].is_some()) {
         let (old, new) = (before.section(key), world.section(key));
         for i in 0..4096 {
             let (a, b) = (old.map_or(StateId::AIR, |s| s.get(i)), new.map_or(StateId::AIR, |s| s.get(i)));
@@ -107,7 +117,7 @@ pub fn soaked(reg: &Registry, w: &World, p: IVec3) -> Option<StateId> {
 /// Fills changed blocks with the water around them, except those in `dry`.
 pub fn soak(reg: &Registry, before: &World, world: &mut World, dry: &FxHashSet<IVec3>) -> usize {
     let mut todo = vec![];
-    for key in world.changed_sections(before) {
+    for key in worth(reg, before, world, |s| reg.get(s, "waterlogged").is_some()) {
         let (old, new) = (before.section(key), world.section(key));
         for i in 0..4096 {
             let (a, b) = (old.map_or(StateId::AIR, |s| s.get(i)), new.map_or(StateId::AIR, |s| s.get(i)));

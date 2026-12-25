@@ -20,6 +20,8 @@ pub enum Shape {
     Intersect(Arc<Shape>, Arc<Shape>),
     /// Only the outer layer, this many blocks thick.
     Shell(Arc<Shape>, f32),
+    /// A surface that bulges and recedes by `much` blocks, in lumps about `scale` blocks across.
+    Rough { shape: Arc<Shape>, much: f32, scale: f32, seed: u32 },
     Transform { shape: Arc<Shape>, inverse: Mat4, forward: Mat4 },
 }
 
@@ -83,6 +85,10 @@ impl Shape {
                 let d = s.distance(p);
                 d.max(-d - t)
             }
+            Shape::Rough { shape, much, scale, seed } => {
+                let d = shape.distance(p);
+                if d.abs() > *much { d } else { d + (crate::palette::perlin(p / *scale, *seed, 2) - 0.5) * 2.0 * much }
+            }
             Shape::Transform { shape, inverse, .. } => shape.distance(inverse.transform_point3(p)),
         }
     }
@@ -114,6 +120,10 @@ impl Shape {
                 (a.0.max(b.0), a.1.min(b.1))
             }
             Shape::Shell(s, _) => s.bounds(),
+            Shape::Rough { shape, much, .. } => {
+                let (lo, hi) = shape.bounds();
+                (lo - *much, hi + *much)
+            }
             Shape::Transform { shape, forward, .. } => {
                 let (lo, hi) = shape.bounds();
                 join((0..8).map(|i| {

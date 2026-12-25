@@ -9,6 +9,7 @@ use crate::entities::{self, Place};
 use crate::model::{self, Bench, Model, Part};
 use crate::palette::{Mask, PATCH, Palette, hash, noise, perlin, voronoi};
 use crate::shape::{Shape, smooth_path};
+use crate::terrain::{self, Area, Cover, Form, Land, Site};
 use aib_core::transform::Turn;
 use aib_core::world::{SIZE, iter_box, local_index, section_of};
 use aib_core::{IVec3, Registry, StateId, World};
@@ -93,6 +94,8 @@ struct Ctx {
     /// Lowest and highest y that may hold blocks.
     tall: Option<(i32, i32)>,
     masks: HashMap<String, Rc<Mask>>,
+    /// The world right after land was built, with the plants on it.
+    grown: Option<World>,
     /// Block names that were replaced, and where.
     swapped: Vec<(String, IVec3, IVec3)>,
     /// How deep inside objects, and how many there were.
@@ -236,6 +239,10 @@ impl UserData for LuaShape {
         m.add_method("subtract", |_, s, (o, blend): (Other, Option<f32>)| Ok(LuaShape(Arc::new(Shape::Subtract(s.0.clone(), o.0.clone(), blend.unwrap_or(0.0))))));
         m.add_method("intersect", |_, s, o: Other| Ok(LuaShape(Arc::new(Shape::Intersect(s.0.clone(), o.0.clone())))));
         m.add_method("shell", |_, s, t: Option<f32>| Ok(LuaShape(Arc::new(Shape::Shell(s.0.clone(), t.unwrap_or(1.0) - 0.01)))));
+        m.add_method("rough", |_, s, (much, scale, seed): (f32, Option<f32>, Option<u32>)| {
+            let much = much.clamp(0.0, 30.0);
+            Ok(LuaShape(Arc::new(Shape::Rough { shape: s.0.clone(), much, scale: scale.unwrap_or(much * 3.0 + 2.0).max(1.0), seed: seed.unwrap_or(0) })))
+        });
         m.add_method("move", |_, s, (x, y, z): (f32, f32, f32)| Ok(LuaShape(Arc::new(s.0.transformed(Mat4::from_translation(Vec3::new(x, y, z)))))));
         m.add_method("rotate", |_, s, (axis, degrees, x, y, z): (String, f32, Option<f32>, Option<f32>, Option<f32>)| {
             let a = degrees.to_radians();
@@ -253,6 +260,191 @@ impl UserData for LuaShape {
         m.add_method("bounds", |_, s, ()| {
             let (lo, hi) = s.0.bounds();
             Ok((lo.x.ceil(), lo.y.ceil(), lo.z.ceil(), hi.x.floor(), hi.y.floor(), hi.z.floor()))
+        });
+    }
+}
+
+struct LuaLand {
+    ctx: Shared,
+    land: Land,
+    may: Rc<Mask>,
+}
+
+fn opt<T: mlua::FromLua>(t: &Table, k: &str, or: T) -> mlua::Result<T> {
+    Ok(t.get::<Option<T>>(k)?.unwrap_or(or))
+}
+
+fn flat_points(t: &Table) -> mlua::Result<Option<Vec<Vec2>>> {
+    let Some(list) = t.get::<Option<Table>>("points")? else { return Ok(None) };
+    let points: Vec<Vec2> = list.sequence_values::<Table>().map(|p| { let p = p?; Ok(Vec2::new(p.get(1)?, p.get(2)?)) }).collect::<mlua::Result<_>>()?;
+    if points.len() < 2 {
+        return Err(mlua::Error::runtime("points needs at least two positions of {x, z}"));
+    }
+    Ok(Some(points))
+}
+
+/// A smooth line through points on the ground.
+fn bend(points: &[Vec2]) -> Vec<Vec2> {
+    smooth_path(&points.iter().map(|p| (Vec3::new(p.x, 0.0, p.y), 0.0)).collect::<Vec<_>>()).into_iter().map(|(p, _)| Vec2::new(p.x, p.z)).collect()
+}
+
+/// Reads where a brush works. `soft` is how much of it fades by default, 1 being all of it.
+fn area(t: &Table, soft: f32) -> mlua::Result<Area> {
+    let has = |k: &str| t.contains_key(k);
+    let form = if let Some(points) = flat_points(t)? {
+        match t.get::<Option<f32>>("width")? {
+            Some(width) => Form::Path { points: bend(&points), width: width.max(1.0) },
+            None if points.len() < 3 => return Err(mlua::Error::runtime("two points make a line, so give it a width; an outline needs three or more")),
+            None => Form::Outline(points),
+        }
+    } else if has("r")? {
+        let r = t.get::<f32>("r")?;
+        let (Some(x), Some(z)) = (t.get::<Option<f32>>("x")?, t.get::<Option<f32>>("z")?) else { return Err(mlua::Error::runtime("a round area needs x, z and r")) };
+        Form::Oval { at: Vec2::new(x, z), r: Vec2::new(r, opt(t, "rz", r)?).max(Vec2::splat(0.5)), turn: opt(t, "turn", 0.0f32)?.to_radians() }
+    } else if has("x1")? || has("z1")? {
+        let (a, b) = (Vec2::new(t.get("x1")?, t.get("z1")?), Vec2::new(t.get("x2")?, t.get("z2")?));
+        Form::Box { lo: a.min(b), hi: a.max(b) }
+    } else if has("x")? || has("z")? {
+        return Err(mlua::Error::runtime("a round area needs x, z and r"));
+    } else {
+        Form::All
+    };
+    let mut a = Area { form, fade: 0.0, rough: opt(t, "rough", 0.0f32)?.clamp(0.0, 60.0), seed: opt(t, "seed", 0)? };
+    a.fade = opt(t, "fade", a.reach() * soft)?.max(0.0);
+    Ok(a)
+}
+
+impl UserData for LuaLand {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method_mut("raise", |_, s, t: Table| {
+            let (a, much) = (area(&t, 1.0)?, t.get::<Option<f32>>("height")?.ok_or_else(|| mlua::Error::runtime("raise needs a height; a negative one lowers"))?);
+            s.land.brush(&a, |_, h, k| h + much * k);
+            Ok(())
+        });
+        m.add_method_mut("level", |_, s, t: Table| {
+            let a = area(&t, 0.3)?;
+            let y = match t.get::<Option<f32>>("y")? {
+                Some(y) => y,
+                None => {
+                    let all: Vec<f32> = (0..s.land.h.len()).filter(|&i| s.land.h[i].is_finite() && a.depth(s.land.point(i)) > 0.0).map(|i| s.land.h[i]).collect();
+                    (all.iter().sum::<f32>() / all.len().max(1) as f32).round()
+                }
+            };
+            s.land.brush(&a, |_, h, k| h + (y - h) * k);
+            Ok(y)
+        });
+        m.add_method_mut("noise", |_, s, t: Table| {
+            let a = area(&t, 0.5)?;
+            let (much, scale, octaves, ridged, seed) = (opt(&t, "height", 6.0f32)?, opt(&t, "scale", 40.0f32)?.max(2.0), opt(&t, "octaves", 4u32)?, opt(&t, "ridged", false)?, opt(&t, "seed", 0u32)?);
+            s.land.brush(&a, |p, h, k| {
+                let n = perlin(Vec3::new(p.x / scale, p.y / scale, 0.25), seed, octaves);
+                h + k * much * if ridged { (1.0 - (2.0 * n - 1.0).abs()).powi(2) } else { 2.0 * n - 1.0 }
+            });
+            Ok(())
+        });
+        m.add_method_mut("terrace", |_, s, t: Table| {
+            s.land.terrace(&area(&t, 0.0)?, opt(&t, "step", 5.0)?, opt(&t, "flat", 0.85)?, opt(&t, "wander", 0.5)?, opt(&t, "seed", 0)?);
+            Ok(())
+        });
+        m.add_method_mut("smooth", |_, s, t: Option<Table>| {
+            let (a, r) = t.map_or(Ok((Area::all(), 3)), |t| Ok::<_, mlua::Error>((area(&t, 0.3)?, opt(&t, "radius", 3)?)))?;
+            s.land.smooth(&a, r);
+            Ok(())
+        });
+        m.add_method_mut("erode", |_, s, t: Option<Table>| {
+            let (a, much, seed) = t.map_or(Ok((Area::all(), 1.0, 0)), |t| Ok::<_, mlua::Error>((area(&t, 0.3)?, opt(&t, "strength", 1.0)?, opt(&t, "seed", 0)?)))?;
+            s.land.erode(&a, much, seed);
+            Ok(())
+        });
+        m.add_method_mut("river", |_, s, t: Table| {
+            let points = flat_points(&t)?.ok_or_else(|| mlua::Error::runtime("river needs points={{x,z}, ...}, from its source to its mouth"))?;
+            let width = opt(&t, "width", 7.0f32)?.max(2.0);
+            Ok(s.land.river(&bend(&points), width, opt(&t, "depth", 3.0)?, opt(&t, "bank", width)?, opt(&t, "seed", 0)?))
+        });
+        m.add_method_mut("path", |_, s, t: Table| {
+            let points = flat_points(&t)?.ok_or_else(|| mlua::Error::runtime("path needs points={{x,z}, ...}"))?;
+            let (points, width) = (bend(&points), opt(&t, "width", 3.0f32)?.max(1.0));
+            s.land.path(&points, width, opt(&t, "fade", width + 1.0)?);
+            if let v @ (Value::String(_) | Value::UserData(_)) = t.get::<Value>("block")? {
+                let b = fixed(&s.ctx, &v)?;
+                let a = Area { form: Form::Path { points, width }, fade: 0.0, rough: opt(&t, "rough", 0.6)?, seed: opt(&t, "seed", 0)? };
+                s.land.paint(&a, b, (f32::MIN, f32::MAX), (f32::MIN, f32::MAX));
+            }
+            Ok(())
+        });
+        m.add_method_mut("water", |_, s, t: Table| {
+            let y = t.get::<Option<f32>>("y")?.ok_or_else(|| mlua::Error::runtime("water needs y, its surface"))?;
+            Ok(s.land.flood(&area(&t, 0.0)?, y))
+        });
+        m.add_method_mut("island", |_, s, t: Table| {
+            let a = area(&t, 0.0)?;
+            let depth = opt(&t, "depth", a.reach() * 0.9)?;
+            if matches!(a.form, Form::All) {
+                return Err(mlua::Error::runtime("island needs an outline: x, z and r, or points"));
+            }
+            s.land.island(&a, depth, opt(&t, "seed", 0)?);
+            Ok(())
+        });
+        m.add_method_mut("paint", |_, s, t: Table| {
+            let b = fixed(&s.ctx, &t.get::<Value>("block")?)?;
+            let pair = |a: &str, b: &str| Ok::<_, mlua::Error>((opt(&t, a, f32::MIN)?, opt(&t, b, f32::MAX)?));
+            s.land.paint(&area(&t, 0.0)?, b, pair("above", "below")?, pair("steeper", "flatter")?);
+            Ok(())
+        });
+        m.add_method_mut("each", |_, s, f: Function| {
+            for i in 0..s.land.h.len() {
+                let (p, h) = (s.land.point(i), s.land.h[i]);
+                if let Some(v) = f.call::<Option<f32>>((p.x, p.y, h.is_finite().then_some(h)))?.filter(|v| v.is_finite()) {
+                    s.land.h[i] = v;
+                }
+            }
+            Ok(())
+        });
+        m.add_method("height", |_, s, (x, z): (f64, f64)| Ok(s.land.height(whole(x), whole(z)).map(|h| h.round())));
+        m.add_method("slope", |_, s, (x, z): (f64, f64)| Ok(s.land.index(whole(x), whole(z)).map(|i| s.land.slope(i))));
+        m.add_method("build", |lua, s, t: Option<Table>| {
+            let t = t.map_or_else(|| lua.create_table(), Ok)?;
+            let block = |k: &str, or: &str| -> mlua::Result<Palette> {
+                match t.get::<Value>(k)? {
+                    Value::Nil => Palette::parse(&s.ctx.borrow().reg, or).map_err(err),
+                    v => fixed(&s.ctx, &v),
+                }
+            };
+            let mut above = vec![];
+            if let Some(list) = t.get::<Option<Table>>("above")? {
+                for v in list.sequence_values::<Table>() {
+                    let v = v?;
+                    above.push((v.get::<f32>(1)?, fixed(&s.ctx, &v.get::<Value>(2)?)?));
+                }
+                above.sort_by(|a, b| a.0.total_cmp(&b.0));
+            }
+            let plants = match t.get::<Value>("plants")? {
+                Value::Nil => None,
+                v => Some(fixed(&s.ctx, &v)?),
+            };
+            let cover = Cover {
+                top: block("top", "grass_block")?,
+                soil: block("soil", "dirt")?,
+                rock: block("rock", "stone")?,
+                bed: block("shore", "sand")?,
+                deep: opt(&t, "depth", 3.0f32)?.clamp(0.0, 40.0),
+                steep: opt(&t, "steep", 1.4)?,
+                bottom: t.get("bottom")?,
+                overhang: opt(&t, "overhang", 0.0)?,
+                above,
+                shore: opt(&t, "beach", 3.0)?,
+                plants,
+                density: opt(&t, "density", 0.25)?,
+                seed: opt(&t, "seed", 0)?,
+            };
+            let mut c = s.ctx.borrow_mut();
+            (c.pinning, c.drying) = (false, false);
+            let (reg, origin, turn) = (c.reg.clone(), c.frame().origin, c.frame().turn);
+            let site = Site { reg: &reg, origin, turn, may: &s.may };
+            let Some((n, lo, hi)) = s.land.build(&mut c.world, &site, &cover) else { return Ok(0) };
+            c.touch(lo, hi, n);
+            c.grown = Some(c.world.clone());
+            Ok(n)
         });
     }
 }
@@ -355,7 +547,10 @@ fn block_box(lo: IVec3, hi: IVec3) -> Arc<Shape> {
 pub fn run(reg: &Arc<Registry>, world: &World, setup: &Setup, code: &str, auto_connect: bool, limit: Duration) -> Result<Outcome> {
     let guards = setup.locks.iter().map(|(n, above)| Guard { name: n.clone(), above: *above, was: world.clone() }).collect();
     let ctx = Rc::new(RefCell::new(Ctx { world: world.clone(), heads: setup.heads.clone(), limits: setup.limits.clone(), models: setup.models.clone(), guards, ..Ctx::new(reg) }));
+    let t0 = Instant::now();
+    let tick = |n: &str| if std::env::var_os("AIB_TIME").is_some() { eprintln!("{n}: {:?}", t0.elapsed()) };
     execute(&ctx, &setup.kit, &setup.functions, code, limit)?;
+    tick("script");
     let mut c = ctx.borrow_mut();
     let mut after = std::mem::take(&mut c.world);
     after.piece = 0;
@@ -363,12 +558,30 @@ pub fn run(reg: &Arc<Registry>, world: &World, setup: &Setup, code: &str, auto_c
     notes.extend(leftovers(reg, &after, &c.swapped));
     let mut cuts = std::mem::take(&mut c.cuts);
     cuts.extend(cuts::find(reg, world, &after, false));
+    tick("cuts");
     let mut seen = FxHashSet::default();
     cuts.retain(|c| after.get(c.at) == c.new && seen.insert(c.at));
     cuts.sort_by_key(|c| (c.at.y, c.at.z, c.at.x));
     let locks = c.guards.iter().map(|g| (g.name.clone(), g.above)).collect();
+    // Grass and flowers go when something takes the ground from under them, as in the game.
+    let green = c.grown.take();
+    let mut dead = vec![];
+    for was in [Some(world), green.as_ref()].into_iter().flatten() {
+        let keys: Vec<IVec3> = after.changed_sections(was).into_iter().flat_map(|k| [k, k + IVec3::Y]).collect::<FxHashSet<_>>().into_iter().collect();
+        dead.extend(keys.par_iter().filter_map(|k| Some((*k, was.section(*k)?, after.section(*k)?))).flat_map_iter(|(k, a, b)| {
+            let after = &after;
+            (0..4096).filter(move |&i| a.get(i) == b.get(i) && reg.block(a.get(i)).is("VegetationBlock")).map(move |i| k * SIZE + aib_core::world::local_pos(i)).filter(move |p| after.get(*p - IVec3::Y) != was.get(*p - IVec3::Y) && crate::loose::trouble(reg, after, *p).is_some())
+        }).collect::<Vec<_>>());
+    }
+    for p in dead {
+        after.set(p, StateId::AIR);
+        if after.get(p + IVec3::Y) != StateId::AIR && reg.get(after.get(p + IVec3::Y), "half") == Some("upper") {
+            after.set(p + IVec3::Y, StateId::AIR);
+        }
+    }
     let settled = model::settle_world(reg, &mut after);
     let connected = if auto_connect { connect::resolve(reg, world, &mut after, &c.pins) + connect::soak(reg, world, &mut after, &c.dry) } else { 0 };
+    tick("connect");
     let [added, removed, barriers, shulkers, ghosts] = c.extra;
     Ok(Outcome { locks, notes, cuts, settled, added, removed, barriers, shulkers, ghosts, world: after, output: std::mem::take(&mut c.output), placed: c.placed, connected, bounds: c.bounds })
 }
@@ -411,6 +624,7 @@ impl Ctx {
             tall: None,
             masks: HashMap::new(),
             swapped: vec![],
+            grown: None,
             objects: (0, 0),
             cuts: vec![],
         }
@@ -955,6 +1169,26 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         Ok(n)
     });
     def!(g, "roof", c, move |_, t: Table| roof(&c, t));
+    def!(g, "terrain", c, move |_, t: Table| {
+        let n = |k: &str| t.get::<Option<f64>>(k)?.map(whole).ok_or_else(|| mlua::Error::runtime(format!("terrain needs x1, z1, x2 and z2; {k} is missing")));
+        let (x1, z1, x2, z2) = (n("x1")?, n("z1")?, n("x2")?, n("z2")?);
+        let y = t.get::<Option<f32>>("y")?;
+        let may = mask(&c, &Some(t))?;
+        let c2 = c.borrow();
+        let may = may.unwrap_or_else(|| Rc::new(terrain::natural(&c2.reg)));
+        let mut land = Land::new((x1.min(x2), z1.min(z2)), (x1.max(x2), z1.max(z2)), y).map_err(err)?;
+        if y.is_none() {
+            if c2.free > 0 {
+                return Err(mlua::Error::runtime("terrain cannot read the ground inside a turn that is not a multiple of 90"));
+            }
+            let (turn, origin) = (c2.frame().turn, c2.frame().origin);
+            land.read(&c2.reg, &c2.world, &may, &move |p| turn.pos(p) + origin);
+            if land.h.iter().all(|h| h.is_nan()) {
+                return Err(mlua::Error::runtime("there is no natural ground here to reshape. Give y to start new flat land"));
+            }
+        }
+        Ok(LuaLand { ctx: c.clone(), land, may })
+    });
     def!(g, "mix", c, move |_, t: Table| {
         let mut items = vec![];
         for p in t.clone().pairs::<Value, Value>() {

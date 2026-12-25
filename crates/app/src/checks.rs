@@ -4,6 +4,7 @@ use aib_build::loose::{self, Loose};
 use aib_core::world::iter_box;
 use aib_core::{Dir, IVec3, Registry, StateId, World};
 use glam::Vec3;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 type Part = (Vec3, Vec3);
@@ -69,22 +70,25 @@ impl Parts<'_> {
 
 /// Everything loose or misplaced. With `before`, only what an edit brought about.
 pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, before: Option<&World>) -> Found {
+    let t0 = std::time::Instant::now();
+    let tick = |n: &str| if std::env::var_os("AIB_TIME").is_some() { eprintln!("  {n}: {:?}", t0.elapsed()) };
     let mut out = Found { loose: loose::find(reg, world, before), reach: FxHashMap::default() };
+    tick("loose");
     let mut parts = Parts { reg, models, known: FxHashMap::default(), touching: FxHashMap::default() };
     let mut more: Vec<(String, IVec3)> = vec![];
     floating(&mut parts, world, before, &mut more, &mut out.reach);
+    tick("floating");
     let keys: Vec<IVec3> = match before {
         Some(b) => world.changed_sections(b).into_iter().flat_map(|k| Dir::ALL.map(|d| k + d.offset()).into_iter().chain([k])).collect::<FxHashSet<_>>().into_iter().collect(),
         None => world.sections().map(|(k, _)| k).collect(),
     };
     placed(reg, models, world, before, &keys, &mut more, &mut out.reach);
-    for k in keys {
-        let Some(sec) = world.section(k) else { continue };
-        for i in 0..4096 {
-            if sec.get(i) == StateId::AIR {
-                continue;
-            }
-            let p = k * 16 + aib_core::world::local_pos(i);
+    // Only posts, banners and signs can be wrong here.
+    let posts: Vec<bool> = (0..reg.states.len() as u16).map(StateId).map(|s| { let b = reg.block(s); ["FenceBlock", "WallBlock", "BannerBlock", "WallBannerBlock", "WallSignBlock"].iter().any(|c| b.is(c)) || b.short().ends_with("_log") }).collect();
+    let mut places: Vec<IVec3> = keys.par_iter().filter_map(|k| Some((*k, world.section(*k)?))).flat_map_iter(|(k, sec)| { let posts = &posts; (0..4096).filter(move |i| posts[sec.get(*i).0 as usize]).map(move |i| k * 16 + aib_core::world::local_pos(i)) }).collect();
+    places.sort_by_key(|p| (p.y, p.z, p.x));
+    {
+        for p in places {
             for what in [short_post(&mut parts, world, p), hung_wrong(&mut parts, world, p)].into_iter().flatten() {
                 let news = |b: &World| iter_box(p - IVec3::ONE, p + IVec3::new(1, 2, 1)).any(|q| b.get(q) != world.get(q)) && short_post(&mut parts, b, p).or_else(|| hung_wrong(&mut parts, b, p)).as_ref() != Some(&what);
                 if before.is_none_or(news) {
@@ -93,7 +97,9 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
             }
         }
     }
+    tick("posts");
     dead_ends(reg, models, world, before, &mut more);
+    tick("stairs");
     more.sort_by_key(|(_, p)| (p.y, p.z, p.x));
     for (what, p) in more {
         match out.loose.iter_mut().find(|l| !l.breaks && l.what == what) {
@@ -107,12 +113,13 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
 /// Misplaced props, gaps in walls and panes on their own.
 fn placed(reg: &Registry, models: &aib_assets::BlockModels, world: &World, before: Option<&World>, keys: &[IVec3], out: &mut Vec<(String, IVec3)>, reach: &mut FxHashMap<IVec3, Area>) {
     let mut known: FxHashMap<StateId, Vec<Part>> = FxHashMap::default();
+    let panes: Vec<bool> = (0..reg.states.len() as u16).map(|i| reg.block(StateId(i)).short().ends_with("glass_pane")).collect();
     let mut all = |w: &World| {
         let mut l = crate::props::misplaced(reg, w, &mut |s| known.entry(s).or_insert_with(|| crate::walk::solids(reg, models, s)).clone());
         l.extend(crate::props::slits(reg, w, keys));
         for k in keys {
             let Some(sec) = w.section(*k) else { continue };
-            for p in (0..4096).filter(|i| sec.get(*i) != StateId::AIR).map(|i| *k * 16 + aib_core::world::local_pos(i)) {
+            for p in (0..4096).filter(|i| panes[sec.get(*i).0 as usize]).map(|i| *k * 16 + aib_core::world::local_pos(i)) {
                 if crate::props::lone_pane(reg, w, p) {
                     l.push(crate::props::Slip { what: format!("{} joined to nothing", reg.block(w.get(p)).short()), at: p, area: (p, p) });
                 }
@@ -147,12 +154,61 @@ fn heavy(reg: &Registry, s: StateId) -> bool {
 fn floating(parts: &mut Parts, world: &World, before: Option<&World>, out: &mut Vec<(String, IVec3)>, reach: &mut FxHashMap<IVec3, Area>) {
     let reg = parts.reg;
     let Some((low, _)) = world.bounds() else { return };
-    let mut blocks: Vec<(IVec3, StateId)> = Vec::with_capacity(world.count());
-    for (k, sec) in world.sections() {
-        blocks.extend((0..4096).filter(|i| loose::counts(reg, sec.get(*i))).map(|i| (k * 16 + aib_core::world::local_pos(i), sec.get(i))));
+    // Full blocks on top of each other count as one run, so large builds stay quick.
+    struct Run {
+        x: i32,
+        z: i32,
+        from: i32,
+        to: i32,
+        s: StateId,
+        full: bool,
+        leaf: bool,
+        heavy: bool,
     }
-    let index: FxHashMap<IVec3, u32> = blocks.iter().enumerate().map(|(i, b)| (b.0, i as u32)).collect();
-    let mut up: Vec<u32> = (0..blocks.len() as u32).collect();
+    // Per state: whether it counts, is a full block, is leaves, is heavy.
+    let kind: Vec<[bool; 4]> = (0..reg.states.len() as u16).map(StateId).map(|s| [loose::counts(reg, s), reg.info(s).full_cube, reg.block(s).is("LeavesBlock"), heavy(reg, s)]).collect();
+    let mut stacks: FxHashMap<(i32, i32), Vec<i32>> = FxHashMap::default();
+    world.sections().for_each(|(k, _)| stacks.entry((k.x, k.z)).or_default().push(k.y));
+    let mut stacks: Vec<_> = stacks.into_iter().collect();
+    stacks.sort();
+    let columns: Vec<Vec<Vec<Run>>> = stacks
+        .par_iter()
+        .map(|((kx, kz), ys)| {
+            let mut ys = ys.clone();
+            ys.sort();
+            let mut out: Vec<Vec<Run>> = (0..256).map(|_| vec![]).collect();
+            for y in ys {
+                let sec = world.section(IVec3::new(*kx, y, *kz)).unwrap();
+                for i in 0..4096usize {
+                    let s = sec.get(i);
+                    let [counts, full, leaf, heavy] = kind[s.0 as usize];
+                    if !counts {
+                        continue;
+                    }
+                    let (y, col) = (y * 16 + (i >> 8) as i32, &mut out[i & 255]);
+                    match col.last_mut() {
+                        Some(r) if full && r.full && r.to == y - 1 && r.leaf == leaf && r.heavy == heavy => r.to = y,
+                        _ => col.push(Run { x: kx * 16 + (i & 15) as i32, z: kz * 16 + (i >> 4 & 15) as i32, from: y, to: y, s, full, leaf, heavy }),
+                    }
+                }
+            }
+            out
+        })
+        .collect();
+    let mut runs: Vec<Run> = vec![];
+    let mut spans: Vec<[(u32, u32); 256]> = vec![];
+    for c in columns {
+        let mut span = [(0, 0); 256];
+        for (i, col) in c.into_iter().enumerate() {
+            let from = runs.len() as u32;
+            runs.extend(col);
+            span[i] = (from, runs.len() as u32);
+        }
+        spans.push(span);
+    }
+    let stack: FxHashMap<(i32, i32), usize> = stacks.iter().enumerate().map(|(i, s)| (s.0, i)).collect();
+    let column = |x: i32, z: i32| stack.get(&(x >> 4, z >> 4)).map_or((0, 0), |i| spans[*i][((z & 15) * 16 + (x & 15)) as usize]);
+    let mut up: Vec<u32> = (0..runs.len() as u32).collect();
     fn root(up: &mut [u32], mut i: u32) -> u32 {
         while up[i as usize] != i {
             up[i as usize] = up[up[i as usize] as usize];
@@ -160,38 +216,49 @@ fn floating(parts: &mut Parts, world: &World, before: Option<&World>, out: &mut 
         }
         i
     }
-    // Half of the neighbours, since the other half look back.
-    let ahead: Vec<IVec3> = iter_box(-IVec3::ONE, IVec3::ONE).filter(|d| (d.y, d.z, d.x) > (0, 0, 0)).collect();
     // Heavy blocks and leaves do not hold each other up: 1 for those resting on leaves, 2 for those only beside them.
-    let mut leaned = vec![0u8; blocks.len()];
-    let leaf: Vec<bool> = blocks.iter().map(|b| reg.block(b.1).is("LeavesBlock")).collect();
-    for (i, &(p, s)) in blocks.iter().enumerate() {
-        for d in &ahead {
-            let Some(&j) = index.get(&(p + *d)) else { continue };
-            let (a, b) = (root(&mut up, i as u32), root(&mut up, j));
-            let k = j as usize;
-            if leaf[i] != leaf[k] && heavy(reg, if leaf[i] { blocks[k].1 } else { s }) {
-                if parts.touch(s, blocks[k].1, *d) {
-                    let (l, h, down) = if leaf[i] { (i, k, d.y > 0) } else { (k, i, d.y < 0) };
+    let mut leaned = vec![0u8; runs.len()];
+    for i in 0..runs.len() {
+        let (x, z) = (runs[i].x, runs[i].z);
+        // Half of the neighbours, since the other half look back.
+        for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1), (1, -1)] {
+            let (from, to) = if (dx, dz) == (0, 0) { (i as u32 + 1, (i as u32 + 2).min(column(x, z).1)) } else { column(x + dx, z + dz) };
+            for k in from..to {
+                let k = k as usize;
+                let (a, b) = (&runs[i], &runs[k]);
+                if b.to < a.from - 1 {
+                    continue;
+                }
+                if b.from > a.to + 1 {
+                    break;
+                }
+                let apart = a.leaf != b.leaf && if a.leaf { b.heavy } else { a.heavy };
+                if !apart && root(&mut up, i as u32) == root(&mut up, k as u32) {
+                    continue;
+                }
+                // Every way the two can meet: level, or one step up or down.
+                let meets = |dy: i32| (a.from + dy).max(b.from) <= (a.to + dy).min(b.to);
+                let Some(dy) = [0, 1, -1].into_iter().find(|&dy| meets(dy) && parts.touch(a.s, b.s, IVec3::new(dx, dy, dz))) else { continue };
+                if apart {
+                    let (l, h, down) = if a.leaf { (i, k, dy > 0) } else { (k, i, dy < 0) };
                     leaned[l] |= 2;
                     leaned[h] |= if down { 1 } else { 2 };
+                } else {
+                    let (a, b) = (root(&mut up, i as u32), root(&mut up, k as u32));
+                    up[a as usize] = b;
                 }
-                continue;
-            }
-            if a != b && parts.touch(s, blocks[j as usize].1, *d) {
-                up[a as usize] = b;
             }
         }
     }
-    let mut size = vec![0u32; blocks.len()];
-    for i in 0..blocks.len() as u32 {
-        size[root(&mut up, i) as usize] += 1;
+    let mut size = vec![0usize; runs.len()];
+    for i in 0..runs.len() {
+        size[root(&mut up, i as u32) as usize] += (runs[i].to - runs[i].from + 1) as usize;
     }
     let Some(largest) = (0..size.len()).max_by_key(|i| size[*i]) else { return };
     let mut groups: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
-    for i in 0..blocks.len() {
+    for i in 0..runs.len() {
         let r = root(&mut up, i as u32);
-        if r as usize != largest && size[r as usize] as usize <= FLOATING {
+        if r as usize != largest && size[r as usize] <= FLOATING {
             groups.entry(r).or_default().push(i);
         }
     }
@@ -201,7 +268,7 @@ fn floating(parts: &mut Parts, world: &World, before: Option<&World>, out: &mut 
         if !resting && g.iter().any(|i| leaned[*i] != 0) {
             continue;
         }
-        let cells: Vec<(IVec3, StateId)> = g.iter().map(|i| blocks[*i]).collect();
+        let cells: Vec<(IVec3, StateId)> = g.iter().flat_map(|i| (runs[*i].from..=runs[*i].to).map(|y| IVec3::new(runs[*i].x, y, runs[*i].z))).map(|p| (p, world.get(p))).collect();
         let (lo, hi) = cells.iter().fold((cells[0].0, cells[0].0), |(a, b), c| (a.min(c.0), b.max(c.0)));
         let held = |p: IVec3| Dir::ALL.into_iter().any(|d| reg.block(world.get(p + d.offset())).short() == "barrier") || loose::wet(reg, world.get(p - IVec3::Y));
         let changed = |b: &World| cells.iter().any(|c| iter_box(c.0 - 1, c.0 + 1).any(|q| b.get(q) != world.get(q)));
@@ -226,25 +293,35 @@ fn floating(parts: &mut Parts, world: &World, before: Option<&World>, out: &mut 
 fn dead_ends(reg: &Registry, models: &aib_assets::BlockModels, world: &World, before: Option<&World>, out: &mut Vec<(String, IVec3)>) {
     /// The most a player climbs by jumping.
     const CLIMB: f32 = 1.25;
-    let mut solid: FxHashMap<StateId, Vec<Part>> = FxHashMap::default();
+    // Only near steps, with room to follow a flight to its end.
+    let steps: Vec<bool> = (0..reg.states.len() as u16).map(StateId).map(|s| reg.block(s).is("StairBlock") || reg.block(s).is("SlabBlock")).collect();
+    let mut near: FxHashSet<IVec3> = world.sections().filter(|(_, sec)| (0..4096).any(|i| steps[sec.get(i).0 as usize])).map(|(k, _)| k).collect();
+    near = near.iter().flat_map(|k| iter_box(*k - 1, *k + 1)).collect();
     // Where a player can stand, and how high.
-    let mut ground: FxHashMap<IVec3, f32> = FxHashMap::default();
-    for (k, sec) in world.sections() {
-        for i in 0..4096 {
-            let s = sec.get(i);
-            let p = k * 16 + aib_core::world::local_pos(i);
-            let b = reg.block(s);
-            if !reg.info(s).blocks_motion || reg.info(world.get(p + IVec3::Y)).full_cube || ["FenceBlock", "WallBlock", "IronBarsBlock", "LeavesBlock"].iter().any(|c| b.is(c)) {
-                continue;
+    let near: Vec<IVec3> = near.into_iter().collect();
+    let ground: FxHashMap<IVec3, f32> = near
+        .par_iter()
+        .filter_map(|k| Some((*k, world.section(*k)?)))
+        .flat_map_iter(|(k, sec)| {
+            let mut solid: FxHashMap<StateId, Vec<Part>> = FxHashMap::default();
+            let mut out = vec![];
+            for i in 0..4096 {
+                let s = sec.get(i);
+                let p = k * 16 + aib_core::world::local_pos(i);
+                let b = reg.block(s);
+                if !reg.info(s).blocks_motion || reg.info(world.get(p + IVec3::Y)).full_cube || ["FenceBlock", "WallBlock", "IronBarsBlock", "LeavesBlock"].iter().any(|c| b.is(c)) {
+                    continue;
+                }
+                let mut of = |s: StateId| solid.entry(s).or_insert_with(|| crate::walk::solids(reg, models, s)).clone();
+                let Some(top) = of(s).iter().map(|b| b.1.y).reduce(f32::max) else { continue };
+                let blocked = (1..=2).any(|up| of(world.get(p + IVec3::Y * up)).iter().any(|b| b.0.y + (up as f32) < top + 1.8));
+                if !blocked {
+                    out.push((p, p.y as f32 + top));
+                }
             }
-            let mut of = |s: StateId| solid.entry(s).or_insert_with(|| crate::walk::solids(reg, models, s)).clone();
-            let Some(top) = of(s).iter().map(|b| b.1.y).reduce(f32::max) else { continue };
-            let blocked = (1..=2).any(|up| of(world.get(p + IVec3::Y * up)).iter().any(|b| b.0.y + (up as f32) < top + 1.8));
-            if !blocked {
-                ground.insert(p, p.y as f32 + top);
-            }
-        }
-    }
+            out
+        })
+        .collect();
     let step = |p: IVec3| reg.block(world.get(p)).is("StairBlock") || reg.block(world.get(p)).is("SlabBlock");
     let around = |p: IVec3| {
         let ground = &ground;

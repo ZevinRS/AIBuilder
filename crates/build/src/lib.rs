@@ -17,6 +17,7 @@ pub mod plan;
 pub mod project;
 pub mod script;
 pub mod shape;
+pub mod terrain;
 
 
 pub use project::Project;

@@ -143,6 +143,11 @@ pub fn misplaced(reg: &Registry, w: &World, solids: &mut dyn FnMut(StateId) -> V
 
 /// Long openings one block high or wide, straight through a wall that shelters something.
 pub fn slits(reg: &Registry, w: &World, keys: &[IVec3]) -> Vec<Slip> {
+    use rayon::prelude::*;
+    keys.par_iter().flat_map_iter(|k| slits_in(reg, w, *k)).collect()
+}
+
+fn slits_in(reg: &Registry, w: &World, k: IVec3) -> Vec<Slip> {
     let solid = |p: IVec3| {
         let s = w.get(p);
         reg.info(s).blocks_motion && loose::counts(reg, s) && !reg.block(s).is("LeavesBlock")
@@ -153,11 +158,10 @@ pub fn slits(reg: &Registry, w: &World, keys: &[IVec3]) -> Vec<Slip> {
     let covered = |p: IVec3| (1..=12).any(|y| solid(p + IVec3::Y * y));
     let mut seen: FxHashSet<(IVec3, bool, bool)> = FxHashSet::default();
     let mut out = vec![];
-    for k in keys {
-        let Some(sec) = w.section(*k) else { continue };
+    if let Some(sec) = w.section(k) {
         // Every opening has a block under it, which may be in the section below.
         for i in (0..4096).filter(|i| reg.info(sec.get(*i)).full_cube) {
-            let p = *k * 16 + local_pos(i) + IVec3::Y;
+            let p = k * 16 + local_pos(i) + IVec3::Y;
             if !open(p) {
                 continue;
             }

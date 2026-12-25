@@ -527,7 +527,10 @@ impl Server {
                 let l: Vec<_> = loose.into_iter().filter(|l| l.breaks).collect();
                 bail!("Nothing was placed, because this project is update safe and these would break, fall or change:\n{}\nGive them proper support, or find another way to get the same look.{}", loose::lines(&l).join("\n"), hold(&reg, &o.world, &l, p.limits.survival));
             }
+            let tick = |n: &str| if std::env::var_os("AIB_TIME").is_some() { eprintln!("{n}: {:?}", t.elapsed()) };
+            tick("checks");
             let hold = hold(&reg, &o.world, &loose, p.limits.survival);
+            tick("hold");
             // Only what this edit broke, since a build in progress differs from its plan anyway.
             let mut strayed: Vec<String> = plan.filter(|_| changed).map_or(vec![], |b| {
                 let old = b.compare(&reg, &before);
@@ -545,6 +548,7 @@ impl Server {
             if changed {
                 p.commit(a.label.as_deref().unwrap_or("build"), o.world);
                 p.save(&reg)?;
+                tick("save");
             }
             let mut s = saved + &if changed { format!("Placed {} blocks", o.placed) } else { "Nothing changed".into() };
             if let Some((lo, hi)) = o.bounds {

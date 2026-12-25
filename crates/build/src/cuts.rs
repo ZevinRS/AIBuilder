@@ -3,6 +3,7 @@
 use crate::script::firm;
 use aib_core::world::{iter_box, local_pos};
 use aib_core::{IVec3, Registry, StateId, World};
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,38 +37,43 @@ fn material(name: &str) -> String {
 
 /// `any_size` is for a single object. For whole edits, large parts only count where they run into another piece.
 pub fn find(reg: &Registry, was: &World, now: &World, any_size: bool) -> Vec<Cut> {
-    let mut fresh: FxHashSet<IVec3> = FxHashSet::default();
-    let mut cut: FxHashMap<IVec3, Cut> = FxHashMap::default();
-    for key in now.changed_sections(was) {
-        let Some(sec) = now.section(key) else { continue };
-        let old = was.section(key);
-        for i in 0..4096 {
-            let (new, old) = (sec.get(i), old.map_or(StateId::AIR, |s| s.get(i)));
-            if new == old || new == StateId::AIR || reg.block(new).short() == reg.block(old).short() {
-                continue;
-            }
-            let p = key * 16 + local_pos(i);
-            fresh.insert(p);
-            let names = (reg.block(old).short(), reg.block(new).short());
-            if firm(reg, old) && !terrain(names.0) && material(names.0) != material(names.1) {
-                cut.insert(p, Cut { at: p, old, new });
-            }
-        }
-    }
+    let changed: Vec<IVec3> = now.changed_sections(was).into_iter().collect();
+    // Placed over nothing, or over something of another name.
+    let placed = |p: IVec3| {
+        let (new, old) = (now.get(p), was.get(p));
+        new != old && new != StateId::AIR && reg.block(new).id != reg.block(old).id
+    };
+    let cut: FxHashMap<IVec3, Cut> = changed
+        .par_iter()
+        .filter_map(|key| Some((*key, now.section(*key)?, was.section(*key)?)))
+        .flat_map_iter(|(key, sec, before)| {
+            (0..4096).filter_map(move |i| {
+                let (new, old) = (sec.get(i), before.get(i));
+                if new == old || new == StateId::AIR || old == StateId::AIR || reg.block(new).id == reg.block(old).id {
+                    return None;
+                }
+                let names = (reg.block(old).short(), reg.block(new).short());
+                let at = key * 16 + local_pos(i);
+                (firm(reg, old) && !terrain(names.0) && material(names.0) != material(names.1)).then_some((at, Cut { at, old, new }))
+            })
+        })
+        .collect();
     if cut.is_empty() {
         return vec![];
     }
     let mut out = vec![];
     let mut starts: Vec<IVec3> = cut.keys().copied().collect();
     starts.sort_by_key(|p| (p.y, p.z, p.x));
+    let mut seen: FxHashSet<IVec3> = FxHashSet::default();
     for start in starts {
-        if !fresh.remove(&start) {
+        if !seen.insert(start) {
             continue;
         }
         let (mut part, mut i) = (vec![start], 0);
-        while i < part.len() {
+        // Far past the size where only its ends matter.
+        while i < part.len() && part.len() < 400_000 {
             let p = part[i];
-            part.extend(iter_box(p - 1, p + 1).filter(|q| fresh.remove(q)));
+            part.extend(iter_box(p - 1, p + 1).filter(|q| placed(*q) && seen.insert(*q)));
             i += 1;
         }
         let hits: Vec<Cut> = part.iter().filter_map(|p| cut.get(p).copied()).collect();

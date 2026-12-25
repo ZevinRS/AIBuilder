@@ -55,6 +55,32 @@ Each takes a table; only the options shown before `|` are required. Use them for
 - `tree{x,y,z | kind="round"|"pads"|"conifer"|"palm"|"dead", height, spread, lean=0..0.8, log, leaves, tufts, seed}` `y` is the first block above ground. `lean` is how far the top moves sideways as a share of the height: 0.4 is a normal palm. Trunks stop at anything built, and say so. Every position gives a different tree; inside `at`, pass a `seed`. `pads` has separate flat clumps with hanging strands.
 - `swirl{x,y,z,r | block={...}, spark, arms=3, turns=1, depth=0, width, gaps, hole, upright=true, seed}` spiral of torn strands for portals and magic. `depth` makes it a funnel; `upright` stands it up facing north and south.
 
+## Terrain
+Shape land as a whole, then turn it into blocks. `terrain{x1,z1,x2,z2, y=20}` starts flat at height 20. Without `y` it takes the ground that is already there, so hills can be raised or paths cut later; anything built, and the ground under it, stays as it is. Up to about 2400 blocks a side.
+```lua
+local land = terrain{x1=-80,z1=-80,x2=80,z2=80,y=20}
+land:noise{height=4, scale=50}
+land:raise{x=-25,z=-25,r=45,rz=34,turn=30, height=30, fade=14, rough=8}
+land:terrace{step=7}
+land:river{points={{-70,40},{0,30},{78,20}}, width=9}
+land:path{points={{70,70},{20,-10},{0,0}}, width=3, block="dirt_path"}
+land:build{rock=mix{stone=4,andesite=2,tuff=1,scale=8}, overhang=2.5, plants="6 short_grass, 1 poppy"}
+```
+Where a step works: `x,z,r` with `rz` and `turn` for an oval, `x1,z1,x2,z2` for a box, `points` for an outline, `points` with `width` for a strip, or nothing for everywhere. `rough` makes its outline wander by that many blocks. `fade` is how many blocks it takes to reach full effect: the whole radius gives a round hill, 10 a plateau, 0 a sheer edge.
+- `raise{height}` negative digs. `level{[y]}` flattens, for a building site. `noise{height,scale,ridged,octaves,seed}` `ridged` makes mountain ridges
+- `terrace{step=5, flat=0.85, wander=0.5}` stepped shelves. `smooth{radius=3}`. `erode{strength=1}` gullies and slopes, for mountains
+- `river{points,width,depth=3,bank}` runs from the first point to the last and never climbs. `water{y}` fills everything lower. `path{points,width,block}` levels a walkable way
+- `island{x,z,r,depth}` cuts out a floating island and tapers it underneath. Do rivers after it
+- `paint{block, above, below, steeper, flatter}` chooses the surface. `each(function(x,z,y) return y end)` sets any height
+- `height(x,z)` and `slope(x,z)` read it
+- `build{top="grass_block", soil="dirt", rock="stone", shore="sand", depth=3, above={{90,"snow_block"}}, plants, density=0.25, overhang=0, beach=3, steep=1.4, bottom}` `overhang` makes cliffs bulge and undercut by that many blocks; 2 to 3 looks natural. `steep` is the slope where rock shows
+
+Scenery, all of which stops at anything built:
+- `rock{x,y,z,r | height, block, cap="grass_block", lean, toward, rough, layers, seed}` a boulder, or a standing stone when `height` is over twice `r`. Give neighbours the same `toward`.
+- `arch{from={x,y,z},to={x,y,z},height | r=2.5, sweep, block}` and `cave{points={{x,y,z,[r]},...} | r=3, floor}`
+- `scatter{x1,x2,z1,z2,count | gap=4, on="grass_block", clump=0.6, flat=1, above, below, avoid=function(x,z) return true end}` finds spots: `for _, p in scatter{...} do tree{x=p.x,y=p.y,z=p.z, height=10+p.r*8} end`. `p.r` is a random 0 to 1.
+- Any shape takes `:rough(blocks, [scale], [seed])` for an uneven, natural surface.
+
 ## From the blueprint
 Once a plan is drawn with the blueprint tool, scripts can use it, so nothing has to be measured twice.
 - `raise_plan{| walls="stone_bricks", floors="oak_planks", stairs, doors="oak_door", yard="grass_block", only="ground"}` builds floors, walls, doorways and stairs exactly as planned. Without `doors`, doorways stay open. `only` limits it to one floor. The roof, ceilings above the top floor and everything else are yours to add.
@@ -138,7 +164,7 @@ Aim for the quality of a popular showcase build, even for a short request. "Smal
 
 **Trees.** Give each a flared base, visible branches, and separate leaf clumps with gaps between them. Mix two leaf types, keep the underside flat or hanging, and top it with tufts. Conifers are about five times as tall as wide, with scattered leaves and trunk showing through. Vary the size within a group.
 
-**Terrain.** Finish what is under a floating island too: taper it to uneven hanging points, going from dirt to stone in large patches. Start with one dominant landmark and a path that leads to it. Cliffs are steep with vertical ridges, broken by flat grassy shelves; plants grow on the flat parts. Give rock a clear direction instead of noise. Change material by region, and step shallows from sand to deep water.
+**Terrain.** Build hills from two or three overlapping lopsided ovals of different heights, not one round mound. Give them flat grassy shelves with near-vertical rock between, taller on one side. Finish what is under a floating island too: taper it to uneven hanging points, going from dirt to stone in large patches. Start with one dominant landmark and a path that leads to it. Cliffs are steep with vertical ridges, broken by flat grassy shelves; plants grow on the flat parts. Give rock a clear direction instead of noise. Change material by region, and step shallows from sand to deep water.
 
 **Surroundings.** Curved paths with worn edges, hedges, fences, a tree or two taller than the eaves, and tufts of grass and flowers. Avoid even scatter; cluster things and leave gaps.
 

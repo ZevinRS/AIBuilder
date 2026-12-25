@@ -755,6 +755,171 @@ function raise_plan(t)
 end
 
 -- Whether a position lies in something on the map, or within `margin` blocks of it.
+-- What terrain is made of, so scenery never eats into something built.
+local EARTH = "air,replaceable,stone,andesite,diorite,granite,tuff,calcite,deepslate,grass_block,dirt,coarse_dirt,podzol,moss_block,gravel,sand,red_sand,sandstone,red_sandstone,terracotta,snow_block,mud,clay,water"
+
+-- A boulder, outcrop or standing stone, sunk into the ground with an uneven surface.
+function rock(t)
+	local o = options("rock", t, {
+		x = REQUIRED, y = REQUIRED, z = REQUIRED, r = 3, height = "", block = "3 stone, 2 andesite, 1 tuff", cap = "", lean = 0, toward = "", rough = "", layers = 0, seed = "", only = EARTH,
+	})
+	local seed = o.seed or floor(rand(o.x, o.y, o.z, 4) * 100000)
+	local r, H = o.r, o.height or o.r * 1.3
+	local rough = o.rough or min(max(r * 0.22, 0.5), 3)
+	local way = o.toward and math.rad(o.toward) or rand(1, 2, 3, seed) * 2 * pi
+	local dx, dz = sin(way), -cos(way)
+	local squash, turn = 0.7 + 0.3 * rand(2, 2, 3, seed), rand(3, 2, 3, seed) * 180
+	local body
+	local function add(s)
+		body = body and body:union(s, 1) or s
+	end
+	if H > r * 2 then
+		-- Taller than wide: narrow at the foot, widest above the middle.
+		local n = max(floor(H / 3), 3)
+		local points = {}
+		for i = 0, n do
+			local u = i / n
+			local w = r * (0.72 + 0.35 * sin(u * 2.6)) * (u > 0.85 and 0.75 or 1)
+			points[i + 1] = { o.x + dx * o.lean * H * u ^ 1.3, o.y - 1 + (H - r * 0.6) * u, o.z + dz * o.lean * H * u ^ 1.3, max(w - 0.5, 0.3) }
+		end
+		add(shape.path(points))
+	else
+		local n = 2 + floor(rand(4, 2, 3, seed) * 2)
+		for i = 1, n do
+			local a, k = rand(i, 5, 3, seed) * 2 * pi, i == 1 and 0 or 0.45
+			local s = i == 1 and 1 or 0.5 + 0.25 * rand(i, 6, 3, seed)
+			add(shape.ellipsoid(o.x + cos(a) * r * k + dx * o.lean * H * 0.5, o.y + H * 0.3 * s, o.z + sin(a) * r * k * squash + dz * o.lean * H * 0.5, r * s, H * 0.7 * s, r * s * squash):rotate("y", turn, o.x, o.y, o.z))
+		end
+	end
+	if rough > 0 then
+		body = body:rough(rough, max(r * 0.9, 3), seed)
+	end
+	-- Overhanging shelves, for stacked stone.
+	if o.layers > 0 then
+		for i = 1, o.layers do
+			local y = o.y + H * i / (o.layers + 1)
+			body = body:subtract(shape.torus(o.x + dx * o.lean * (y - o.y), y, o.z + dz * o.lean * (y - o.y), r * 1.05, 0.4))
+		end
+	end
+	place(body, o.block, { only = o.only })
+	if o.cap then
+		local x1, _, z1, x2, y2, z2 = body:bounds()
+		for x = x1, x2 do
+			for z = z1, z2 do
+				local y, name = ground(x, z, { from = y2 + 1 })
+				if y and y > o.y + H * 0.45 and name ~= "grass_block" and o.block and get(x, y + 1, z) == "air" then
+					local side = max(abs(x - (x1 + x2) / 2) / (x2 - x1 + 1), abs(z - (z1 + z2) / 2) / (z2 - z1 + 1))
+					if side < 0.46 then
+						set(x, y, z, o.cap)
+					end
+				end
+			end
+		end
+	end
+	return o.y + H
+end
+
+-- A natural stone arch between two points on the ground.
+function arch(t)
+	local o = options("arch", t, { from = REQUIRED, to = REQUIRED, height = REQUIRED, r = 2.5, block = "3 stone, 2 andesite, 1 tuff", rough = 1, sweep = 0, seed = 0, only = EARTH })
+	local a, b = o.from, o.to
+	local dx, dz = b[1] - a[1], b[3] - a[3]
+	local long = max(math.sqrt(dx * dx + dz * dz), 1)
+	local points = {}
+	for i = 0, 16 do
+		local u = i / 16
+		local up = sin(u * pi) ^ 0.75
+		points[i + 1] = {
+			a[1] + dx * u - dz / long * o.sweep * up, a[2] - 1 + (b[2] - a[2]) * u + o.height * up, a[3] + dz * u + dx / long * o.sweep * up,
+			o.r * (1.35 - 0.5 * up) - 0.5,
+		}
+	end
+	local body = shape.path(points)
+	if o.rough > 0 then
+		body = body:rough(o.rough, o.r * 2 + 2, o.seed)
+	end
+	return place(body, o.block, { only = o.only })
+end
+
+-- A winding tunnel or cavern. Only cuts through natural ground.
+function cave(t)
+	local o = options("cave", t, { points = REQUIRED, r = 3, rough = 1.2, floor = "", seed = 0, only = EARTH .. ",!water" })
+	local dig = "stone,andesite,diorite,granite,tuff,calcite,deepslate,grass_block,dirt,coarse_dirt,podzol,moss_block,gravel,sand,red_sand,sandstone,red_sandstone,terracotta,snow_block,mud,clay,replaceable"
+	local body = shape.curve(o.points, o.r):rough(o.rough, o.r * 1.6 + 2, o.seed)
+	local n = place(body, "air", { only = dig })
+	if o.floor then
+		local x1, y1, z1, x2, y2, z2 = body:bounds()
+		for x = x1, x2 do
+			for z = z1, z2 do
+				for y = y1, y2 do
+					if get(x, y, z) == "air" and get(x, y - 1, z) ~= "air" then
+						place(shape.box(x, y - 1, z, x, y - 1, z), o.floor, { only = dig })
+						break
+					end
+				end
+			end
+		end
+	end
+	return n
+end
+
+-- Spots for trees, rocks and plants: spaced apart, in clusters, on suitable ground.
+function scatter(t)
+	local o = options("scatter", t, {
+		x1 = REQUIRED, x2 = REQUIRED, z1 = REQUIRED, z2 = REQUIRED, count = REQUIRED, gap = 4, on = "grass_block", clump = 0.6, scale = 24, flat = 1, above = "", below = "", from = "", avoid = "", seed = 0,
+	})
+	box(o)
+	local want = {}
+	if o.on then
+		for name in string.gmatch(o.on, "[%w_]+") do
+			want[name] = true
+		end
+	end
+	local cells, found = {}, {}
+	local size = max(o.gap, 1)
+	local w, d = o.x2 - o.x1 + 1, o.z2 - o.z1 + 1
+	for try = 1, min(o.count * 30, 60000) do
+		if #found >= o.count then
+			break
+		end
+		local x, z = floor(o.x1 + rand(try, 1, 0, o.seed) * w), floor(o.z1 + rand(try, 2, 0, o.seed) * d)
+		local k = 1 - o.clump + o.clump * (perlin(x / o.scale, z / o.scale, 0, o.seed + 5, 2) ^ 2) * 2
+		if rand(try, 3, 0, o.seed) < k then
+			local cx, cz, clear = floor(x / size), floor(z / size), true
+			for i = -1, 1 do
+				for j = -1, 1 do
+					for _, p in cells[(cx + i) .. "," .. (cz + j)] or {} do
+						if (p.x - x) ^ 2 + (p.z - z) ^ 2 < o.gap ^ 2 then
+							clear = false
+						end
+					end
+				end
+			end
+			if clear and not (o.avoid and o.avoid(x, z)) then
+				local y, name = ground(x, z, o.from and { from = o.from } or nil)
+				if y and (next(want) == nil or want[name]) and (not o.above or y >= o.above) and (not o.below or y <= o.below) then
+					local level = true
+					for _, s in { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } } do
+						local n = ground(x + s[1], z + s[2], o.from and { from = o.from } or nil)
+						if not n or abs(n - y) > o.flat then
+							level = false
+						end
+					end
+					local here = get(x, y + 1, z)
+					if level and not string.find(here, "water") then
+						local p = { x = x, y = y + 1, z = z, on = name, i = #found + 1, r = rand(try, 4, 0, o.seed) }
+						table.insert(found, p)
+						local key = cx .. "," .. cz
+						cells[key] = cells[key] or {}
+						table.insert(cells[key], p)
+					end
+				end
+			end
+		end
+	end
+	return found
+end
+
 function on_map(name, x, z, margin)
 	local t = map and map[name] or fail("there is nothing called " .. tostring(name) .. " on the map")
 	local function near(d)
