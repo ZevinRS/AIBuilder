@@ -1,6 +1,6 @@
 //! The MCP tools.
 use crate::state::App;
-use crate::{blueprint, heads, modeling, catalog, checks, inside, map_view, notes, references, view};
+use crate::{blueprint, heads, modeling, catalog, checks, inside, map_view, notes, references, packs, view};
 use aib_build::{Project, loose};
 use aib_core::IVec3;
 use aib_core::world::iter_box;
@@ -523,6 +523,19 @@ impl Server {
         .await
     }
 
+    #[tool(description = "Asset packs: parts shared by every project, such as windows, roofs, props, trees, heads, models, functions and palettes. Search them before building something from scratch, and place one in a build script with asset(x, y, z, \"pack/name\", {facing=\"west\"}). Save parts that turned out well and could be used again.")]
+    async fn pack(&self, Parameters(a): Parameters<packs::Args>) -> CallToolResult {
+        self.run(move |app| {
+            let r = packs::run(app, a)?;
+            let mut out = vec![ContentBlock::text(r.text)];
+            if let Some(img) = r.picture {
+                out.push(jpeg(references::jpeg(&image::DynamicImage::ImageRgba8(img), 1600)?));
+            }
+            Ok(out)
+        })
+        .await
+    }
+
     #[tool(description = "Make a detailed model out of display entities by itself, before it goes in the build: furniture, vehicles, animals, statues, signs. Work in pixels on an empty grid, look at it from all sides, refine it, then put copies in the build with place_model(name, x, y, z, {rotate=90}) in a build script. Only for projects with display entities turned on. Read the guide's part on models first.")]
     async fn model(&self, Parameters(a): Parameters<ModelArgs>) -> CallToolResult {
         self.run(move |app| {
@@ -585,11 +598,12 @@ impl Server {
     async fn build(&self, Parameters(a): Parameters<BuildArgs>) -> CallToolResult {
         self.run(move |app| {
             let reg = app.assets.registry.clone();
+            let app_packs = app.packs.clone();
             let p = app.project()?;
             let t = Instant::now();
             let plan = p.plan.as_ref().map(|l| l.build());
             let kit = format!("{}\n{}", crate::prompts::kit(), plan.as_ref().map_or(String::new(), |b| b.luau()) + &p.map.as_ref().map_or(String::new(), |m| m.luau()));
-            let mut setup = aib_build::Setup { heads: p.heads.keys().cloned().collect(), models: p.models.clone(), limits: p.limits.clone(), kit, functions: p.functions.clone(), locks: p.locks.clone() };
+            let mut setup = aib_build::Setup { heads: p.heads.keys().cloned().collect(), skins: Arc::new(p.heads.clone()), packs: app_packs, models: p.models.clone(), limits: p.limits.clone(), kit, functions: p.functions.clone(), locks: p.locks.clone() };
             let mut saved = String::new();
             if !a.functions.is_empty() {
                 for (name, code) in &a.functions {
@@ -652,6 +666,7 @@ impl Server {
                 p.save(&reg)?;
             }
             if changed {
+                p.heads.extend(o.brought);
                 p.commit(a.label.as_deref().unwrap_or("build"), o.world);
                 p.save(&reg)?;
                 tick("save");

@@ -1,4 +1,5 @@
 """Drives the server over stdio as an MCP client would. Usage: python tests/mcp_smoke.py [exe] [output dir]"""
+import re
 import base64, json, os, subprocess, sys, tempfile, threading, time
 
 exe = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "target/debug/aibuilder.exe")
@@ -248,6 +249,29 @@ r = call("export", format="schem", hide=["Boulders"])
 assert "not published yet: lamp" in r, r
 r = call("head", name="lamp", script='pixel("front",0,0,"#ff0000")', keep=True)
 assert "lamp: painted" in call("head"), r
+r = call("build", script="""at(200,10,0,{},function()
+  fill(0,0,0,4,5,0,mix{stone_bricks=4,cracked_stone_bricks=1}) fill(1,1,0,3,3,0,"air") fill(1,1,-1,3,3,-1,"light_blue_stained_glass")
+  fill(1,0,1,3,0,1,"spruce_stairs[facing=north,half=top]") set(0,4,1,"spruce_stairs[facing=east,half=top]") set(4,4,1,"spruce_stairs[facing=west,half=top]") fill(1,4,1,3,4,1,"spruce_slab[type=top]")
+  set(1,1,1,"potted_poppy") head(3,1,1,"south","lamp") item_frame(2,5,1,"south","clock") end)""", render=[])
+r = call("pack", image="pack_save", action="save", name="medieval/arched window", region=[200, 10, -1, 204, 15, 1], anchor=[202, 10, 0], description="Window with a flower shelf.", tags="window, medieval, small")
+assert "Saved medieval/arched window (build, 5x6x3)" in r and call.pictures == 1, r
+r = call("pack", action="save", name="medieval/warm stone", palette='{wall=mix{stone_bricks=4,cracked_stone_bricks=1}, trim="dark_oak_planks"}', description="Walls and trim.", tags="palette, stone, warm")
+assert 'palette("medieval/warm stone")' in r, r
+r = call("pack", action="save", name="medieval/boulder", function="rock", example='fill(-5,0,-5,5,0,5,"grass_block") rock(0,0,3)', description="Boulder on the ground.", tags="rock, terrain")
+assert "rock(x, z, r)" in r, r
+call("pack", action="save", name="medieval/lamp", head="lamp", description="Lamp.", tags="lamp, light")
+assert "arched window" in call("pack", image="packs", action="search", query="window") and call.pictures == 1
+file = re.search(r"Saved (.+\.aibpack) with 4 assets", call("pack", action="export", name="medieval")).group(1)
+assert "Added the pack" in call("pack", action="import", path=file, name="copy")
+call("project", action="create", name="packed")
+r = call("build", image="pack_use", script="""fill(-8,0,-8,8,0,8,"grass_block") local m=palette("medieval/warm stone") fill(-8,1,-8,8,8,-8,m.wall) fill(-8,9,-8,8,9,-8,m.trim)
+  asset(-4,1,-8,"copy/arched window",{swap={spruce="oak"}}) asset(4,1,-8,"medieval/arched window") asset(0,1,3,"medieval/arched window",{facing="west"}) asset(5,1,3,"medieval/arched window",{rotate=180,mirror=true})""", render=["orbit:25,20"])
+assert "Did you mean" not in r or "arched" not in r, r
+assert "lamp: painted" in call("head")
+assert "different function" not in call("pack", action="use", name="medieval/boulder") and "rock(x, z, r)" in call("project", action="status")
+call("pack", action="remove", name="medieval/lamp")
+assert "there is no asset" in call("pack", action="show", name="medieval/lamp", fails=True)
+assert "Restored" in call("pack", action="restore", name="medieval/lamp")
 p.stdin.close()
 p.wait(10)
 os._exit(0)

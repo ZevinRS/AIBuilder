@@ -920,6 +920,13 @@ function scatter(t)
 	return found
 end
 
+-- Copies something saved in an asset pack. It is placed by its anchor, usually the middle of its base.
+function asset(x, y, z, id, o)
+  o = o or {}
+  local r = o.facing and asset_turn(id, o.facing) or o.rotate or 0
+  at(x, y, z, {rotate=r, mirror=o.mirror}, function() place_asset(id, o.swap) end)
+end
+
 -- A player head looking towards facing: a direction such as "south" or "northeast", or degrees.
 local TURNS = {north=0, northeast=2, east=4, southeast=6, south=8, southwest=10, west=12, northwest=14}
 function head(x, y, z, facing, skin, o)

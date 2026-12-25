@@ -102,7 +102,7 @@ struct FileEntity {
 }
 
 /// Swaps a finished file into place, waiting briefly if the viewer is reading the old one.
-fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
     for _ in 0..40 {
         match std::fs::rename(from, to) {
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => std::thread::sleep(std::time::Duration::from_millis(25)),

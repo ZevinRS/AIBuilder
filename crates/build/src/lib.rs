@@ -13,6 +13,7 @@ pub mod locks;
 pub mod loose;
 pub mod map;
 pub mod model;
+pub mod pack;
 pub mod palette;
 pub mod plan;
 pub mod project;

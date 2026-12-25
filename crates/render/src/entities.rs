@@ -8,7 +8,7 @@ use aib_assets::{Assets, BakedQuad, Layer, Part, SpriteId};
 use aib_core::{Dir, Entity, IVec3, World, entity};
 use anyhow::{Context, Result};
 use fastnbt::Value as Nbt;
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Vec3};
 use rustc_hash::FxHashMap;
 
 /// Faces to add to each section, with their material.
@@ -186,7 +186,7 @@ impl Pen<'_> {
                     text += &format!("[{}]", p.join(","));
                 }
                 let s = self.a.registry.parse_state(&text)?;
-                let m = here * matrix(e);
+                let m = here * entity::transform(e);
                 let info = self.a.registry.info(s).clone();
                 self.material = info.light << 4;
                 if info.light > 0 {
@@ -206,12 +206,12 @@ impl Pen<'_> {
                 Ok(())
             }
             "item_display" => {
-                self.item(e.field("item").context("no item")?, "none", here * matrix(e) * turn(Vec3::Y, 180.0))
+                self.item(e.field("item").context("no item")?, "none", here * entity::transform(e) * turn(Vec3::Y, 180.0))
             }
             "text_display" => {
                 let words = e.field("text").map(plain).unwrap_or_default();
                 let back = e.field("background").and_then(number).unwrap_or(0.0) != 0.0;
-                self.text(&words, back, here * matrix(e))
+                self.text(&words, back, here * entity::transform(e))
             }
             // Collision only.
             _ => Ok(()),
@@ -329,16 +329,6 @@ fn find(p: &Part, name: &str) -> Option<(Mat4, Part)> {
     p.children.iter().find_map(|(n, c)| if n == name { Some((m, c.clone())) } else { find(c, name).map(|(k, c)| (m * k, c)) })
 }
 
-fn matrix(e: &Entity) -> Mat4 {
-    let l = list(e.field("transformation"));
-    if let Ok(m) = <[f32; 16]>::try_from(l) {
-        return Mat4::from_cols_array(&m).transpose();
-    }
-    let Some(t) = e.field("transformation") else { return Mat4::IDENTITY };
-    let three = |k: &str, or: f32| <[f32; 3]>::try_from(list(field(t, k))).map_or(Vec3::splat(or), Vec3::from);
-    let quat = |k: &str| <[f32; 4]>::try_from(list(field(t, k))).map_or(Mat4::IDENTITY, |q| Mat4::from_quat(Quat::from_array(q).normalize()));
-    Mat4::from_translation(three("translation", 0.0)) * quat("left_rotation") * Mat4::from_scale(three("scale", 1.0)) * quat("right_rotation")
-}
 
 impl Special {
     /// Faces for every entity, sorted by the section their middle is in.

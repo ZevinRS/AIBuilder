@@ -9,6 +9,7 @@ mod map_view;
 mod notes;
 mod prompts;
 mod modeling;
+mod packs;
 mod props;
 mod references;
 mod state;

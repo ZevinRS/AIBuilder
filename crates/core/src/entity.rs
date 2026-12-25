@@ -1,10 +1,31 @@
 //! Things that are not blocks: cushions, paintings, frames, armor stands and displays.
 use fastnbt::Value;
 use crate::Dir;
-use glam::{DVec3, IVec3};
+use glam::{DVec3, IVec3, Mat4, Quat, Vec3};
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use std::sync::LazyLock;
+
+/// How a display's content is moved, turned and stretched around its position.
+pub fn transform(e: &Entity) -> Mat4 {
+    fn numbers(v: Option<&Value>) -> Vec<f32> {
+        let Some(Value::List(l)) = v else { return vec![] };
+        l.iter().filter_map(|v| match v {
+            Value::Float(n) => Some(*n),
+            Value::Double(n) => Some(*n as f32),
+            Value::Int(n) => Some(*n as f32),
+            _ => None,
+        }).collect()
+    }
+    let t = e.field("transformation");
+    if let Ok(m) = <[f32; 16]>::try_from(numbers(t)) {
+        return Mat4::from_cols_array(&m).transpose();
+    }
+    let Some(Value::Compound(t)) = t else { return Mat4::IDENTITY };
+    let three = |k: &str, or: f32| <[f32; 3]>::try_from(numbers(t.get(k))).map_or(Vec3::splat(or), Vec3::from);
+    let quat = |k: &str| <[f32; 4]>::try_from(numbers(t.get(k))).map_or(Mat4::IDENTITY, |q| Mat4::from_quat(Quat::from_array(q).normalize()));
+    Mat4::from_translation(three("translation", 0.0)) * quat("left_rotation") * Mat4::from_scale(three("scale", 1.0)) * quat("right_rotation")
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entity {

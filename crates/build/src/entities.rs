@@ -5,7 +5,7 @@ use crate::data::{compound, namespaced, text};
 use aib_core::transform::Turn;
 use aib_core::{Dir, Entity, IVec3, Registry, StateId, World, entity};
 use fastnbt::Value as Nbt;
-use glam::{DAffine3, DMat3, DQuat, DVec3, EulerRot, Mat4};
+use glam::{DAffine3, DMat3, DQuat, DVec3, EulerRot, Mat4, Vec3};
 use mlua::{Table, Value};
 
 /// Most shulkers one side of a piece of collision may use. Each is a living entity the server has to run.
@@ -86,6 +86,76 @@ pub fn item(name: &str) -> mlua::Result<Nbt> {
         return bad(format!("there is no item \"{short}\". Similar: {}", entity::similar_items(short).join(", ")));
     }
     Ok(compound([("id", text(namespaced(short))), ("count", Nbt::Int(1))]))
+}
+
+/// Moves an entity by whole blocks.
+pub fn shift(e: &mut Entity, by: IVec3) {
+    e.pos += by.as_dvec3();
+    if let Nbt::Compound(m) = &mut e.data
+        && let Some(Nbt::IntArray(p)) = m.get("block_pos")
+        && let [x, y, z] = p[..]
+    {
+        m.insert("block_pos".into(), spot(IVec3::new(x, y, z) + by));
+    }
+}
+
+/// An entity from somewhere else, moved and turned as if a script had placed it here.
+pub fn turned(reg: &Registry, p: Place, e: &Entity) -> Entity {
+    let mut out = e.clone();
+    out.pos = p.point(e.pos);
+    let Nbt::Compound(m) = &mut out.data else { return out };
+    let small = |v: Option<&Nbt>| v.and_then(crate::legacy::number).map(|n| n as usize);
+    if let Some(Nbt::List(l)) = m.get_mut("Rotation")
+        && let Some(Nbt::Float(yaw)) = l.first_mut()
+        && !e.is_display()
+    {
+        *yaw = p.yaw(*yaw as f64) as f32;
+    }
+    let cell = match m.get("block_pos") {
+        Some(Nbt::IntArray(b)) if b.len() == 3 => Some(IVec3::new(b[0], b[1], b[2])),
+        _ => None,
+    };
+    if let Some(at) = cell {
+        m.insert("block_pos".into(), spot(p.cell(at)));
+    }
+    if let (Some(at), Some(f)) = (cell, small(m.get("Facing"))) {
+        let d = p.turn.dir(Dir::ALL[f % 6]);
+        m.insert("Facing".into(), Nbt::Byte(d as i8));
+        out.pos = p.cell(at).as_dvec3() + 0.5 - d.offset().as_dvec3() * 0.46875;
+    } else if let (Some(at), Some(f)) = (cell, small(m.get("facing"))) {
+        let was = [Dir::South, Dir::West, Dir::North, Dir::East][f % 4];
+        let d = p.turn.dir(was);
+        let wide = crate::legacy::string(m.get("variant")).and_then(|n| entity::painting(n.trim_start_matches("minecraft:"))).map_or(1, |s| s[0]);
+        // Even widths have no middle block, so the anchor changes sides when mirrored.
+        let anchor = p.cell(at) - if p.turn.mirror && wide % 2 == 0 { IVec3::Y.cross(d.offset()) } else { IVec3::ZERO };
+        m.insert("facing".into(), Nbt::Byte((entity::yaw(d) as f64 / 90.0) as i8));
+        m.insert("block_pos".into(), spot(anchor));
+        out.pos = anchor.as_dvec3() + 0.5 - d.offset().as_dvec3() * 0.46875;
+    }
+    if e.is_display() {
+        let now = entity::transform(e);
+        let axes = p.axes().as_mat3();
+        let block = e.kind == "block_display";
+        // A block turns by changing its state, as placed blocks do, so the shape itself is turned back by as much.
+        let inner = if block {
+            Mat4::from_translation(Vec3::splat(0.5)) * Mat4::from_mat3(axes.transpose()) * Mat4::from_translation(Vec3::splat(-0.5))
+        } else {
+            Mat4::from_scale(Vec3::new(if p.turn.mirror { -1.0 } else { 1.0 }, 1.0, 1.0))
+        };
+        let t = Mat4::from_mat3(axes) * now * inner;
+        m.insert("transformation".into(), Nbt::List(t.transpose().to_cols_array().map(Nbt::Float).to_vec()));
+        if block
+            && let Some(Nbt::Compound(b)) = m.get("block_state")
+            && let Some(s) = crate::legacy::string(b.get("Name")).and_then(|n| reg.parse_state(n).ok())
+            && let Some(s) = Some(match b.get("Properties") {
+                Some(Nbt::Compound(p)) => p.iter().fold(s, |s, (k, v)| crate::legacy::string(Some(v)).and_then(|v| reg.with(s, k, v)).unwrap_or(s)),
+                _ => s,
+            })
+        {
+            m.insert("block_state".into(), state(reg, p.turn.state(reg, s)));
+        }
+    }
+    out
 }
 
 pub fn cushion(p: Place, at: DVec3, color: &str, facing: &Value) -> mlua::Result<Entity> {

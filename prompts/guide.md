@@ -109,6 +109,12 @@ Blocks placed in or under water fill with it as in the game, so stairs and slabs
 
 Put the ground a build is displayed on in `island`, with loose terrain, ponds and wild trees. Paths, gardens and yards that belong to the design get their own pieces, such as `garden`. The build must be complete without the island: foundations, floors and steps stay in `main`. Check with `hide=["island"]` in the render tool.
 
+## Asset packs
+Parts saved for any project. Search with the pack tool.
+- `asset(x,y,z,"medieval/arched window",[{facing="west", rotate=90, mirror=true, swap={spruce="oak", stone_bricks="mossy_stone_bricks"}}])` places a copy by its anchor. `facing` is where its front should look. `swap` changes materials, and a family name takes its stairs, slabs and fences along. Vary copies with `swap`, `mirror` and small edits, so a row of them does not look stamped.
+- `local m = palette("medieval/warm stone")` gives saved materials: `fill(..., m.wall)`.
+- Heads, models and functions are first copied into the project with the pack tool's `use`.
+
 ## Heads
 Player heads are cubes of half a block with 8x8 pixels on each side, painted with the head tool. Use them for small detailed props: food, crates, lamps, toys, potted things, globes, machines, faces.
 - `head(x,y,z,facing,name,[{wall=true}])` places one looking towards `facing`, which can be `"southeast"` or degrees. `wall` hangs it on the wall behind it.

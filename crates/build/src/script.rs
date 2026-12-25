@@ -1,4 +1,6 @@
 //! Runs Luau build scripts. Heavy work happens in Rust; scripts only describe it.
+use crate::heads::{Head, Heads};
+use crate::pack;
 use crate::library::{self, Functions};
 use crate::limits::Limits;
 use crate::locks::Guard;
@@ -20,6 +22,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,6 +33,10 @@ const MAX_VOLUME: i64 = 400_000_000;
 #[derive(Default, Clone)]
 pub struct Setup {
     pub heads: BTreeSet<String>,
+    /// The project's heads, to tell whether an asset's heads differ from them.
+    pub skins: Arc<Heads>,
+    /// Folder holding the asset packs.
+    pub packs: PathBuf,
     pub models: BTreeMap<String, Model>,
     pub limits: Limits,
     /// Defines extra functions in the same language.
@@ -40,6 +47,8 @@ pub struct Setup {
 }
 
 pub struct Outcome {
+    /// Heads that came with assets and are new to the project.
+    pub brought: Heads,
     pub locks: BTreeMap<String, i32>,
     /// Things worth knowing about how it went.
     pub notes: Vec<String>,
@@ -71,6 +80,10 @@ struct Ctx {
     reg: Arc<Registry>,
     world: World,
     heads: BTreeSet<String>,
+    skins: Arc<Heads>,
+    packs: PathBuf,
+    assets: HashMap<String, Rc<(pack::Notes, crate::Project)>>,
+    brought: Heads,
     frames: Vec<Frame>,
     output: String,
     placed: u64,
@@ -131,6 +144,55 @@ impl Ctx {
         self.placed -= 1;
         self.world.add_entity(e);
         Ok(())
+    }
+    /// An asset by name, read from its pack once.
+    fn asset(&mut self, id: &str) -> mlua::Result<Rc<(pack::Notes, crate::Project)>> {
+        if let Some(a) = self.assets.get(id) {
+            return Ok(a.clone());
+        }
+        let a = Rc::new(pack::open(&self.reg, &self.packs, id).map_err(err)?);
+        self.assets.insert(id.into(), a.clone());
+        Ok(a)
+    }
+    /// Copies an asset into the build here.
+    fn place_asset(&mut self, id: &str, swaps: &[(String, String)]) -> mlua::Result<()> {
+        if self.bench.is_some() {
+            return Err(mlua::Error::runtime("assets go in the build tool, not in a model"));
+        }
+        let a = self.asset(id)?;
+        if a.1.world.count() == 0 && a.1.world.entities().next().is_none() {
+            return Err(mlua::Error::runtime(format!("\"{id}\" is a {}, which is not placed. Look it up with the pack tool to see how it is used", a.0.kind.name())));
+        }
+        // Heads keep their look even when the project has a different one by the same name.
+        let mut names = HashMap::new();
+        for (n, h) in &a.1.heads {
+            let same = |other: &Head| other.skin == h.skin;
+            let spare = std::iter::once(n.clone()).chain((2..).map(|i| format!("{n} {i}"))).find(|n| self.skins.get(n).or(self.brought.get(n)).is_none_or(same)).unwrap();
+            if !self.skins.contains_key(&spare) {
+                self.brought.insert(spare.clone(), h.clone());
+            }
+            if spare != *n {
+                names.insert(n.clone(), spare);
+            }
+        }
+        let world = if names.is_empty() { a.1.world.clone() } else { crate::heads::renamed(&a.1.world, &names) };
+        let mut swapped: FxHashMap<StateId, StateId> = FxHashMap::default();
+        for (key, s) in world.sections() {
+            for i in (0..4096).filter(|&i| s.get(i) != StateId::AIR) {
+                let was = s.get(i);
+                let now = match swapped.get(&was) {
+                    Some(n) => *n,
+                    None => {
+                        let n = pack::swap(&self.reg, was, swaps).map_err(err)?;
+                        swapped.insert(was, n);
+                        n
+                    }
+                };
+                self.set(key * SIZE + aib_core::world::local_pos(i), now, s.block_entities.get(&(i as u16)).map(|d| (**d).clone()));
+            }
+        }
+        let spot = self.spot();
+        world.entities().try_for_each(|e| self.add(entities::turned(&self.reg.clone(), spot, e)))
     }
     fn solid(&mut self, b: entities::Tilted) -> mlua::Result<()> {
         let (barriers, shulkers) = entities::collide(&self.reg, &mut self.world, b)?;
@@ -546,7 +608,7 @@ fn block_box(lo: IVec3, hi: IVec3) -> Arc<Shape> {
 /// Runs a script against a copy of the world. Nothing changes if it fails.
 pub fn run(reg: &Arc<Registry>, world: &World, setup: &Setup, code: &str, auto_connect: bool, limit: Duration) -> Result<Outcome> {
     let guards = setup.locks.iter().map(|(n, above)| Guard { name: n.clone(), above: *above, was: world.clone() }).collect();
-    let ctx = Rc::new(RefCell::new(Ctx { world: world.clone(), heads: setup.heads.clone(), limits: setup.limits.clone(), models: setup.models.clone(), guards, ..Ctx::new(reg) }));
+    let ctx = Rc::new(RefCell::new(Ctx { world: world.clone(), heads: setup.heads.clone(), skins: setup.skins.clone(), packs: setup.packs.clone(), limits: setup.limits.clone(), models: setup.models.clone(), guards, ..Ctx::new(reg) }));
     let t0 = Instant::now();
     let tick = |n: &str| if std::env::var_os("AIB_TIME").is_some() { eprintln!("{n}: {:?}", t0.elapsed()) };
     execute(&ctx, &setup.kit, &setup.functions, code, limit)?;
@@ -583,7 +645,7 @@ pub fn run(reg: &Arc<Registry>, world: &World, setup: &Setup, code: &str, auto_c
     let connected = if auto_connect { connect::resolve(reg, world, &mut after, &c.pins) + connect::soak(reg, world, &mut after, &c.dry) } else { 0 };
     tick("connect");
     let [added, removed, barriers, shulkers, ghosts] = c.extra;
-    Ok(Outcome { locks, notes, cuts, settled, added, removed, barriers, shulkers, ghosts, world: after, output: std::mem::take(&mut c.output), placed: c.placed, connected, bounds: c.bounds })
+    Ok(Outcome { brought: std::mem::take(&mut c.brought), locks, notes, cuts, settled, added, removed, barriers, shulkers, ghosts, world: after, output: std::mem::take(&mut c.output), placed: c.placed, connected, bounds: c.bounds })
 }
 
 /// Runs a script that makes a model, returning its parts and anything it printed.
@@ -607,6 +669,10 @@ impl Ctx {
             reg: reg.clone(),
             world: World::default(),
             heads: BTreeSet::new(),
+            skins: Default::default(),
+            packs: PathBuf::new(),
+            assets: HashMap::new(),
+            brought: Heads::new(),
             limits: Limits::default(),
             models: BTreeMap::new(),
             bench: None,
@@ -973,6 +1039,27 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
             n += place(&c, block_box(p, p), &block, o.clone())?;
         }
         Ok(n)
+    });
+    // Behind asset() in the kit, which moves and turns it first.
+    def!(g, "place_asset", c, move |_, (id, swap): (String, Option<Table>)| {
+        let mut swaps = vec![];
+        for p in swap.iter().flat_map(|t| t.pairs::<String, String>()) {
+            swaps.push(p?);
+        }
+        // The longest names first, so a particular block wins over its family.
+        swaps.sort_by_key(|(a, _)| (std::cmp::Reverse(a.len()), a.clone()));
+        c.borrow_mut().place_asset(&id, &swaps)
+    });
+    // Degrees that make an asset's front look some way.
+    def!(g, "asset_turn", c, move |_, (id, facing): (String, String)| {
+        let a = c.borrow_mut().asset(&id)?;
+        let yaw = |n: &str| aib_core::Dir::from_name(n).filter(|d| d.offset().y == 0).map(|d| aib_core::entity::yaw(d) as f64).ok_or_else(|| mlua::Error::runtime(format!("\"{n}\" is not a side; use north, south, east or west")));
+        Ok((yaw(&facing)? - yaw(&a.0.facing)?).rem_euclid(360.0))
+    });
+    def!(g, "palette", c, move |lua, id: String| {
+        let a = c.borrow_mut().asset(&id)?;
+        let code = pack::palette(&a.1).ok_or_else(|| mlua::Error::runtime(format!("\"{id}\" is a {}, not a palette", a.0.kind.name())))?;
+        lua.load(format!("return {code}")).set_name("=palette").eval::<Value>()
     });
     def!(g, "at", c, move |_, args: Variadic<Value>| {
         let num = |i: usize| args.get(i).and_then(number).ok_or_else(|| mlua::Error::runtime("use at(x, y, z, [{rotate=90, mirror=true}], function() ... end)"));
