@@ -1,0 +1,45 @@
+//! Saving schematics where the user can find them.
+use crate::state::data_dir;
+use aib_build::export::{Exported, Format, default_origin, write};
+use aib_core::{IVec3, Registry, World};
+use anyhow::{Context, Result};
+use std::path::{Path, PathBuf};
+
+pub fn folder() -> Result<PathBuf> {
+    Ok(data_dir()?.join("exports"))
+}
+
+/// Exports to a new file, never over an old one.
+pub fn export(reg: &Registry, world: &World, name: &str, format: Format, origin: Option<IVec3>, version: Option<&str>) -> Result<(PathBuf, IVec3, Exported)> {
+    let origin = origin.or_else(|| default_origin(world)).context("there is nothing to export")?;
+    let e = write(reg, world, name, format, origin, version)?;
+    let dir = folder()?;
+    std::fs::create_dir_all(&dir)?;
+    // Commands like //schem load take names without spaces.
+    let base = name.replace(' ', "_");
+    for n in 1.. {
+        let path = dir.join(format!("{base}{}.{}", if n == 1 { String::new() } else { format!("_{n}") }, format.extension()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                std::io::Write::write_all(&mut f, &e.bytes)?;
+                return Ok((path, origin, e));
+            }
+            Err(x) if x.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(x) => return Err(x).with_context(|| format!("saving {}", path.display())),
+        }
+    }
+    unreachable!()
+}
+
+/// How to paste it, in a line or two.
+pub fn how(path: &Path, format: Format, e: &Exported) -> String {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    let mut s = match format {
+        Format::Schem => format!("Put it in WorldEdit's schematics folder, then use //schem load {name} and //paste -a{}. The -a keeps air from clearing your terrain.", if e.entities > 0 { " -e. The -e brings the entities" } else { "" }),
+        Format::Litematic => "Put it in Minecraft's schematics folder and load it with Litematica.".into(),
+    };
+    if !e.lost.is_empty() {
+        s += &format!("\nLeft out: {}.", e.lost.join("; "));
+    }
+    s
+}

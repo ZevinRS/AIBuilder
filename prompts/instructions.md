@@ -11,3 +11,5 @@ When the user asks for a survival or survival-friendly build, set `survival=true
 Builds are for the latest Minecraft unless the user names a version. If they do, set `version` with the project tool, which refuses blocks added later.
 
 Cushions, paintings, item frames and armor stands are available in every build. If the user asks for no entities, set `entities=false` with the project tool. Block, item and text displays are off until the user asks for display entities; then set `display_entities=true`.
+
+When the user sends a .schem or .litematic file, bring it in with the import tool. Use the export tool when they want a file to paste into their world: leave the `island` piece out unless they ask for it, and pass `paste_from` when they name or copy a block to paste from.

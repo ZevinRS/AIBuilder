@@ -1,7 +1,9 @@
 //! The viewer window. It runs as its own program and watches the save files, so it works beside
 //! any number of Claude sessions, or none.
+use crate::files;
 use crate::state::{App, data_dir, raycast};
 use crate::view::{SKY, clip, outline};
+use aib_build::export::Format;
 use aib_core::{IVec3, StateId, World};
 use aib_render::gpu::Target;
 use aib_render::{Camera, Look, Renderer, camera::Projection};
@@ -41,6 +43,10 @@ struct Scene {
     pieces: Vec<(String, usize, usize)>,
     lit: bool,
     names: Arc<dyn Fn(StateId) -> String + Send + Sync>,
+    /// Without hidden pieces but not cut, as it would be exported.
+    whole: World,
+    reg: Arc<aib_core::Registry>,
+    version: Option<String>,
 }
 
 enum News {
@@ -80,6 +86,7 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
     let mut listed = vec![];
     let mut loaded: Option<(String, SystemTime)> = None;
     let mut world = World::default();
+    let mut version = None;
     let mut drawn: Option<Want> = None;
     loop {
         match want.recv_timeout(Duration::from_millis(250)) {
@@ -99,6 +106,7 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
             match aib_build::Project::open(&app.assets.registry, &dir, &entry.0) {
                 Ok(p) => {
                     world = p.world;
+                    version = p.limits.version;
                     drawn = None;
                 }
                 Err(e) => _ = tell(News::Problem(format!("{e:#}"))),
@@ -112,6 +120,7 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
         let bounds = world.bounds();
         let hidden: Vec<u8> = now.hidden.iter().filter_map(|n| world.find_piece(n)).collect();
         let mut shown = if hidden.is_empty() { world.clone() } else { world.without(|p| hidden.contains(&p)) };
+        let whole = shown.clone();
         if let Some((lo, hi)) = bounds
             && now.cuts.iter().any(Option::is_some)
         {
@@ -132,7 +141,10 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
             lit: now.lit,
             shown,
             bounds,
+            reg: reg.clone(),
             names: Arc::new(move |s| reg.format_short(s)),
+            whole,
+            version: version.clone(),
         };
         if !tell(News::Scene(Box::new(scene))) {
             return;
@@ -162,6 +174,10 @@ struct Viewer {
     /// Shader mode is still working out its light.
     settling: bool,
     selected: Option<(IVec3, StateId)>,
+    /// The block exports are pasted from, once chosen.
+    origin: Option<IVec3>,
+    exporting: Option<Receiver<String>>,
+    exported: String,
     screenshot: Option<PathBuf>,
     frames: u32,
 }
@@ -210,6 +226,8 @@ impl Viewer {
     fn open(&mut self, name: String) {
         self.asked = Want { project: Some(name), cuts: [None; 6], hidden: vec![], lit: self.look.is_some() };
         self.selected = None;
+        self.origin = None;
+        self.exported.clear();
         _ = self.want.send(self.asked.clone());
     }
 
@@ -341,7 +359,10 @@ impl Viewer {
             _ => _ = ui.weak("Click a block"),
         }
 
+        self.export_controls(ui);
+
         ui.separator();
+        egui::CollapsingHeader::new("Controls").show(ui, |ui| {
         egui::Grid::new("help").num_columns(2).show(ui, |ui| {
             for (a, b) in [("Drag", "Orbit"), ("Right-drag", "Look around"), ("Middle-drag", "Slide"), ("Scroll", "Zoom"), ("W A S D", "Fly"), ("Space / Shift", "Up / down"), ("Ctrl", "Faster"), ("Double-click", "Orbit that block"), ("Page Up / Down", "Top layer"), ("H", "Fullbright"), ("G", "Next style")] {
                 ui.weak(a);
@@ -349,6 +370,57 @@ impl Viewer {
                 ui.end_row();
             }
         });
+        });
+    }
+
+    fn export_controls(&mut self, ui: &mut egui::Ui) {
+        let Some(scene) = &self.scene else { return };
+        ui.separator();
+        ui.strong("Export");
+        match self.origin {
+            Some(p) => ui.label(format!("Pastes from ({}, {}, {})", p.x, p.y, p.z)),
+            None => ui.weak("Pastes from the middle of the base"),
+        };
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Use selected block")).on_hover_text("This block lands where you stand when you paste").clicked() {
+                self.origin = self.selected.map(|(p, _)| p);
+            }
+            if self.origin.is_some() && ui.button("Reset").clicked() {
+                self.origin = None;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (label, format, about) in [(".schem", Format::Schem, "For WorldEdit"), (".litematic", Format::Litematic, "For Litematica")] {
+                if ui.add_enabled(self.exporting.is_none() && scene.whole.count() > 0, egui::Button::new(label)).on_hover_text(format!("{about}. Hidden pieces are left out.")).clicked() {
+                    let (tell, hear) = channel();
+                    let (world, reg, name, origin, version) = (scene.whole.clone(), scene.reg.clone(), scene.name.clone(), self.origin, scene.version.clone());
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let r = files::export(&reg, &world, &name, format, origin, version.as_deref());
+                        _ = tell.send(match r {
+                            Ok((path, _, e)) => format!("Saved {}\n{}", path.file_name().unwrap_or_default().to_string_lossy(), files::how(&path, format, &e)),
+                            Err(e) => format!("Not exported: {e:#}"),
+                        });
+                        ctx.request_repaint();
+                    });
+                    self.exporting = Some(hear);
+                    self.exported = "Exporting...".into();
+                }
+            }
+            if ui.button("Open folder").clicked()
+                && let Ok(dir) = files::folder()
+            {
+                _ = std::fs::create_dir_all(&dir);
+                _ = std::process::Command::new("explorer").arg(dir).spawn();
+            }
+        });
+        if let Some(done) = self.exporting.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.exported = done;
+            self.exporting = None;
+        }
+        if !self.exported.is_empty() {
+            ui.add(egui::Label::new(&self.exported).wrap());
+        }
     }
 
     fn restyle(&mut self, style: Option<bool>) {
@@ -659,6 +731,9 @@ pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
                 look: None,
                 settling: false,
                 selected: None,
+            origin: None,
+            exporting: None,
+            exported: String::new(),
                 screenshot,
                 frames: 0,
             }))

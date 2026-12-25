@@ -189,6 +189,38 @@ struct ReferencesArgs {
     notes: Option<String>,
 }
 
+#[derive(Deserialize, schemars::JsonSchema, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum FileFormat {
+    /// For WorldEdit.
+    Schem,
+    /// For Litematica. Each piece becomes its own region.
+    Litematic,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct ExportArgs {
+    format: FileFormat,
+    /// Pieces to leave out. Leave out the display island unless the user wants it.
+    hide: Option<Vec<String>>,
+    /// The block [x,y,z] the build is pasted from: it lands where the player stands. Defaults to the middle of the lowest layer.
+    paste_from: Option<[i32; 3]>,
+    /// File name without an extension. Defaults to the project's name.
+    name: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct ImportArgs {
+    /// Path of a .schem or .litematic file.
+    path: String,
+    /// Make a new project with this name. Without it, the file is added to the open project.
+    project: Option<String>,
+    /// Where its lowest corner goes. Defaults to [0,0,0].
+    at: Option<[i32; 3]>,
+    /// Piece to put it in when adding to the open project. Defaults to the file's name.
+    piece: Option<String>,
+}
+
 type Reply = Result<Vec<ContentBlock>>;
 
 fn text(s: impl Into<String>) -> Reply {
@@ -449,6 +481,76 @@ impl Server {
     #[tool(description = "The user's library of example builds they want to match in quality. Search it before planning a build, view the two or three closest, and view them again to compare during the final review. When the user gives you a picture as an example, add it.")]
     async fn references(&self, Parameters(a): Parameters<ReferencesArgs>) -> CallToolResult {
         self.run(move |app| find_references(app, a)).await
+    }
+
+    #[tool(description = "Save the build as a schematic file to paste into a Minecraft world.")]
+    async fn export(&self, Parameters(a): Parameters<ExportArgs>) -> CallToolResult {
+        self.run(move |app| {
+            let reg = app.assets.registry.clone();
+            let p = app.project()?;
+            let name = a.name.unwrap_or_else(|| p.name.clone());
+            aib_build::project::valid_name(&name).context("bad file name")?;
+            let hidden = piece_numbers(&p.world, &a.hide.unwrap_or_default())?;
+            let world = p.world.without(|n| hidden.contains(&n));
+            let format = match a.format {
+                FileFormat::Schem => aib_build::export::Format::Schem,
+                FileFormat::Litematic => aib_build::export::Format::Litematic,
+            };
+            let (path, origin, e) = crate::files::export(&reg, &world, &name, format, a.paste_from.map(IVec3::from), p.limits.version.as_deref())?;
+            let pieces: Vec<String> = world.pieces().into_iter().map(|p| p.0).collect();
+            text(format!("Saved {}\n{}x{}x{}, {} blocks, {} entities. Pieces: {}. Pastes from {}.\n{}", path.display(), e.size.x, e.size.y, e.size.z, world.count(), e.entities, pieces.join(", "), at(origin), crate::files::how(&path, format, &e)))
+        })
+        .await
+    }
+
+    #[tool(description = "Bring in a .schem or .litematic file, such as one the user sends, so it can be viewed and changed like any build.")]
+    async fn import(&self, Parameters(a): Parameters<ImportArgs>) -> CallToolResult {
+        self.run(move |app| {
+            let reg = app.assets.registry.clone();
+            let path = std::path::Path::new(&a.path);
+            let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+            let file = aib_build::import::read(&reg, &bytes)?;
+            let corner = IVec3::from(a.at.unwrap_or_default());
+            let made = if let Some(name) = &a.project {
+                let mut p = Project::new(&app.projects, name)?;
+                if p.path.exists() {
+                    bail!("a project named \"{name}\" already exists; pick another name");
+                }
+                aib_build::import::place(&file.world, &mut p.world, corner, None)?;
+                p.save(&reg)?;
+                app.project = Some(p);
+                format!("Imported into a new project, \"{name}\"")
+            } else {
+                let stem: String = path.file_stem().unwrap_or_default().to_string_lossy().chars().take(40).collect();
+                let piece = a.piece.unwrap_or(stem);
+                let p = app.project()?;
+                let mut world = p.world.clone();
+                aib_build::import::place(&file.world, &mut world, corner, Some(&piece))?;
+                p.commit(&format!("import {piece}"), world);
+                p.save(&reg)?;
+                format!("Added to the project in piece \"{piece}\"")
+            };
+            let (lo, hi) = file.world.bounds().context("the file has no blocks this app knows")?;
+            let mut s = format!("{made}: {} blocks from {} to {}.", file.world.count(), at(corner), at(corner + hi - lo));
+            if !file.skipped.is_empty() {
+                let mut l: Vec<_> = file.skipped.iter().collect();
+                l.sort_by(|a, b| b.1.cmp(a.1));
+                s += &format!("\nCould not be read and were left out: {}{}", l.iter().take(20).map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", "), if l.len() > 20 { ", and others" } else { "" });
+            }
+            let mut out = vec![ContentBlock::text(s)];
+            let p = app.project()?;
+            let bad = p.limits.problems(&reg, &Default::default(), &p.world);
+            if !bad.is_empty() {
+                out.push(ContentBlock::text(format!("Outside this project's settings: {}", bad.join("; "))));
+            }
+            out.extend(status(app)?);
+            match picture(app, RenderArgs { views: None, inside: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
+                Ok(p) => out.extend(p),
+                Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
+            }
+            Ok(out)
+        })
+        .await
     }
 
     #[tool(description = "Open the viewer window on the user's screen. It shows the open project and updates as you build. Use it when the user asks to see or walk around a build themselves.")]
