@@ -65,11 +65,19 @@ impl App {
         if self.gpu.is_none() {
             self.gpu = Some(Arc::new(Mutex::new(Renderer::new()?)));
         }
+        let light = Light::compute(&self.assets.registry, world);
+        let extra = self.special.entities(&mut self.assets, world, &light);
         let a = &self.assets;
-        let light = Light::compute(&a.registry, world);
         let mesher = Mesher { reg: &a.registry, models: &a.models, atlas: &a.atlas, special: &self.special, tints: Tints::default() };
-        let keys: Vec<IVec3> = world.sections().map(|(k, _)| k).collect();
-        let meshes = keys.par_iter().map(|k| (*k, mesher.section(world, &light, *k))).collect();
+        let keys: Vec<IVec3> = world.sections().map(|(k, _)| k).chain(extra.keys().copied()).collect::<std::collections::HashSet<_>>().into_iter().collect();
+        let meshes = keys
+            .par_iter()
+            .map(|k| {
+                let mut m = mesher.section(world, &light, *k);
+                mesher.add(&mut m, extra.get(k).map_or(&[], |e| &e[..]));
+                (*k, m)
+            })
+            .collect();
         let mut gpu = self.gpu.as_ref().unwrap().lock().unwrap();
         gpu.sync_atlas(&mut self.assets.atlas);
         gpu.set_sections(meshes);

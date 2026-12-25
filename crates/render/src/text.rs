@@ -78,6 +78,31 @@ impl Font {
         s.chars().map(|c| self.advance(c)).sum()
     }
 
+    /// The letters of one line, starting at the origin of `m`.
+    pub(crate) fn line(&self, line: &str, m: Mat4, color: [f32; 3], light: [f32; 2]) -> Vec<Quad> {
+        let mut out = vec![];
+        let mut x = 0.0;
+        for c in line.chars() {
+            if !self.spaces.contains_key(&c)
+                && let Some(g) = self.glyphs.get(&c).or_else(|| self.glyphs.get(&'?'))
+            {
+                let [u0, v0, u1, v1] = g.uv;
+                let (x1, y0, y1) = (x + g.size[0], g.top, g.top + g.size[1]);
+                out.push(Quad {
+                    pos: [[x, y0], [x, y1], [x1, y1], [x1, y0]].map(|[x, y]| m.transform_point3(Vec3::new(x, y, 0.0))),
+                    uv: [[u0, v0], [u0, v1], [u1, v1], [u1, v0]],
+                    sprite: g.sprite,
+                    color: [[color[0], color[1], color[2], 1.0]; 4],
+                    shade: [1.0; 4],
+                    light: [light; 4],
+                    layer: Layer::Cutout,
+                });
+            }
+            x += self.advance(c) as f32;
+        }
+        out
+    }
+
     /// What the game shows of a line too wide for its sign: the part before the wrap.
     fn fit<'a>(&self, s: &'a str, max: i32) -> &'a str {
         let mut w = 0;
@@ -113,7 +138,7 @@ fn text_color(name: &str) -> u32 {
 }
 
 /// The words of a text component, without its styling.
-fn plain(v: &Nbt) -> String {
+pub(crate) fn plain(v: &Nbt) -> String {
     match v {
         Nbt::String(s) => s.clone(),
         Nbt::Compound(c) => {
@@ -165,34 +190,11 @@ impl Mesher<'_> {
                 let y = i as i32 * line_height - 2 * line_height;
                 if glow {
                     for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))).filter(|d| *d != (0, 0)) {
-                        self.line(mesh, line, m * mv((x + dx) as f32, (y + dy) as f32, 0.0), dark, light);
+                        self.special.font.line(line, m * mv((x + dx) as f32, (y + dy) as f32, 0.0), dark, light).iter().for_each(|q| mesh.push(self.atlas, q));
                     }
                 }
-                self.line(mesh, line, m * mv(x as f32, y as f32, if glow { 0.2 } else { 0.0 }), if glow { bright } else { dark }, light);
+                self.special.font.line(line, m * mv(x as f32, y as f32, if glow { 0.2 } else { 0.0 }), if glow { bright } else { dark }, light).iter().for_each(|q| mesh.push(self.atlas, q));
             }
-        }
-    }
-
-    fn line(&self, mesh: &mut Mesh, line: &str, m: Mat4, color: [f32; 3], light: [f32; 2]) {
-        let font = &self.special.font;
-        let mut x = 0.0;
-        for c in line.chars() {
-            if !font.spaces.contains_key(&c)
-                && let Some(g) = font.glyphs.get(&c).or_else(|| font.glyphs.get(&'?'))
-            {
-                let [u0, v0, u1, v1] = g.uv;
-                let (x1, y0, y1) = (x + g.size[0], g.top, g.top + g.size[1]);
-                mesh.push(self.atlas, &Quad {
-                    pos: [[x, y0], [x, y1], [x1, y1], [x1, y0]].map(|[x, y]| m.transform_point3(Vec3::new(x, y, 0.0))),
-                    uv: [[u0, v0], [u0, v1], [u1, v1], [u1, v0]],
-                    sprite: g.sprite,
-                    color: [[color[0], color[1], color[2], 1.0]; 4],
-                    shade: [1.0; 4],
-                    light: [light; 4],
-                    layer: Layer::Cutout,
-                });
-            }
-            x += font.advance(c) as f32;
         }
     }
 }

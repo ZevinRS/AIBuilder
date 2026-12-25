@@ -2,13 +2,14 @@
 use crate::limits::Limits;
 use crate::connect;
 use crate::data;
+use crate::entities::{self, Place};
 use crate::palette::{Mask, Palette, hash, noise};
 use crate::shape::{Shape, smooth_path};
 use aib_core::transform::Turn;
 use aib_core::world::{SIZE, iter_box, local_index, section_of};
 use aib_core::{IVec3, Registry, StateId, World};
 use anyhow::Result;
-use glam::{Mat4, Vec2, Vec3};
+use glam::{DVec3, Mat4, Vec2, Vec3};
 use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods, UserDataRef, Value, Variadic, VmState};
 use rayon::prelude::*;
 use std::cell::RefCell;
@@ -24,6 +25,13 @@ pub struct Outcome {
     pub output: String,
     pub placed: u64,
     pub connected: usize,
+    /// Entities added and removed, and what making displays solid took.
+    pub added: usize,
+    pub removed: usize,
+    pub barriers: usize,
+    pub shulkers: usize,
+    /// Sizeable displays players would walk through.
+    pub ghosts: usize,
     pub bounds: Option<(IVec3, IVec3)>,
 }
 
@@ -41,6 +49,8 @@ struct Ctx {
     output: String,
     placed: u64,
     bounds: Option<(IVec3, IVec3)>,
+    /// Entities added and removed, barriers, shulkers, displays without collision.
+    extra: [usize; 5],
 }
 
 type Shared = Rc<RefCell<Ctx>>;
@@ -57,6 +67,26 @@ impl Ctx {
         let t = self.frame().turn;
         let col = |v: IVec3| t.pos(v).as_vec3().extend(0.0);
         Mat4::from_cols(col(IVec3::X), col(IVec3::Y), col(IVec3::Z), self.frame().origin.as_vec3().extend(1.0))
+    }
+    fn spot(&self) -> Place {
+        Place { origin: self.frame().origin, turn: self.frame().turn }
+    }
+    fn add(&mut self, e: aib_core::Entity) -> mlua::Result<()> {
+        if self.extra[0] >= 50_000 {
+            return Err(mlua::Error::runtime("too many entities for one script"));
+        }
+        let c = e.cell();
+        self.extra[0] += 1;
+        self.touch(c, c, 1);
+        self.placed -= 1;
+        self.world.add_entity(e);
+        Ok(())
+    }
+    fn solid(&mut self, b: entities::Tilted) -> mlua::Result<()> {
+        let (barriers, shulkers) = entities::collide(&self.reg, &mut self.world, b)?;
+        self.extra[2] += barriers;
+        self.extra[3] += shulkers;
+        Ok(())
     }
     fn touch(&mut self, lo: IVec3, hi: IVec3, n: u64) {
         if n > 0 {
@@ -258,6 +288,7 @@ pub fn run(reg: &Arc<Registry>, world: &World, heads: &HashMap<String, String>, 
         output: String::new(),
         placed: 0,
         bounds: None,
+        extra: [0; 5],
     }));
     let lua = Lua::new();
     lua.set_memory_limit(1 << 30).ok();
@@ -275,7 +306,8 @@ pub fn run(reg: &Arc<Registry>, world: &World, heads: &HashMap<String, String>, 
     let mut c = ctx.borrow_mut();
     let mut after = std::mem::take(&mut c.world);
     let connected = if auto_connect { connect::resolve(reg, world, &mut after) } else { 0 };
-    Ok(Outcome { world: after, output: std::mem::take(&mut c.output), placed: c.placed, connected, bounds: c.bounds })
+    let [added, removed, barriers, shulkers, ghosts] = c.extra;
+    Ok(Outcome { added, removed, barriers, shulkers, ghosts, world: after, output: std::mem::take(&mut c.output), placed: c.placed, connected, bounds: c.bounds })
 }
 
 /// Keeps the message and script line numbers, without the interpreter's internals.
@@ -457,6 +489,71 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         let r = f.call::<MultiValue>(());
         c.borrow_mut().frames.pop();
         r
+    });
+    let whole3 = |x, y, z| IVec3::new(whole(x), whole(y), whole(z));
+    def!(g, "cushion", c, move |_, (x, y, z, color, facing): (f64, f64, f64, String, Value)| {
+        let mut c = c.borrow_mut();
+        let e = entities::cushion(c.spot(), DVec3::new(x, y, z), &color, &facing)?;
+        c.add(e)
+    });
+    def!(g, "painting", c, move |_, (x, y, z, facing, name): (f64, f64, f64, String, String)| {
+        let mut c = c.borrow_mut();
+        let e = entities::painting(c.spot(), whole3(x, y, z), &facing, &name)?;
+        c.add(e)
+    });
+    def!(g, "item_frame", c, move |_, (x, y, z, facing, item, o): (f64, f64, f64, String, Option<String>, Option<Table>)| {
+        let mut c = c.borrow_mut();
+        let e = entities::frame(c.spot(), whole3(x, y, z), &facing, item.as_deref(), o.as_ref())?;
+        c.add(e)
+    });
+    def!(g, "armor_stand", c, move |_, (x, y, z, o): (f64, f64, f64, Option<Table>)| {
+        let mut c = c.borrow_mut();
+        // Whole numbers mean the middle of that block.
+        let mid = |v: f64| if v.fract() == 0.0 { v + 0.5 } else { v };
+        let e = entities::armor_stand(c.spot(), DVec3::new(mid(x), y, mid(z)), o.as_ref())?;
+        c.add(e)
+    });
+    def!(g, "display", c, move |_, t: Table| {
+        let block = match t.get::<Value>("block")? {
+            Value::Nil => None,
+            v => Some(fixed(&c, &v)?.pick(whole3(t.get::<Option<f64>>("x")?.unwrap_or(0.0), t.get::<Option<f64>>("y")?.unwrap_or(0.0), t.get::<Option<f64>>("z")?.unwrap_or(0.0)))),
+        };
+        let mut c = c.borrow_mut();
+        let d = entities::display(&c.reg.clone(), c.spot(), &t, block)?;
+        if d.solid {
+            c.solid(d.outline)?;
+        } else if d.entity.kind == "block_display" && d.outline.size.to_array().iter().filter(|v| **v >= 0.75).count() >= 2 {
+            c.extra[4] += 1;
+        }
+        c.add(d.entity)
+    });
+    def!(g, "collision", c, move |_, (x, y, z, w, h, d): (f64, f64, f64, f64, f64, f64)| {
+        if w.min(h).min(d) <= 0.0 || w.max(h).max(d) > 256.0 {
+            return Err(mlua::Error::runtime("collision needs x, y, z, then a width, height and depth above 0"));
+        }
+        let mut c = c.borrow_mut();
+        let (a, s) = (DVec3::new(x, y, z), DVec3::new(w, h, d));
+        let b = entities::plain_box(c.spot(), a, a + s);
+        c.solid(b)
+    });
+    def!(g, "remove_entities", c, move |_, (a, b, d, e, f, h, kind): (f64, f64, f64, f64, f64, f64, Option<String>)| {
+        let (lo, hi) = cube([a, b, d, e, f, h]);
+        let mut c = c.borrow_mut();
+        let (p, q) = (c.to_world(lo), c.to_world(hi));
+        let (lo, hi) = (p.min(q), p.max(q));
+        let displays = matches!(kind.as_deref(), None | Some("display"));
+        let n = c.world.remove_entities(lo, hi, |e| match kind.as_deref() {
+            None => true,
+            Some("display") => e.is_display(),
+            Some(k) => e.kind == k,
+        });
+        // Their collision goes with them.
+        if displays && n > 0 {
+            let cells: Vec<IVec3> = iter_box(lo, hi).filter(|p| c.reg.block(c.world.get(*p)).short() == "barrier").collect();
+            cells.into_iter().for_each(|p| c.world.set(p, StateId::AIR));
+        }
+        c.extra[1] += n;
+        Ok(n)
     });
     def!(g, "roof", c, move |_, t: Table| roof(&c, t));
     def!(g, "mix", c, move |_, t: Table| {

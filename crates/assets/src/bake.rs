@@ -87,11 +87,14 @@ impl BlockModels {
 }
 
 #[derive(Deserialize, Default)]
-struct RawModel {
-    parent: Option<String>,
+pub(crate) struct RawModel {
+    pub(crate) parent: Option<String>,
     ambientocclusion: Option<bool>,
     #[serde(default)]
-    textures: Map<String, Value>,
+    pub(crate) textures: Map<String, Value>,
+    /// Placement when shown as an item.
+    #[serde(default)]
+    pub(crate) display: Map<String, Value>,
     elements: Option<Vec<Element>>,
 }
 
@@ -160,14 +163,18 @@ fn variants(v: &Value) -> Result<Vec<Variant>> {
     Ok(if v.is_array() { serde_json::from_value(v.clone())? } else { vec![serde_json::from_value(v.clone())?] })
 }
 
-struct Baker<'a> {
+pub(crate) struct Baker<'a> {
     src: &'a mut Source,
-    atlas: &'a mut Atlas,
+    pub(crate) atlas: &'a mut Atlas,
     raw: FxHashMap<String, Arc<RawModel>>,
     baked: FxHashMap<(String, u32, u32, u32, bool), Arc<BakedModel>>,
 }
 
-impl Baker<'_> {
+impl<'a> Baker<'a> {
+    pub(crate) fn new(src: &'a mut Source, atlas: &'a mut Atlas) -> Baker<'a> {
+        Baker { src, atlas, raw: FxHashMap::default(), baked: FxHashMap::default() }
+    }
+
     fn block(&mut self, reg: &Registry, block: &Block) -> Result<Vec<Arc<Vec<Choice>>>> {
         let (ns, name) = split_id(&block.id);
         let json = self.src.json(&format!("assets/{ns}/blockstates/{name}.json"))?;
@@ -225,8 +232,8 @@ impl Baker<'_> {
         Ok(m)
     }
 
-    fn model(&mut self, id: &str, rot: Mat3, uvlock: bool) -> Result<BakedModel> {
-        // Child first, so the nearest definition of each field wins.
+    /// A model and its parents, child first, so the nearest definition of each field wins.
+    pub(crate) fn chain(&mut self, id: &str) -> Result<Vec<Arc<RawModel>>> {
         let mut chain = vec![self.load(id)?];
         while let Some(p) = chain.last().unwrap().parent.clone().filter(|p| !p.contains("builtin/")) {
             if chain.len() > 32 {
@@ -234,6 +241,11 @@ impl Baker<'_> {
             }
             chain.push(self.load(&p)?);
         }
+        Ok(chain)
+    }
+
+    pub(crate) fn model(&mut self, id: &str, rot: Mat3, uvlock: bool) -> Result<BakedModel> {
+        let chain = self.chain(id)?;
         let ao = chain.iter().find_map(|m| m.ambientocclusion).unwrap_or(true);
         let mut out = BakedModel { quads: vec![], ao };
         let Some(elements) = chain.iter().find_map(|m| m.elements.as_ref()) else { return Ok(out) };
@@ -253,7 +265,7 @@ impl Baker<'_> {
     }
 
     /// Follows `#name` references to a sprite, and whether it is forced to blend.
-    fn texture(&mut self, chain: &[Arc<RawModel>], name: &str) -> Result<(SpriteId, bool)> {
+    pub(crate) fn texture(&mut self, chain: &[Arc<RawModel>], name: &str) -> Result<(SpriteId, bool)> {
         // A face always refers to a texture slot, even when the '#' is left out.
         let mut name = format!("#{}", name.trim_start_matches('#'));
         let mut translucent = false;

@@ -1,11 +1,12 @@
 //! A saved build with its undo history.
-use aib_core::{IVec3, Registry, StateId, World};
+use aib_core::{Entity, IVec3, Registry, StateId, World};
 use anyhow::{Context, Result, bail};
 use fastnbt::{IntArray, Value};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use rustc_hash::FxHashMap;
 use crate::limits::Limits;
 use serde::{Deserialize, Serialize};
+use glam::DVec3;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -41,6 +42,10 @@ struct File {
     survival: bool,
     #[serde(default)]
     target: Option<String>,
+    #[serde(default)]
+    no_entities: bool,
+    #[serde(default)]
+    displays: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -49,6 +54,15 @@ struct FileSection {
     /// One entry fills the section; otherwise two blocks are packed into each number.
     blocks: IntArray,
     data: HashMap<String, Value>,
+    #[serde(default)]
+    entities: Vec<FileEntity>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileEntity {
+    kind: String,
+    pos: Vec<f64>,
+    data: Value,
 }
 
 /// Swaps a finished file into place, waiting briefly if the viewer is reading the old one.
@@ -120,9 +134,10 @@ impl Project {
                     None => (0..2048).map(|i| id(s.get(i * 2)) | id(s.get(i * 2 + 1)) << 16).collect(),
                 }),
                 data: s.block_entities.iter().map(|(i, v)| (i.to_string(), (**v).clone())).collect(),
+                entities: s.entities.iter().map(|e| FileEntity { kind: e.kind.clone(), pos: e.pos.to_array().to_vec(), data: e.data.clone() }).collect(),
             })
             .collect();
-        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.clone(), survival: self.limits.survival, target: self.limits.version.clone(), palette };
+        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.clone(), survival: self.limits.survival, target: self.limits.version.clone(), no_entities: self.limits.no_entities, displays: self.limits.displays, palette };
         std::fs::create_dir_all(self.path.parent().context("bad project path")?)?;
         // Write beside the old file and swap, so a crash never leaves a half-written project.
         let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
@@ -156,13 +171,17 @@ impl Project {
                     for (i, v) in &s.data {
                         sec.block_entities.insert(i.parse()?, std::sync::Arc::new(v.clone()));
                     }
+                    for e in &s.entities {
+                        let [x, y, z] = e.pos[..] else { bail!("damaged project file") };
+                        sec.entities.push(std::sync::Arc::new(Entity { kind: e.kind.clone(), pos: DVec3::new(x, y, z), data: e.data.clone() }));
+                    }
                     Ok(())
                 })();
             });
             result?;
         }
         p.heads = file.heads;
-        p.limits = Limits { survival: file.survival, version: file.target };
+        p.limits = Limits { survival: file.survival, version: file.target, no_entities: file.no_entities, displays: file.displays };
         Ok(p)
     }
 

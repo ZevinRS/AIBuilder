@@ -1,5 +1,6 @@
 //! Renders worlds the way the game does.
 pub mod camera;
+pub mod entities;
 mod fluid;
 pub mod gpu;
 pub mod light;

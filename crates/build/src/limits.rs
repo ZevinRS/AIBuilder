@@ -1,6 +1,6 @@
 //! What a project may contain: blocks from its Minecraft version, and in survival-friendly projects
 //! only those a player can obtain or create.
-use aib_core::{IVec3, Registry, StateId, World, versions};
+use aib_core::{Entity, IVec3, Registry, StateId, World, versions};
 use fastnbt::Value as Nbt;
 use rustc_hash::FxHashMap;
 
@@ -17,6 +17,10 @@ pub struct Limits {
     pub survival: bool,
     /// The Minecraft release to build for. `None` is the latest.
     pub version: Option<String>,
+    /// The user asked for blocks alone.
+    pub no_entities: bool,
+    /// Block, item and text displays may be used.
+    pub displays: bool,
 }
 
 impl Limits {
@@ -32,6 +36,29 @@ impl Limits {
         (self.survival && (UNOBTAINABLE.contains(&b) || b.starts_with("infested_"))).then(|| "not obtainable in survival".into())
     }
 
+    pub fn against_entity(&self, e: &Entity) -> Option<String> {
+        if self.no_entities {
+            return Some("this project is set to use no entities".into());
+        }
+        if e.is_display() {
+            if !self.displays {
+                return Some("display entities are off; they are for when the user asks for them".into());
+            }
+            if self.survival {
+                return Some("not obtainable in survival".into());
+            }
+        }
+        if let Some(v) = &self.version {
+            let added = versions::entity_added(&e.kind);
+            if !versions::exists(added, v) {
+                return Some(format!("added in {}", added.unwrap_or("a later version")));
+            }
+        }
+        // Commands are the only way to these.
+        let set = |k: &str| matches!(e.field(k), Some(Nbt::Byte(1)));
+        (self.survival && ["Invisible", "Fixed", "ShowArms", "NoBasePlate", "Small", "Pose"].iter().any(|k| set(k) || (*k == "Pose" && e.field(k).is_some()))).then(|| "invisible, fixed, small or posed versions are not obtainable in survival".into())
+    }
+
     /// What they mean for whoever is building.
     pub fn describe(&self) -> String {
         let mut s = String::new();
@@ -40,6 +67,11 @@ impl Limits {
         }
         if self.survival {
             s += " Survival friendly: obtainable blocks only, with no change to how ambitious the design should be.";
+        }
+        if self.no_entities {
+            s += " No entities: blocks only.";
+        } else if self.displays {
+            s += " Display entities are on: use them where they add detail blocks cannot.";
         }
         s
     }
@@ -56,6 +88,12 @@ impl Limits {
                 let Some(why) = known.entry(s).or_insert_with(|| self.against(reg, s)) else { continue };
                 if before.get(p) != s {
                     found.entry(format!("{}: {why}", reg.block(s).short())).or_insert((0, p)).0 += 1;
+                }
+            }
+            let old = before.section(k).map(|s| &s.entities[..]).unwrap_or(&[]);
+            for e in sec.entities.iter().filter(|e| !old.contains(e)) {
+                if let Some(why) = self.against_entity(e) {
+                    found.entry(format!("{}: {why}", e.kind)).or_insert((0, e.cell())).0 += 1;
                 }
             }
             for (i, data) in sec.block_entities.iter().filter(|_| self.survival) {
@@ -86,7 +124,7 @@ mod tests {
         for n in UNOBTAINABLE {
             assert!(reg.find(n).is_some(), "{n} is not a block");
         }
-        let survival = Limits { survival: true, version: None };
+        let survival = Limits { survival: true, ..Default::default() };
         let mut old = World::default();
         old.set(IVec3::ZERO, reg.parse_state("light").unwrap());
         let mut new = old.clone();
@@ -97,7 +135,7 @@ mod tests {
         assert_eq!(survival.problems(&reg, &World::default(), &new).len(), 2);
         assert!(Limits::default().problems(&reg, &World::default(), &new).is_empty());
         new.set(IVec3::Z, reg.parse_state("red_wool_slab").unwrap());
-        let older = Limits { survival: false, version: Some("1.21.4".into()) };
+        let older = Limits { version: Some("1.21.4".into()), ..Default::default() };
         assert_eq!(older.problems(&reg, &old, &new), ["red_wool_slab: added in 26.3 (1, first at 0, 0, 1)"]);
     }
 }

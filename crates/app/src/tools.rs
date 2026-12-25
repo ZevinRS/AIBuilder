@@ -39,6 +39,10 @@ struct ProjectArgs {
     survival: Option<bool>,
     /// Minecraft release the build is for, such as "1.21.4", or "latest"; it is remembered. Blocks added later are then refused. Leave it out unless the user names a version: the latest is assumed.
     version: Option<String>,
+    /// Whether cushions, paintings, item frames and armor stands may be used; it is remembered. On unless the user asks for no entities.
+    entities: Option<bool>,
+    /// Whether block, item and text displays may be used for detail finer than blocks; it is remembered. Off unless the user asks for display entities.
+    display_entities: Option<bool>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -235,16 +239,18 @@ impl Server {
                 }
                 ProjectAction::Status => {}
             }
-            if a.survival.is_some() || version.is_some() {
+            if a.survival.is_some() || version.is_some() || a.entities.is_some() || a.display_entities.is_some() {
                 let p = app.project()?;
                 p.limits.survival = a.survival.unwrap_or(p.limits.survival);
+                p.limits.displays = a.display_entities.unwrap_or(p.limits.displays);
+                p.limits.no_entities = a.entities.map_or(p.limits.no_entities, |on| !on);
                 if let Some(v) = version {
                     p.limits.version = (v != aib_core::versions::latest()).then(|| v.to_string());
                 }
                 p.save(&reg)?;
             }
             let mut out = status(app)?;
-            if a.survival == Some(true) || version.is_some() {
+            if a.survival == Some(true) || version.is_some() || a.entities == Some(false) || a.display_entities == Some(false) {
                 let p = app.project()?;
                 let had = p.limits.problems(&reg, &Default::default(), &p.world);
                 if !had.is_empty() {
@@ -286,9 +292,26 @@ impl Server {
             if o.connected > 0 {
                 s += &format!(", joined {}", o.connected);
             }
+            for (n, what) in [(o.added, "entities added"), (o.removed, "entities removed"), (o.barriers, "barriers for collision"), (o.shulkers, "shulkers for collision")] {
+                if n > 0 {
+                    s += &format!(", {n} {what}");
+                }
+            }
             s += &format!(" ({} ms).", t.elapsed().as_millis());
             if !o.output.is_empty() {
                 s += &format!("\n{}", o.output);
+            }
+            // Every one of these costs the server or players something.
+            let count = |f: &dyn Fn(&str) -> bool| app.project.as_ref().map_or(0, |p| p.world.entities().filter(|e| f(&e.kind)).count());
+            let (shulkers, displays) = (count(&|k| k == "shulker"), count(&|k| k.ends_with("_display")));
+            if changed && o.shulkers > 0 && shulkers > 60 {
+                s += &format!("\nThe build now has {shulkers} collision shulkers, which can cause lag. Line solid pieces up with the block grid so they use barriers, cover groups with one collision() box, and leave small decoration without any.");
+            }
+            if changed && o.added > 0 && displays > 1500 {
+                s += &format!("\nThe build now has {displays} displays, which can slow players' games down. Use fewer, larger ones, and real blocks where they fit.");
+            }
+            if o.ghosts > 0 {
+                s += &format!("\n{} large block displays have no collision. Give those that players would walk on or into solid=true, or cover several with collision().", o.ghosts);
             }
             let mut out = vec![ContentBlock::text(s)];
             let own = app.project_notes();
@@ -349,7 +372,10 @@ impl Server {
                 bail!("that area is too large; pass a smaller one");
             }
             let counts = catalog::count(app, iter_box(lo, hi).map(|p| world.get(p)));
-            text(format!("{} to {}\n{}", at(lo), at(hi), counts.iter().take(60).map(|(n, c)| format!("{c} {n}")).collect::<Vec<_>>().join("\n")))
+            let mut kinds = std::collections::BTreeMap::new();
+            world.entities().filter(|e| e.cell().cmpge(lo).all() && e.cell().cmple(hi).all()).for_each(|e| *kinds.entry(e.kind.clone()).or_insert(0) += 1);
+            let entities = if kinds.is_empty() { String::new() } else { format!("\nEntities: {}", kinds.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ")) };
+            text(format!("{} to {}\n{}{entities}", at(lo), at(hi), counts.iter().take(60).map(|(n, c)| format!("{c} {n}")).collect::<Vec<_>>().join("\n")))
         })
         .await
     }

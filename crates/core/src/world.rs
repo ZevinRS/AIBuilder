@@ -1,5 +1,6 @@
 //! Sparse block storage. Sections are shared and copied on write, so cloning a [`World`] is cheap
 //! enough to use for undo history and for handing a stable snapshot to the renderer.
+use crate::entity::Entity;
 use crate::registry::StateId;
 use fastnbt::Value;
 use glam::IVec3;
@@ -23,11 +24,12 @@ pub struct Section {
     solid: u16,
     /// Extra data such as sign text, keyed by [`local_index`].
     pub block_entities: BTreeMap<u16, Arc<Value>>,
+    pub entities: Vec<Arc<Entity>>,
 }
 
 impl Default for Section {
     fn default() -> Self {
-        Section { blocks: Blocks::Uniform(StateId::AIR), solid: 0, block_entities: BTreeMap::new() }
+        Section { blocks: Blocks::Uniform(StateId::AIR), solid: 0, block_entities: BTreeMap::new(), entities: vec![] }
     }
 }
 
@@ -163,7 +165,7 @@ impl World {
     pub fn edit_section(&mut self, key: IVec3, f: impl FnOnce(&mut Section)) {
         let sec = Arc::make_mut(self.sections.entry(key).or_default());
         f(sec);
-        if sec.count() == 0 && sec.block_entities.is_empty() {
+        if sec.count() == 0 && sec.block_entities.is_empty() && sec.entities.is_empty() {
             self.sections.remove(&key);
         }
     }
@@ -180,7 +182,34 @@ impl World {
         self.sections.values().map(|s| s.count()).sum()
     }
 
-    /// Smallest inclusive box holding every block.
+    /// Exact copies are ignored, so repeating a script does not pile them up.
+    pub fn add_entity(&mut self, e: Entity) {
+        if self.section(section_of(e.cell())).is_some_and(|s| s.entities.iter().any(|o| **o == e)) {
+            return;
+        }
+        self.edit_section(section_of(e.cell()), |s| s.entities.push(Arc::new(e)));
+    }
+
+    pub fn entities(&self) -> impl Iterator<Item = &Arc<Entity>> {
+        self.sections.values().flat_map(|s| &s.entities)
+    }
+
+    /// Removes entities whose position is in an inclusive box and which `matches`.
+    pub fn remove_entities(&mut self, lo: IVec3, hi: IVec3, matches: impl Fn(&Entity) -> bool) -> usize {
+        let gone = |e: &Entity| e.cell().cmpge(lo).all() && e.cell().cmple(hi).all() && matches(e);
+        let keys: Vec<IVec3> = self.sections.iter().filter(|(_, s)| s.entities.iter().any(|e| gone(e))).map(|(k, _)| *k).collect();
+        let mut n = 0;
+        for k in keys {
+            self.edit_section(k, |s| {
+                n += s.entities.len();
+                s.entities.retain(|e| !gone(e));
+                n -= s.entities.len();
+            });
+        }
+        n
+    }
+
+    /// Smallest inclusive box holding every block and entity.
     pub fn bounds(&self) -> Option<(IVec3, IVec3)> {
         let mut out: Option<(IVec3, IVec3)> = None;
         for (key, sec) in &self.sections {
@@ -191,6 +220,9 @@ impl World {
             }
             for i in (0..VOLUME).filter(|&i| sec.get(i) != StateId::AIR) {
                 let p = base + local_pos(i);
+                out = Some(out.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p))));
+            }
+            for p in sec.entities.iter().map(|e| e.cell()) {
                 out = Some(out.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p))));
             }
         }

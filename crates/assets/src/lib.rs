@@ -1,6 +1,7 @@
 //! Loads Minecraft's own assets and turns block states into renderable quads.
 pub mod atlas;
 pub mod bake;
+pub mod items;
 pub mod layers;
 pub mod setup;
 pub mod source;

@@ -198,7 +198,7 @@ fn kit_materials_and_slopes_match() {
     // Wool stairs are new, so projects for older versions get whole blocks.
     let code = "surface{x1=0,x2=4,z1=0,z2=0,block='red_wool',height=function(x) return x end}";
     assert_eq!(at(&exec(code).unwrap(), 2, 2, 0), "red_wool_stairs[facing=east]");
-    let old = aib_build::limits::Limits { survival: false, version: Some("1.21.4".into()) };
+    let old = aib_build::limits::Limits { version: Some("1.21.4".into()), ..Default::default() };
     let o = run(REG.as_ref().unwrap(), &World::default(), &Default::default(), &old, KIT, code, true, Duration::from_secs(5)).unwrap();
     assert_eq!(at(&o, 2, 2, 0), "red_wool");
 }

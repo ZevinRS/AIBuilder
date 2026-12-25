@@ -10,22 +10,22 @@ use image::RgbaImage;
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 
-struct Face {
-    pos: [Vec3; 4],
-    uv: [[f32; 2]; 4],
+pub(crate) struct Face {
+    pub(crate) pos: [Vec3; 4],
+    pub(crate) uv: [[f32; 2]; 4],
     shade: f32,
 }
 
-struct Group {
-    faces: Vec<Face>,
-    texture: Texture,
+pub(crate) struct Group {
+    pub(crate) faces: Vec<Face>,
+    pub(crate) texture: Texture,
     /// Drawn from behind as well.
-    two_sided: bool,
-    layer: Layer,
-    glow: bool,
+    pub(crate) two_sided: bool,
+    pub(crate) layer: Layer,
+    pub(crate) glow: bool,
 }
 
-enum Texture {
+pub(crate) enum Texture {
     Fixed(SpriteId),
     /// The dyed cloth, which depends on the block's patterns.
     Banner(String),
@@ -36,12 +36,13 @@ enum Texture {
 }
 
 pub struct Special {
-    models: Vec<Vec<Group>>,
+    pub(crate) models: Vec<Vec<Group>>,
+    pub(crate) items: aib_assets::items::Items,
     skins: FxHashMap<String, SpriteId>,
-    banners: FxHashMap<String, SpriteId>,
+    pub(crate) banners: FxHashMap<String, SpriteId>,
     sherds: FxHashMap<String, SpriteId>,
-    pot_side: SpriteId,
-    default_skin: SpriteId,
+    pub(crate) pot_side: SpriteId,
+    pub(crate) default_skin: SpriteId,
     pub(crate) font: Font,
 }
 
@@ -69,19 +70,19 @@ fn dye(name: &str) -> u32 {
 }
 
 /// The game's two fixed lights for entity-style models.
-fn entity_shade(n: Vec3) -> f32 {
+pub(crate) fn entity_shade(n: Vec3) -> f32 {
     let (a, b) = (Vec3::new(0.2, 1.0, -0.7).normalize(), Vec3::new(-0.2, 1.0, 0.7).normalize());
     ((n.dot(a).max(0.0) + n.dot(b).max(0.0)) * 0.6 + 0.4).min(1.0)
 }
 
-struct Builder<'a> {
-    layers: &'a Layers,
-    source: &'a mut Source,
-    atlas: &'a mut Atlas,
+pub(crate) struct Builder<'a> {
+    pub(crate) layers: &'a Layers,
+    pub(crate) source: &'a mut Source,
+    pub(crate) atlas: &'a mut Atlas,
 }
 
 impl Builder<'_> {
-    fn sprite(&mut self, path: &str) -> Result<SpriteId> {
+    pub(crate) fn sprite(&mut self, path: &str) -> Result<SpriteId> {
         let name = format!("minecraft:{path}");
         if let Some(id) = self.atlas.find(&name) {
             return Ok(id);
@@ -90,7 +91,7 @@ impl Builder<'_> {
         Ok(self.atlas.insert(&name, &img))
     }
 
-    fn faces(&self, layer: &str, m: Mat4, pose: &dyn Fn(&str, &mut Part) -> bool) -> Result<Vec<Face>> {
+    pub(crate) fn faces(&self, layer: &str, m: Mat4, pose: &dyn Fn(&str, &mut Part) -> bool) -> Result<Vec<Face>> {
         let mut faces = vec![];
         self.layers.get(layer)?.visit(m, pose, &mut |pos, uv| {
             let n = (pos[1] - pos[0]).cross(pos[2] - pos[0]);
@@ -109,7 +110,7 @@ impl Builder<'_> {
         Ok(faces)
     }
 
-    fn model(&mut self, v: &Value) -> Result<Vec<Group>> {
+    pub(crate) fn model(&mut self, v: &Value) -> Result<Vec<Group>> {
         let v = v.get("custom").unwrap_or(v);
         let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
         let short = |s: &str| s.trim_start_matches("minecraft:").to_string();
@@ -225,6 +226,7 @@ impl Special {
         let models = json.iter().map(|v| b.model(v).with_context(|| format!("special model {v}"))).collect::<Result<_>>()?;
         Ok(Special {
             models,
+            items: Default::default(),
             skins: FxHashMap::default(),
             banners: FxHashMap::default(),
             sherds: FxHashMap::default(),

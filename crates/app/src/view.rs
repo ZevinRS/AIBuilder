@@ -50,6 +50,7 @@ pub fn clip(world: &World, lo: IVec3, hi: IVec3) -> World {
                     s.block_entities.remove(&(i as u16));
                 }
             }
+            s.entities.retain(|e| e.cell().cmpge(lo).all() && e.cell().cmple(hi).all());
         });
     }
     out
@@ -58,6 +59,14 @@ pub fn clip(world: &World, lo: IVec3, hi: IVec3) -> World {
 fn numbers<const N: usize>(text: &str) -> Result<[f32; N]> {
     let v: Vec<f32> = text.split(',').map(|n| n.trim().parse::<f32>()).collect::<Result<_, _>>().with_context(|| format!("expected {N} numbers, found \"{text}\""))?;
     v.try_into().map_err(|_| anyhow::anyhow!("expected {N} numbers, found \"{text}\""))
+}
+
+fn cells_with(cells: &mut [Option<(IVec3, IVec3)>; 8], s: &aib_core::world::Section, k: IVec3) {
+    for e in &s.entities {
+        let p = e.cell() - k * 16;
+        let c = &mut cells[((p.x >> 3) | (p.y >> 3) << 1 | (p.z >> 3) << 2) as usize];
+        *c = Some(c.map_or((p, p), |(a, b)| (a.min(p), b.max(p))));
+    }
 }
 
 /// Corners of the occupied 8-block cells: enough to frame a build closely without visiting
@@ -71,6 +80,7 @@ pub fn outline(world: &World) -> Vec<Vec3> {
             let c = &mut cells[((p.x >> 3) | (p.y >> 3) << 1 | (p.z >> 3) << 2) as usize];
             *c = Some(c.map_or((p, p), |(a, b)| (a.min(p), b.max(p))));
         }
+        cells_with(&mut cells, s, k);
         for (a, b) in cells.into_iter().flatten() {
             let (a, b) = ((k * 16 + a).as_vec3(), (k * 16 + b).as_vec3() + 1.0);
             out.extend((0..8).map(|i| Vec3::new([a.x, b.x][i & 1], [a.y, b.y][i >> 1 & 1], [a.z, b.z][i >> 2])));

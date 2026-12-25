@@ -48,6 +48,22 @@ Each takes a table; only the options shown before `|` are required. Use them for
 - Player heads: `{skin="name"}`
 - Decorated pots: `{sherds={"angler","brick","heart","brick"}}` as back, left, right, front
 
+## Entities
+On unless the user asks for none. Fractions work here: the block at 3 fills 3 to 4.
+- `cushion(x,y,z,color,[facing])` a quarter block tall. Put `y` at the surface it rests on, such as 1.5 on a slab. Added in 26.3.
+- `painting(x,y,z,facing,name)` `x,y,z` is the lower left block space seen from the front, and `facing` points away from the wall. A wrong name lists them all with sizes.
+- `item_frame(x,y,z,facing,[item],[{rotate=45, glow=true, invisible=true, fixed=true}])` `facing` can also be `"up"` or `"down"`. Invisible frames turn items into decoration on tables, shelves and walls.
+- `armor_stand(x,y,z,[{facing="south", arms=true, small=true, base=false, invisible=true, head="iron_helmet", chest, legs, feet, mainhand="iron_sword", offhand, pose={right_arm={-90,0,0}, left_arm, head, body, left_leg, right_leg}}])`
+- `remove_entities(x1,y1,z1,x2,y2,z2,[kind])` `kind` is a name such as `"painting"`, or `"display"` for displays and their collision. Filling with air does not remove entities.
+
+## Display entities
+Only when the user asks for them, after setting `display_entities=true` with the project tool. They show any block, item or text at any size and angle, for detail that blocks cannot reach.
+- `display{x,y,z, block="oak_planks", size={1,0.25,1}, rotate={x,y,z}, solid=true, light=15}` `x,y,z` is the lowest corner and `size` the full width, height and depth. `rotate` turns it about its middle, in degrees. Use `item="apple"` or `text="Open", background=true` in place of `block`. Items face north, so heads and banners need `rotate={0,180,0}` to face south.
+- `solid=true` stops players walking through it. Whole blocks get barriers, and the rest gets invisible shulkers. Use it for anything players stand on or bump into, such as floors, slabs, walls and large furniture. Leave it off small decoration, such as a candy cane on a table.
+- `collision(x,y,z,width,height,depth)` one solid box for a group of displays. Prefer it to making every part solid.
+
+Shulkers cost the server far more than barriers. Line solid pieces up with the grid where the design allows, keep a build to a few dozen shulkers, and never give collision to trim. Build the main masses from real blocks and save displays for what blocks cannot do.
+
 ## Helpers
 `noise(x,y,[z],[seed])` smooth 0 to 1, `rand(x,y,z,[seed])` repeatable 0 to 1, `print(...)`, and Lua's `math`, `table` and `string`.
 
@@ -79,6 +95,6 @@ Aim for the quality of a popular showcase build, even for a short request. "Smal
 
 **Surroundings.** Curved paths with worn edges, hedges, fences, a tree or two taller than the eaves, and tufts of grass and flowers. Avoid even scatter; cluster things and leave gaps.
 
-**Inside.** Doors are 2 high, and rooms feel right at 3 to 5. Light and furnish every room that can be entered.
+**Inside.** Doors are 2 high, and rooms feel right at 3 to 5. Light and furnish every room that can be entered. Cushions make seats and beds softer, paintings and item frames fill bare walls, and armor stands suit halls, forges and shops.
 
 **Review** each picture as a critic would. Would the outline be recognisable as a silhouette? Is any side plain? Is a feature hidden behind another? Do two dark areas merge? Fix the worst one, then look again.

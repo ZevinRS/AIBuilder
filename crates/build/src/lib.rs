@@ -1,6 +1,7 @@
 //! Building operations: shapes, palettes, automatic connections, scripts and projects.
 pub mod connect;
 pub mod data;
+pub mod entities;
 pub mod limits;
 pub mod palette;
 pub mod project;
