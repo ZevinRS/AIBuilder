@@ -3,6 +3,7 @@ use crate::limits::Limits;
 use crate::connect;
 use crate::data;
 use crate::entities::{self, Place};
+use crate::model::{self, Bench, Model, Part};
 use crate::palette::{Mask, PATCH, Palette, hash, noise, perlin, voronoi};
 use crate::shape::{Shape, smooth_path};
 use aib_core::transform::Turn;
@@ -14,7 +15,7 @@ use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods, UserData
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,6 +34,8 @@ pub struct Outcome {
     pub shulkers: usize,
     /// Sizeable displays players would walk through.
     pub ghosts: usize,
+    /// Displays grown by a hair so they do not flicker.
+    pub settled: usize,
     pub bounds: Option<(IVec3, IVec3)>,
 }
 
@@ -59,6 +62,10 @@ struct Ctx {
     /// Blocks written with waterlogged=false, which stay dry.
     dry: FxHashSet<IVec3>,
     drying: bool,
+    /// Models that can be placed.
+    models: BTreeMap<String, Model>,
+    /// Set while making a model instead of building.
+    bench: Option<Bench>,
 }
 
 type Shared = Rc<RefCell<Ctx>>;
@@ -308,25 +315,59 @@ fn block_box(lo: IVec3, hi: IVec3) -> Arc<Shape> {
 
 /// Runs a script against a copy of the world. Nothing changes if it fails. `kit` defines extra functions in the same language.
 #[allow(clippy::too_many_arguments)]
-pub fn run(reg: &Arc<Registry>, world: &World, heads: &HashMap<String, String>, limits: &Limits, kit: &str, code: &str, auto_connect: bool, limit: Duration) -> Result<Outcome> {
-    let ctx: Shared = Rc::new(RefCell::new(Ctx {
-        reg: reg.clone(),
-        world: world.clone(),
-        heads: heads.clone(),
-        limits: limits.clone(),
-        frames: vec![Frame { origin: IVec3::ZERO, turn: Turn::default() }],
-        output: String::new(),
-        placed: 0,
-        bounds: None,
-        extra: [0; 5],
-        pins: FxHashSet::default(),
-        pinning: false,
-        dry: FxHashSet::default(),
-        drying: false,
-    }));
+pub fn run(reg: &Arc<Registry>, world: &World, heads: &HashMap<String, String>, models: &BTreeMap<String, Model>, limits: &Limits, kit: &str, code: &str, auto_connect: bool, limit: Duration) -> Result<Outcome> {
+    let ctx = Rc::new(RefCell::new(Ctx { world: world.clone(), heads: heads.clone(), limits: limits.clone(), models: models.clone(), ..Ctx::new(reg) }));
+    execute(&ctx, kit, code, limit)?;
+    let mut c = ctx.borrow_mut();
+    let mut after = std::mem::take(&mut c.world);
+    after.piece = 0;
+    let settled = model::settle_world(reg, &mut after);
+    let connected = if auto_connect { connect::resolve(reg, world, &mut after, &c.pins) + connect::soak(reg, world, &mut after, &c.dry) } else { 0 };
+    let [added, removed, barriers, shulkers, ghosts] = c.extra;
+    Ok(Outcome { settled, added, removed, barriers, shulkers, ghosts, world: after, output: std::mem::take(&mut c.output), placed: c.placed, connected, bounds: c.bounds })
+}
+
+/// Runs a script that makes a model, returning its parts and anything it printed.
+pub fn bench(reg: &Arc<Registry>, kit: &str, code: &str, limit: Duration) -> Result<(Vec<Part>, String)> {
+    let ctx = Rc::new(RefCell::new(Ctx { bench: Some(Bench::default()), ..Ctx::new(reg) }));
+    execute(&ctx, kit, code, limit)?;
+    let mut c = ctx.borrow_mut();
+    if c.placed > 0 || c.extra[0] > 0 {
+        anyhow::bail!("a model is made of part{{}}, beam{{}}, tube{{}} and ring{{}}, in pixels. Blocks and other entities belong in the build tool.");
+    }
+    let parts = c.bench.take().unwrap().parts;
+    if parts.is_empty() {
+        anyhow::bail!("the script made no parts");
+    }
+    Ok((parts, std::mem::take(&mut c.output)))
+}
+
+impl Ctx {
+    fn new(reg: &Arc<Registry>) -> Ctx {
+        Ctx {
+            reg: reg.clone(),
+            world: World::default(),
+            heads: HashMap::new(),
+            limits: Limits::default(),
+            models: BTreeMap::new(),
+            bench: None,
+            frames: vec![Frame { origin: IVec3::ZERO, turn: Turn::default() }],
+            output: String::new(),
+            placed: 0,
+            bounds: None,
+            extra: [0; 5],
+            pins: FxHashSet::default(),
+            pinning: false,
+            dry: FxHashSet::default(),
+            drying: false,
+        }
+    }
+}
+
+fn execute(ctx: &Shared, kit: &str, code: &str, limit: Duration) -> Result<()> {
     let lua = Lua::new();
     lua.set_memory_limit(1 << 30).ok();
-    api(&lua, &ctx).map_err(|e| anyhow::anyhow!("{e}"))?;
+    api(&lua, ctx).map_err(|e| anyhow::anyhow!("{e}"))?;
     lua.load(kit).set_name("=kit").exec().map_err(|e| anyhow::anyhow!("kit.luau has a mistake: {}", clean(&e.to_string())))?;
     lua.sandbox(true).map_err(|e| anyhow::anyhow!("{e}"))?;
     let start = Instant::now();
@@ -336,13 +377,7 @@ pub fn run(reg: &Arc<Registry>, world: &World, heads: &HashMap<String, String>, 
         let msg = clean(&e.to_string());
         anyhow::bail!("{msg}{}", if output.is_empty() { String::new() } else { format!("\n\nPrinted before the error:\n{output}") });
     }
-    drop(lua);
-    let mut c = ctx.borrow_mut();
-    let mut after = std::mem::take(&mut c.world);
-    after.piece = 0;
-    let connected = if auto_connect { connect::resolve(reg, world, &mut after, &c.pins) + connect::soak(reg, world, &mut after, &c.dry) } else { 0 };
-    let [added, removed, barriers, shulkers, ghosts] = c.extra;
-    Ok(Outcome { added, removed, barriers, shulkers, ghosts, world: after, output: std::mem::take(&mut c.output), placed: c.placed, connected, bounds: c.bounds })
+    Ok(())
 }
 
 /// Keeps the message and script line numbers, without the interpreter's internals.
@@ -355,6 +390,10 @@ fn clean(e: &str) -> String {
     }
     let line = trace.lines().find_map(|l| l.trim().strip_prefix("script:").or_else(|| l.split_once("script:").map(|s| s.1))).and_then(|l| l.split(|c: char| !c.is_ascii_digit()).next());
     line.map_or(msg.to_string(), |l| format!("line {l}: {msg}"))
+}
+
+fn no_bench() -> mlua::Error {
+    mlua::Error::runtime("part and group make models; use them in the model tool, then place_model here")
 }
 
 fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
@@ -567,12 +606,42 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         }
         c.add(d.entity)
     });
+    def!(g, "part", c, move |_, t: Table| {
+        let block = match t.get::<Value>("block")? {
+            Value::Nil => None,
+            v => {
+                let s = fixed(&c, &v)?.pick(IVec3::ZERO);
+                Some(c.borrow().reg.format_state(s))
+            }
+        };
+        c.borrow_mut().bench.as_mut().ok_or_else(no_bench)?.part(&t, block)
+    });
+    def!(g, "group", c, move |_, (t, f): (Table, Function)| {
+        c.borrow_mut().bench.as_mut().ok_or_else(no_bench)?.enter(&t)?;
+        let r = f.call::<MultiValue>(());
+        c.borrow_mut().bench.as_mut().ok_or_else(no_bench)?.groups.pop();
+        r
+    });
+    def!(g, "place_model", c, move |_, (name, x, y, z, o): (String, f64, f64, f64, Option<Table>)| {
+        let (rotate, scale) = model::options(o.as_ref())?;
+        let mut c = c.borrow_mut();
+        let Some(m) = c.models.get(&name).cloned() else {
+            let known: Vec<&str> = c.models.keys().map(String::as_str).collect();
+            return Err(mlua::Error::runtime(format!("there is no model \"{name}\". {}", if known.is_empty() { "Make it with the model tool first".into() } else { format!("There are: {}", known.join(", ")) })));
+        };
+        let (entities, boxes) = m.build(&c.reg.clone(), c.spot(), DVec3::new(x, y, z), rotate, scale)?;
+        boxes.into_iter().try_for_each(|b| c.solid(b))?;
+        entities.into_iter().try_for_each(|e| c.add(e))
+    });
     def!(g, "collision", c, move |_, (x, y, z, w, h, d): (f64, f64, f64, f64, f64, f64)| {
         if w.min(h).min(d) <= 0.0 || w.max(h).max(d) > 256.0 {
             return Err(mlua::Error::runtime("collision needs x, y, z, then a width, height and depth above 0"));
         }
         let mut c = c.borrow_mut();
         let (a, s) = (DVec3::new(x, y, z), DVec3::new(w, h, d));
+        if let Some(b) = &mut c.bench {
+            return b.solid(a, s);
+        }
         let b = entities::plain_box(c.spot(), a, a + s);
         c.solid(b)
     });

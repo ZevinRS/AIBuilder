@@ -5,7 +5,7 @@ use crate::data::{compound, namespaced, text};
 use aib_core::transform::Turn;
 use aib_core::{Dir, Entity, IVec3, Registry, StateId, World, entity};
 use fastnbt::Value as Nbt;
-use glam::{DMat3, DQuat, DVec3, EulerRot, Mat4};
+use glam::{DAffine3, DMat3, DQuat, DVec3, EulerRot, Mat4};
 use mlua::{Table, Value};
 
 /// Most shulkers one side of a piece of collision may use. Each is a living entity the server has to run.
@@ -21,7 +21,7 @@ fn byte(b: bool) -> Nbt {
     Nbt::Byte(b as i8)
 }
 
-fn vector(v: &Value, what: &str) -> mlua::Result<DVec3> {
+pub fn vector(v: &Value, what: &str) -> mlua::Result<DVec3> {
     match v {
         Value::Integer(i) => Ok(DVec3::splat(*i as f64)),
         Value::Number(n) => Ok(DVec3::splat(*n)),
@@ -45,6 +45,11 @@ impl Place {
     /// Blocks turn about their middles, so points do too.
     fn point(&self, p: DVec3) -> DVec3 {
         self.axes() * (p - 0.5) + 0.5 + self.origin.as_dvec3()
+    }
+    /// The same as `point`, to combine with other placements.
+    pub fn affine(&self) -> DAffine3 {
+        let a = self.axes();
+        DAffine3::from_mat3_translation(a, self.origin.as_dvec3() + 0.5 - a * DVec3::splat(0.5))
     }
     fn cell(&self, p: IVec3) -> IVec3 {
         self.turn.pos(p) + self.origin
@@ -255,7 +260,7 @@ pub fn display(reg: &Registry, p: Place, t: &Table, block: Option<StateId>) -> m
     })
 }
 
-fn state(reg: &Registry, s: StateId) -> Nbt {
+pub fn state(reg: &Registry, s: StateId) -> Nbt {
     let b = reg.block(s);
     let props = b.props.iter().map(|q| (q.name.clone(), text(reg.get(s, &q.name).unwrap_or_default()))).collect::<std::collections::HashMap<_, _>>();
     let mut out = vec![("Name", text(b.id.clone()))];

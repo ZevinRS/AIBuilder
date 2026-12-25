@@ -7,6 +7,7 @@ pub mod import;
 pub mod legacy;
 pub mod limits;
 pub mod loose;
+pub mod model;
 pub mod palette;
 pub mod plan;
 pub mod project;

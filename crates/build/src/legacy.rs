@@ -61,13 +61,28 @@ fn item(v: Nbt) -> Nbt {
     }
 }
 
-/// Rewrites block or entity data for an older release.
+/// The data version that renamed the fields of blocks stored inside entities.
+const BLOCK_FIELDS: i32 = 5006;
+
+fn rename(m: &mut Map, names: [(&str, &str); 2]) {
+    for (from, to) in names {
+        if let Some(v) = m.remove(from) {
+            m.insert(to.into(), v);
+        }
+    }
+}
+
+/// Rewrites block or entity data for a release.
 pub fn data_in(mut m: Map, version: &str) -> Map {
     let before = |v| !exists(Some(v), version);
     if let Some(Nbt::Compound(b)) = m.get_mut("block_state")
         && let Some(n) = string(b.get("Name")).map(|n| state_in(n, version))
     {
         b.insert("Name".into(), text(n));
+        // Entities with the old names load as air from here on.
+        if aib_core::versions::data_version(version) >= Some(BLOCK_FIELDS) {
+            rename(b, [("Name", "id"), ("Properties", "properties")]);
+        }
     }
     if before("1.21.5") {
         if let Some(s) = string(m.get("text")).map(json) {
@@ -150,6 +165,9 @@ fn plain(v: &Nbt, old: bool) -> Nbt {
 
 /// Brings block or entity data from a file up to the newest form. `version` is the number stored in the file.
 pub fn modernise(mut m: Map, version: i32) -> Map {
+    if let Some(Nbt::Compound(b)) = m.get_mut("block_state") {
+        rename(b, [("id", "Name"), ("properties", "Properties")]);
+    }
     let old = version < 4325; // 1.21.5
     let line = |v: &Nbt| plain(v, old);
     if m.contains_key("Text1") {

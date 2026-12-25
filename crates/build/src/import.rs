@@ -327,7 +327,7 @@ mod tests {
             painting(0,1,-1,"north","backyard") painting(-1,2,2,"west","pool") item_frame(5,3,3,"east","apple") cushion(2,1,2,"red","west")
             armor_stand(-4,1,-4,{arms=true,head="iron_helmet"}) display{x=-3,y=1,z=3.5,block="dirt",size={1,0.5,1},solid=true}"#;
         let limits = crate::limits::Limits { displays: true, ..Default::default() };
-        let w = crate::run(&reg, &World::default(), &Default::default(), &limits, "", code, true, std::time::Duration::from_secs(5)).unwrap().world;
+        let w = crate::run(&reg, &World::default(), &Default::default(), &Default::default(), &limits, "", code, true, std::time::Duration::from_secs(5)).unwrap().world;
         let (lo, hi) = w.bounds().unwrap();
         let origin = IVec3::new(2, 1, 0);
         for (format, version) in [(Format::Schem, None), (Format::Litematic, None), (Format::Schem, Some("1.21.4")), (Format::Litematic, Some("1.21.1"))] {
@@ -345,6 +345,10 @@ mod tests {
                     let Nbt::Compound(e) = e else { panic!() };
                     let Nbt::Compound(d) = &e["Data"] else { panic!() };
                     assert!(matches!(&d["Rotation"], Nbt::List(r) if matches!(r[..], [Nbt::Float(_), Nbt::Float(_)])), "{e:?}");
+                    // Renamed in 26.4; the game shows nothing if this is wrong.
+                    if let Some(Nbt::Compound(b)) = d.get("block_state") {
+                        assert!(b.contains_key(if version.is_none() { "id" } else { "Name" }), "{b:?}");
+                    }
                 }
             }
             let r = read(&reg, &f.bytes).unwrap();

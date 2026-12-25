@@ -12,7 +12,7 @@ static REG: LazyLock<Option<Arc<Registry>>> = LazyLock::new(|| {
 const KIT: &str = include_str!("../../../prompts/kit.luau");
 
 fn exec(code: &str) -> Result<aib_build::Outcome, String> {
-    run(REG.as_ref().unwrap(), &World::default(), &Default::default(), &Default::default(), KIT, code, true, Duration::from_secs(5)).map_err(|e| e.to_string())
+    run(REG.as_ref().unwrap(), &World::default(), &Default::default(), &Default::default(), &Default::default(), KIT, code, true, Duration::from_secs(5)).map_err(|e| e.to_string())
 }
 fn at(o: &aib_build::Outcome, x: i32, y: i32, z: i32) -> String {
     REG.as_ref().unwrap().format_short(o.world.get(IVec3::new(x, y, z)))
@@ -199,7 +199,7 @@ fn kit_materials_and_slopes_match() {
     let code = "surface{x1=0,x2=4,z1=0,z2=0,block='red_wool',height=function(x) return x end}";
     assert_eq!(at(&exec(code).unwrap(), 2, 2, 0), "red_wool_stairs[facing=east]");
     let old = aib_build::limits::Limits { version: Some("1.21.4".into()), ..Default::default() };
-    let o = run(REG.as_ref().unwrap(), &World::default(), &Default::default(), &old, KIT, code, true, Duration::from_secs(5)).unwrap();
+    let o = run(REG.as_ref().unwrap(), &World::default(), &Default::default(), &Default::default(), &old, KIT, code, true, Duration::from_secs(5)).unwrap();
     assert_eq!(at(&o, 2, 2, 0), "red_wool");
 }
 
@@ -266,7 +266,7 @@ fn sides_chosen_by_hand_stay() {
     assert!(at(&o, 1, 1, 1).contains("north=true"));
     // A later edit beside it leaves the choice alone, but still joins its other neighbours.
     let reg = REG.as_ref().unwrap();
-    let again = run(reg, &o.world, &Default::default(), &Default::default(), KIT, "set(2,1,2,'glass_pane') set(1,1,2,'glass_pane')", true, Duration::from_secs(5)).unwrap();
+    let again = run(reg, &o.world, &Default::default(), &Default::default(), &Default::default(), KIT, "set(2,1,2,'glass_pane') set(1,1,2,'glass_pane')", true, Duration::from_secs(5)).unwrap();
     assert!(!at(&again, 2, 1, 1).contains("north=true"));
     assert!(at(&again, 1, 1, 1).contains("south=true"));
 }

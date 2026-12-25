@@ -728,3 +728,73 @@ function raise_plan(t)
 		end
 	end
 end
+
+-- For models, in pixels ----------------------------------------------------
+
+local function copy(t, more)
+	local out = table.clone(t)
+	for k, v in more do
+		out[k] = v
+	end
+	return out
+end
+
+-- A bar between two points. size is its thickness, or {width, height}.
+function beam(t)
+	local a, b = t.from, t.to
+	if not a or not b then
+		fail("beam needs from={x,y,z} and to={x,y,z}")
+	end
+	local dx, dy, dz = b[1] - a[1], b[2] - a[2], b[3] - a[3]
+	local long = math.sqrt(dx * dx + dy * dy + dz * dz)
+	if long < 1e-6 then
+		fail("beam needs two different points")
+	end
+	local size = t.size or 1
+	local w, h = size, size
+	if type(size) == "table" then
+		w, h = size[1], size[2]
+	end
+	local length = long + 2 * (t.extend or 0)
+	local turn = { -math.deg(math.atan2(dy, math.sqrt(dx * dx + dz * dz))), math.deg(math.atan2(dx, dz)), t.roll or 0 }
+	local x, y, z = (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2
+	local made = { x = x - w / 2, y = y - h / 2, z = z - length / 2, size = { w, h, length }, rotate = turn }
+	part(copy(made, { block = t.block, solid = t.solid, light = t.light, name = t.name }))
+end
+
+-- Bars through a list of points {x, y, z, [thickness]}, overlapping at the bends.
+function tube(t)
+	local p = t.points
+	if not p or #p < 2 then
+		fail("tube needs at least two points")
+	end
+	for i = 1, #p - 1 do
+		local w = ((p[i][4] or t.size or 1) + (p[i + 1][4] or t.size or 1)) / 2
+		beam({ from = p[i], to = p[i + 1], size = w, extend = w * 0.25, block = t.block, solid = t.solid, light = t.light, name = t.name })
+	end
+end
+
+-- A hoop of straight pieces around a middle. r is the radius to the outside; size is {thickness, depth}. blocks = {...} alternates colours.
+function ring(t)
+	if not t.r then
+		fail("ring needs a radius r")
+	end
+	local n = t.parts or math.clamp(math.round(t.r * 1.2), 8, 24)
+	local thick, depth = 1, 1
+	if type(t.size) == "table" then
+		thick, depth = t.size[1], t.size[2]
+	elseif t.size then
+		thick, depth = t.size, t.size
+	end
+	local axis = t.axis or "z"
+	local side = 2 * t.r * math.tan(math.pi / n)
+	local face = if axis == "x" then { 0, 90, 0 } elseif axis == "y" then { 90, 0, 0 } else { 0, 0, 0 }
+	group({ x = t.x or 0, y = t.y or 0, z = t.z or 0, rotate = face }, function()
+		for i = 0, n - 1 do
+			group({ rotate = { 0, 0, i * 360 / n } }, function()
+				local block = if t.blocks then t.blocks[i % #t.blocks + 1] else t.block
+				part({ x = -side / 2, y = t.r - thick, z = -depth / 2, size = { side, thick, depth }, block = block, solid = t.solid, light = t.light, name = t.name })
+			end)
+		end
+	end)
+end

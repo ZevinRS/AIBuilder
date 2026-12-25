@@ -361,7 +361,7 @@ impl Server {
             let t = Instant::now();
             let plan = p.plan.as_ref().map(|l| l.build());
             let kit = format!("{}\n{}", crate::prompts::kit(), plan.as_ref().map_or(String::new(), |b| b.luau()));
-            let o = aib_build::run(&reg, &p.world, &p.heads, &p.limits, &kit, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60))?;
+            let o = aib_build::run(&reg, &p.world, &p.heads, &p.models, &p.limits, &kit, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60))?;
             let before = p.world.clone();
             let bad = p.limits.problems(&reg, &before, &o.world);
             if !bad.is_empty() {
