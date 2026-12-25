@@ -156,6 +156,21 @@ pub fn render(app: &mut App, o: &Options) -> Result<RgbaImage> {
     Ok(out)
 }
 
+/// Small versions of several pictures with their names, three to a row.
+pub fn sheet(app: &mut App, pictures: &[(String, image::DynamicImage)]) -> Result<RgbaImage> {
+    let (w, h) = (460, 300);
+    let n = pictures.len() as u32;
+    let mut out = RgbaImage::from_pixel(w * n.clamp(1, 3), h * n.div_ceil(3).max(1), Rgba([30, 30, 30, 255]));
+    let font = Font::new(app)?;
+    for (i, (name, img)) in pictures.iter().enumerate() {
+        let small = img.thumbnail(w - 4, h - 24).to_rgba8();
+        let (x, y) = (i as u32 % 3 * w, i as u32 / 3 * h);
+        image::imageops::replace(&mut out, &small, (x + (w - small.width()) / 2) as i64, y as i64 + 20);
+        font.draw(&mut out, x as i32 + 6, y as i32 + 6, name, 1);
+    }
+    Ok(out)
+}
+
 /// The block shown at a pixel of the last picture.
 pub fn pick(app: &App, x: u32, y: u32) -> Result<Option<(IVec3, StateId)>> {
     let s = app.shots.iter().find(|s| (s.x..s.x + s.w).contains(&x) && (s.y..s.y + s.h).contains(&y)).context("that pixel is outside the last picture")?;

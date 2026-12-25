@@ -1,11 +1,12 @@
 //! The MCP tools.
 use crate::state::App;
-use crate::{catalog, notes, view};
+use crate::{catalog, notes, references, view};
 use aib_build::Project;
 use aib_core::IVec3;
 use aib_core::world::iter_box;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
+use rayon::prelude::*;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
@@ -134,6 +135,34 @@ struct NotesArgs {
     scope: Option<NotesScope>,
     /// The preference to add, or part of the note to remove.
     text: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum ReferencesAction {
+    /// Find examples, with a sheet of small pictures. Without a query, lists everything.
+    Search,
+    /// Show up to 3 full pictures with their notes.
+    View,
+    /// Save a picture file the user supplied.
+    Add,
+    /// Write tags and notes for a picture that has none.
+    Describe,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct ReferencesArgs {
+    action: ReferencesAction,
+    /// For search: the subject and style, such as "market stall" or "castle tower".
+    query: Option<String>,
+    /// For view: names from a search. For add and describe: one short descriptive name.
+    names: Option<Vec<String>>,
+    /// For add: path of the picture file.
+    path: Option<String>,
+    /// For add and describe: comma-separated subjects, styles and sizes to find it by, main subject first.
+    tags: Option<String>,
+    /// For add and describe: what the build is, then what makes it work as short points: outline, materials, depth, detail.
+    notes: Option<String>,
 }
 
 type Reply = Result<Vec<ContentBlock>>;
@@ -343,6 +372,11 @@ impl Server {
         .await
     }
 
+    #[tool(description = "The user's library of example builds they want to match in quality. Search it before planning a build, view the two or three closest, and view them again to compare during the final review. When the user gives you a picture as an example, add it.")]
+    async fn references(&self, Parameters(a): Parameters<ReferencesArgs>) -> CallToolResult {
+        self.run(move |app| find_references(app, a)).await
+    }
+
     #[tool(description = "Open the viewer window on the user's screen. It shows the open project and updates as you build. Use it when the user asks to see or walk around a build themselves.")]
     async fn viewer(&self) -> CallToolResult {
         self.run(move |app| {
@@ -424,6 +458,62 @@ fn picture(app: &mut App, a: RenderArgs) -> Reply {
     let mut png = vec![];
     image::DynamicImage::ImageRgba8(img).to_rgb8().write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
     Ok(vec![ContentBlock::image(base64::prelude::BASE64_STANDARD.encode(png), "image/png")])
+}
+
+fn jpeg(bytes: Vec<u8>) -> ContentBlock {
+    ContentBlock::image(base64::prelude::BASE64_STANDARD.encode(bytes), "image/jpeg")
+}
+
+fn find_references(app: &mut App, a: ReferencesArgs) -> Reply {
+    let all = references::list(&app.references);
+    let names = a.names.unwrap_or_default();
+    let line = |r: &references::Reference| format!("{}: {}", r.name, if r.tags.is_empty() { "not described yet; view it, then use describe" } else { &r.tags });
+    let get = |n: &String| all.iter().find(|r| r.name == *n).with_context(|| format!("no reference named \"{n}\"; search for the exact name"));
+    let one = || match &names[..] {
+        [n] => Ok(n),
+        _ => bail!("give one name"),
+    };
+    let (tags, about) = (a.tags.unwrap_or_default(), a.notes.unwrap_or_default());
+    match a.action {
+        ReferencesAction::Search => {
+            if all.is_empty() {
+                return text(format!("The library is empty. Pictures go in {}", app.references.display()));
+            }
+            let Some(query) = a.query.filter(|q| !q.trim().is_empty()) else {
+                return text(all.iter().map(line).collect::<Vec<_>>().join("\n"));
+            };
+            let everything = all.iter().map(line).collect::<Vec<_>>().join("\n");
+            let mut found = references::search(all, &query);
+            if found.is_empty() {
+                return text(format!("Nothing matches \"{query}\". The library has:\n{everything}"));
+            }
+            found.truncate(6);
+            // One unreadable file must not hide the rest.
+            let pictures: Vec<_> = found.par_iter().filter_map(|r| Some((r.name.clone(), references::open(&r.path).ok()?))).collect();
+            let sheet = image::DynamicImage::ImageRgba8(view::sheet(app, &pictures)?);
+            Ok(vec![ContentBlock::text(found.iter().map(line).collect::<Vec<_>>().join("\n")), jpeg(references::jpeg(&sheet, 2000)?)])
+        }
+        ReferencesAction::View => {
+            if names.is_empty() || names.len() > 3 {
+                bail!("give 1 to 3 names");
+            }
+            let mut out = vec![];
+            for r in names.iter().map(get).collect::<Result<Vec<_>>>()? {
+                out.push(ContentBlock::text(format!("{}\n{}", line(r), r.notes)));
+                out.push(jpeg(references::jpeg(&references::open(&r.path)?, 1400)?));
+            }
+            Ok(out)
+        }
+        ReferencesAction::Add => {
+            let path = a.path.context("path is needed")?;
+            let name = references::add(&app.references, path.as_ref(), one()?, &tags, &about)?;
+            text(format!("Saved as {name}."))
+        }
+        ReferencesAction::Describe => {
+            references::describe(get(one()?)?, &tags, &about)?;
+            text("Saved.")
+        }
+    }
 }
 
 /// A letter per block, most common first.

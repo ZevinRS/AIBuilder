@@ -22,6 +22,7 @@ pub struct App {
     pub gpu: Option<Arc<Mutex<Renderer>>>,
     pub project: Option<Project>,
     pub projects: PathBuf,
+    pub references: PathBuf,
     pub notes: Notes,
     /// The world the GPU currently holds.
     scene: Option<World>,
@@ -36,7 +37,7 @@ impl App {
         let mut special = Special::new(&mut assets)?;
         special.plain_banners(&mut assets)?;
         let data = data_dir()?;
-        Ok(App { assets, special, gpu: None, project: None, projects: data.join("projects"), notes: Notes::new(&data), scene: None, shots: vec![], last_edit: None })
+        Ok(App { assets, special, gpu: None, project: None, projects: data.join("projects"), references: data.join("references"), notes: Notes::new(&data), scene: None, shots: vec![], last_edit: None })
     }
 
     pub fn project(&mut self) -> Result<&mut Project> {

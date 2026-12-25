@@ -2,6 +2,7 @@
 mod catalog;
 mod notes;
 mod prompts;
+mod references;
 mod state;
 mod tools;
 mod view;

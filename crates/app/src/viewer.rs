@@ -476,7 +476,7 @@ impl Viewer {
             20 => save(path),
             40 => {
                 if let Some((lo, hi)) = self.scene.as_ref().and_then(|s| s.bounds) {
-                    self.asked.cuts[4] = Some((lo.y + hi.y) / 2 - 8);
+                    self.asked.cuts[4] = Some((lo.y + hi.y) / 2);
                     _ = self.want.send(self.asked.clone());
                 }
             }

@@ -42,6 +42,8 @@ Anywhere a block goes:
 
 Aim for the quality of a popular showcase build, even for a short request. "Small" limits the footprint, not the effort: a small house still needs a strong outline, deep walls and finished surroundings.
 
+**References.** Search the references tool for the subject and for its parts, such as "blacksmith" and "tree". Borrow proportions, layering and block tricks, and design something new rather than a copy. The style of the request wins over the style of the picture.
+
 **Outline.** Before writing any detail, combine at least three masses of different heights: a main body, a lower wing or lean-to, and something tall such as a tower, chimney or cupola. Offset them, and let upper floors overhang. A single box with a roof is not finished.
 
 **Roofs** carry most of the look. Make them steep, with two blocks of rise per step near the ridge and a shallower flare at the eaves. Trim the gable ends in a contrasting material, two blocks thick using upside-down stairs, one block past the wall. Mix two or three close variants across the surface. Break up large slopes with a dormer, chimney or skylight.
@@ -51,6 +53,16 @@ Aim for the quality of a popular showcase build, even for a short request. "Smal
 **Palette.** Use one stone, one dark wood, one light infill and one roof material, with a single small accent. Neighbouring parts should contrast in brightness. Shift stone from rough at the base to clean higher up.
 
 **Detail** at half-block scale: brackets under overhangs, planter boxes made of trapdoors, shutters, awnings, railings, hanging lanterns and signs, chimney caps, a hoist or banner. Give each building two or three features that tell its trade.
+
+**Thin parts.** Trapdoors are the main tool for anything thinner than a block: crate sides, lids, table tops, trays, shutters, wheel rims, hems and eave trim. Fix something to most plain faces: trapdoors, buttons, slabs or signs. Levers and grindstones in a diagonal chain read as rope and pulleys, fences and end rods as poles, tripwire hooks as rings.
+
+**Cloth** such as awnings, canopies and tents: run stripes down the slope, flatten towards the lower edge, sag in the middle and lift at the corners. Finish the edge with hanging half blocks or trapdoors, on posts one block thin.
+
+**Props** come in uneven groups of three to five at different heights, never in rows. Keep one theme with one bright accent, and let something spill onto the ground. The best tell a small story, such as a cart with its wheel off and tools beside it.
+
+**Trees.** Give each a flared base, visible branches, and separate leaf clumps with gaps between them. Mix two leaf types, keep the underside flat or hanging, and top it with tufts. Conifers are about five times as tall as wide, with scattered leaves and trunk showing through. Vary the size within a group.
+
+**Terrain.** Start with one dominant landmark and a path that leads to it. Cliffs are steep with vertical ridges, broken by flat grassy shelves; plants grow on the flat parts. Give rock a clear direction instead of noise. Change material by region, and step shallows from sand to deep water.
 
 **Surroundings.** Curved paths with worn edges, hedges, fences, a tree or two taller than the eaves, and tufts of grass and flowers. Avoid even scatter; cluster things and leave gaps.
 

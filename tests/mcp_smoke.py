@@ -95,6 +95,18 @@ call("project", action="create", name="Other")
 assert "Desert theme" not in call("notes", action="read")
 call("build", script="set(0,0,0,'stone')")
 assert "No picture" in call("build", script="set(0,0,0,'air')")
+assert "empty" in call("references", action="search", query="house")
+shot = os.path.join(out, "house.png")
+call("references", action="add", path=shot, names=["Small house"], tags="house, small", notes="Plain house.\\n- Fence all round.")
+call("references", fails=True, action="add", path=shot, names=["small house"], tags="a", notes="b")
+# A picture dropped into the folder shows up at once.
+with open(shot, "rb") as f, open(os.path.join(data.name, "references", "dropped.png"), "wb") as g:
+    g.write(f.read())
+assert "not described" in call("references", action="search")
+call("references", action="describe", names=["dropped"], tags="barn", notes="A barn.")
+assert "small-house" in call("references", action="search", query="small houses", image="refs") and call.pictures == 1
+assert "Fence all round" in call("references", action="view", names=["small-house", "dropped"]) and call.pictures == 2
+call("references", fails=True, action="view", names=["../style"])
 print("OK", flush=True)
 p.stdin.close()
 p.wait(10)

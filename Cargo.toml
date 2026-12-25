@@ -22,7 +22,7 @@ pollster = "0.4"
 rmcp = { version = "3.17", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 wgpu = { version = "30", default-features = false, features = ["std", "dx12", "vulkan", "wgsl", "parking_lot"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 rayon = "1.12"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 fastnbt = "2.6"
