@@ -14,8 +14,8 @@ fn face_texel(uv: vec2<f32>, flags: u32, level: f32) -> vec4<f32> {
     return textureSampleLevel(MIRROR_PAGES, MIRROR_SAMP, clamp(t, slot.xy + inset, slot.xy + slot.z - inset) / page, flags & 0xffu, level);
 }
 
-/// `away` is how far the ray had already come from the eye, for choosing how much detail to read.
-fn glimpse(start_at: vec3<f32>, d_in: vec3<f32>, reach: f32, away: f32) -> Glimpse {
+/// `rough` blurs what is further from the surface. `away` is how far the ray had already come from the eye, for choosing how much detail to read.
+fn glimpse(start_at: vec3<f32>, d_in: vec3<f32>, reach: f32, away: f32, rough: f32) -> Glimpse {
     var h: Glimpse;
     let d = select(d_in, vec3<f32>(1e-7), abs(d_in) < vec3<f32>(1e-7));
     let inv = 1.0 / d;
@@ -63,7 +63,7 @@ fn glimpse(start_at: vec3<f32>, d_in: vec3<f32>, reach: f32, away: f32) -> Glimp
                 let p = start_at + d * far_to - lo;
                 let q = vec2<f32>(p[(x + 1u) % 3u], p[(x + 2u) % 3u]);
                 if (any(q < f.color.xy - 1e-4) || any(q > f.color.zw + 1e-4)) { continue; }
-                let level = clamp(log2(max((away + far_to) * 32.0 / look.size.y, 1e-3)), 0.0, 4.0);
+                let level = clamp(log2(max(max((away + far_to) * 32.0 / look.size.y, rough * (1.0 + far_to) * 16.0), 1e-3)), 0.0, 4.0);
                 let texel = face_texel(f.light.xy + f.light.zw * q.x + f.more.xy * q.y, u32(f.more.z), level);
                 if (texel.a < 0.5) { continue; }
                 best = far_to;

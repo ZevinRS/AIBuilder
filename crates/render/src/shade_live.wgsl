@@ -94,8 +94,8 @@ fn sun_at(pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return look.sun_color.rgb * slope * linear(tint) * lit / 12.0;
 }
 
-fn mirror_ray(pos: vec3<f32>, n: vec3<f32>, d: vec3<f32>, around: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
-    let h = glimpse(pos + n * 0.01, d, 96.0, distance(pos, look.eye.xyz));
+fn mirror_ray(pos: vec3<f32>, n: vec3<f32>, d: vec3<f32>, around: vec3<f32>, at: vec2<f32>, rough: f32) -> vec3<f32> {
+    let h = glimpse(pos + n * 0.01, d, 96.0, distance(pos, look.eye.xyz), rough);
     if (!h.found) { return backdrop(at, d); }
     return h.color * (around + sun_at(h.pos, h.normal)) + h.glow;
 }
@@ -133,6 +133,7 @@ fn shade(v: Live, blended: bool) -> vec4<f32> {
     let rim = pow(1.0 - facing, 5.0);
     var keep = 1.0;
     var shiny = 0.0;
+    var rough = 0.0;
     var tint = vec3<f32>(1.0);
     var m = n;
     if (blended) {
@@ -143,8 +144,12 @@ fn shade(v: Live, blended: bool) -> vec4<f32> {
             m = normalize(vec3<f32>(0.03 * sin(w.x * 2.1 + w.y * 1.3) + 0.02 * sin(w.x * 5.3 - w.y * 3.7), 1.0, 0.03 * sin(w.y * 2.7 - w.x * 0.9) + 0.02 * sin(w.y * 6.1 + w.x * 2.9)));
         }
     } else if (kind == 3u) {
-        shiny = 0.22 + 0.5 * rim;
+        shiny = 0.16 + 0.5 * rim;
+        rough = 0.05;
         tint = mix(color / max(max(color.r, color.g), max(color.b, 0.05)), vec3<f32>(1.0), 0.3);
+    } else if (kind == 5u) {
+        shiny = 0.025 + 0.2 * rim;
+        rough = 0.3;
     }
     if (v.facts.y >= 16u) {
         out += shining(color, f32(v.facts.y >> 4u) / 15.0);
@@ -154,7 +159,7 @@ fn shade(v: Live, blended: bool) -> vec4<f32> {
     if (shiny > 0.02) {
         var d = reflect(view, m);
         if (dot(d, n) < 0.02) { d = normalize(d + n * (0.02 - dot(d, n))); }
-        out = mix(out, tint * mirror_ray(pos, n, d, around, v.clip.xy), shiny);
+        out = mix(out, tint * mirror_ray(pos, n, d, around, v.clip.xy, rough), shiny);
         alpha = mix(keep, 1.0, shiny);
     }
     if (look.size.w < 0.5 && look.eye.w < 0.5) {

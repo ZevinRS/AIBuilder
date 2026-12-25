@@ -101,7 +101,7 @@ fn gather(pos_in: vec3<f32>, n_in: vec3<f32>, bounces: i32, direct: i32) -> vec3
 }
 
 fn reflection(pos: vec3<f32>, n: vec3<f32>, d: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
-    let h = glimpse(pos + n * 0.01, d, 1e6, distance(pos, look.eye.xyz));
+    let h = glimpse(pos + n * 0.01, d, 1e6, distance(pos, look.eye.xyz), 0.0);
     if (!h.found) { return backdrop(at, d); }
     return h.color * gather(h.pos, h.normal, 0, 1) + h.glow;
 }
@@ -161,9 +161,12 @@ fn light(@builtin(global_invocation_id) id: vec3<u32>) {
         if (kind == 1u || kind == 2u) {
             shiny = (0.03 + 0.97 * rim) / max(fract(e.w), 0.05);
         } else if (kind == 3u) {
-            shiny = 0.22 + 0.5 * rim;
+            shiny = 0.16 + 0.5 * rim;
             tint = mix(color / max(max(color.r, color.g), max(color.b, 0.05)), vec3<f32>(1.0), 0.3);
             rough = 0.12;
+        } else if (kind == 5u) {
+            shiny = 0.025 + 0.2 * rim;
+            rough = 0.35;
         }
         if (rnd() < shiny) {
             var m = n;

@@ -36,6 +36,8 @@ pub mod material {
     pub const GLASS: u8 = 2;
     pub const SHINY: u8 = 3;
     pub const PLANT: u8 = 4;
+    /// Smooth stone and dull metal: a faint, blurry sheen.
+    pub const SATIN: u8 = 5;
 }
 
 /// One quad ready to be packed.
@@ -209,8 +211,10 @@ impl Mesher<'_> {
             material::GLASS
         } else if info.offset.is_some() {
             material::PLANT
-        } else if (has(&["polished", "glazed", "copper", "smooth_quartz", "anvil", "chain", "bell", "cauldron"]) || ["gold_block", "iron_block", "diamond_block", "emerald_block", "lapis_block", "netherite_block"].contains(&name)) && !has(&["ore", "raw_"]) {
+        } else if ["gold_block", "iron_block", "diamond_block", "emerald_block"].contains(&name) {
             material::SHINY
+        } else if (has(&["polished", "glazed", "copper", "smooth_quartz", "anvil", "chain", "bell", "cauldron"]) || ["lapis_block", "netherite_block"].contains(&name)) && !has(&["ore", "raw_", "weathered", "oxidized"]) {
+            material::SATIN
         } else {
             0
         };
