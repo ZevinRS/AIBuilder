@@ -52,7 +52,7 @@ Each takes a table; only the options shown before `|` are required. Use them for
 - `surface{x1,x2,z1,z2,block,height=function(x,z) return y end | thickness=1}` turns any height formula into stairs and slabs: hills, domed or sagging roofs, tents. Halves give slabs, nil leaves a gap. `block` may be a function of x,z for patterns.
 - `awning{x1,x2,z1,z2,y,facing | colors={"mangrove","birch"}, stripe=1, drop, hem=true, post, ground}` slopes from `y` at the wall towards `facing`.
 - `canopy{x1,x2,z1,z2,y | height=4, colors, stripe=2, sag, lift, post="spruce_fence"}` cloth on four posts standing at `y`.
-- `tree{x,y,z | kind="round"|"pads"|"conifer"|"palm"|"dead", height, spread, lean=0..0.8, log, leaves, tufts, seed}` `y` is the first block above ground. `lean` is how far the top moves sideways as a share of the height: 0.4 is a normal palm. Trunks stop at anything built, and say so. Every position gives a different tree; inside `at`, pass a `seed`. `pads` has separate flat clumps with hanging strands.
+- `tree{x,y,z | kind="round"|"pads"|"birch"|"acacia"|"jungle"|"conifer"|"palm"|"mushroom"|"dead", height, spread, lean=0..0.8, log, leaves, tufts, snow=false, seed}` `jungle` is a giant with tall roots, best from 24 high. `mushroom` takes its cap from `leaves`, such as `brown_mushroom_block`. `snow=true` dusts the leaves. `y` is the first block above ground. `lean` is how far the top moves sideways as a share of the height: 0.4 is a normal palm. Trunks stop at anything built, and say so. Every position gives a different tree; inside `at`, pass a `seed`. `pads` has separate flat clumps with hanging strands.
 - `swirl{x,y,z,r | block={...}, spark, arms=3, turns=1, depth=0, width, gaps, hole, upright=true, seed}` spiral of torn strands for portals and magic. `depth` makes it a funnel; `upright` stands it up facing north and south.
 
 ## Terrain
@@ -73,13 +73,34 @@ Where a step works: `x,z,r` with `rz` and `turn` for an oval, `x1,z1,x2,z2` for 
 - `island{x,z,r,depth}` cuts out a floating island and tapers it underneath. Do rivers after it
 - `paint{block, above, below, steeper, flatter}` chooses the surface. `each(function(x,z,y) return y end)` sets any height
 - `height(x,z)` and `slope(x,z)` read it
-- `build{top="grass_block", soil="dirt", rock="stone", shore="sand", depth=3, above={{90,"snow_block"}}, plants, density=0.25, overhang=0, beach=3, steep=1.4, bottom}` `overhang` makes cliffs bulge and undercut by that many blocks; 2 to 3 looks natural. `steep` is the slope where rock shows
+- `build{top="grass_block", soil="dirt", rock="stone", shore="sand", depth=3, above={{90,"snow_block"}}, plants, density=0.25, overhang=0, beach=3, steep=1.4, snow, bottom}` `snow=true`, or a height to start from, lays snow in thin layers that smooth out the slopes. `overhang` makes cliffs bulge and undercut by that many blocks; 2 to 3 looks natural. `steep` is the slope where rock shows
 
 Scenery, all of which stops at anything built:
 - `rock{x,y,z,r | height, block, cap="grass_block", lean, toward, rough, layers, seed}` a boulder, or a standing stone when `height` is over twice `r`. Give neighbours the same `toward`.
 - `arch{from={x,y,z},to={x,y,z},height | r=2.5, sweep, block}` and `cave{points={{x,y,z,[r]},...} | r=3, floor}`
 - `scatter{x1,x2,z1,z2,count | gap=4, on="grass_block", clump=0.6, flat=1, above, below, avoid=function(x,z) return true end}` finds spots: `for _, p in scatter{...} do tree{x=p.x,y=p.y,z=p.z, height=10+p.r*8} end`. `p.r` is a random 0 to 1.
 - Any shape takes `:rough(blocks, [scale], [seed])` for an uneven, natural surface.
+
+## Landscape themes
+Give every landscape one clear theme, or a few with their own areas. Biomes set the colour of grass, leaves and water: `biome("savanna")` covers everything, and `biome("swamp", {x=0,z=0,r=40,rough=8})` takes any area the land tools do. Edges blend by themselves. Set one whenever the ground is not ordinary green meadow.
+`bands{{4,"brown_terracotta"},{1,"white_terracotta"}, wander=1}` is a rock with level layers that line up across the whole map, from the bottom up.
+
+| Theme | Biome | Ground and rock | Shape | Growing there |
+|---|---|---|---|---|
+| Meadow | plains | grass with thin patches of coarse dirt; stone, andesite | long low steps, one landmark hill | `round` trees far apart, half-sunk boulders, few flowers |
+| Lakeside | birch_forest | grass, sand shore; stone in bands with green ledges | wide lake, hills behind | `birch` in long loose rows, tall grass, white tulips |
+| Taiga | taiga | grass, podzol; smooth stone, andesite in big patches | one huge steep peak, winding stream with gravel bed | `conifer` 14 to 30 high, ferns |
+| Winter | snowy_taiga | `snow=true`; stone on steep faces only | smooth slopes, lake of `ice` or `packed_ice` with round islets | `conifer` with `snow=true` in small stands, wide empty snow |
+| Savanna | savanna | grass, a little coarse dirt; terracotta `bands` | gentle terraces, a far mesa | `acacia` far apart, low leaf bushes, thick short grass |
+| Badlands | badlands | `red_sand` or orange terracotta, coarse dirt islands; terracotta `bands` | flat-topped mesas: `raise` with `fade=3`, on a wider low mound | cactus, `dead` trees and dead bushes, each alone |
+| Desert | desert | sand; sandstone | long smooth dunes, ridges leaning one way | cactus, `palm` only at water |
+| Jungle | jungle | grass, podzol, moss | low rolling floor | `jungle` close enough for crowns to meet, ferns, bamboo, leaf bushes |
+| Swamp | swamp | grass, mud | nearly flat, shallow pools | `pads` with vines, lily pads |
+| Mushroom | mushroom_fields | mycelium with a few moss clearings; stone | clean small terraces | `mushroom` at many sizes, small ones around large ones, pale boulders |
+| Cherry | cherry_grove | grass, pink petals; stone | soft hills | `pads` with `cherry_leaves` and `cherry_wood` |
+| Volcanic | badlands | blackstone, basalt; magma in cracks | jagged `ridged` noise | `dead` trees |
+
+These are starting points. Look up references for the theme, and follow the user's wording first.
 
 ## From the blueprint
 Once a plan is drawn with the blueprint tool, scripts can use it, so nothing has to be measured twice.
@@ -184,7 +205,7 @@ Aim for the quality of a popular showcase build, even for a short request. "Smal
 
 **Trees.** Give each a flared base, visible branches, and separate leaf clumps with gaps between them. Mix two leaf types, keep the underside flat or hanging, and top it with tufts. Conifers are about five times as tall as wide, with scattered leaves and trunk showing through. Vary the size within a group.
 
-**Terrain.** Build hills from two or three overlapping lopsided ovals of different heights, not one round mound. Give them flat grassy shelves with near-vertical rock between, taller on one side. Finish what is under a floating island too: taper it to uneven hanging points, going from dirt to stone in large patches. Start with one dominant landmark and a path that leads to it. Cliffs are steep with vertical ridges, broken by flat grassy shelves; plants grow on the flat parts. Give rock a clear direction instead of noise. Change material by region, and step shallows from sand to deep water.
+**Terrain.** Pick a theme and its biome first (see Landscape themes). Build hills from two or three overlapping lopsided ovals of different heights, not one round mound. Give them flat grassy shelves with near-vertical rock between, taller on one side. Finish what is under a floating island too: taper it to uneven hanging points, going from dirt to stone in large patches. Start with one dominant landmark and a path that leads to it. Cliffs are steep with vertical ridges, broken by flat grassy shelves; plants grow on the flat parts. Give rock a clear direction instead of noise. Change material by region, and step shallows from sand to deep water.
 
 **Surroundings.** Curved paths with worn edges, hedges, fences, a tree or two taller than the eaves, and tufts of grass and flowers. Avoid even scatter; cluster things and leave gaps.
 

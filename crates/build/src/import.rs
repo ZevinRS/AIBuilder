@@ -1,6 +1,6 @@
 //! Reads .schem (versions 1 to 3) and .litematic files.
 use crate::legacy::{Map, modernise, number, split, string};
-use aib_core::{Dir, Entity, IVec3, Registry, StateId, World, entity};
+use aib_core::{Dir, Entity, IVec3, Registry, StateId, World, biome, entity};
 use anyhow::{Context, Result, bail};
 use fastnbt::Value as Nbt;
 use flate2::read::GzDecoder;
@@ -199,6 +199,19 @@ impl Reader<'_> {
         // Before version 3, entities were measured from where the build was copied.
         let base = if v3 { IVec3::ZERO } else { -triple(m.get("Offset")).unwrap_or_default() };
         self.entities(list(m.get("Entities")), base.as_dvec3(), v3);
+        // The lowest layer stands for the whole height.
+        let (names, ids) = if v3 { let b = map(m.get("Biomes")); (b.and_then(|b| map(b.get("Palette"))), b.and_then(|b| b.get("Data"))) } else { (map(m.get("BiomePalette")), m.get("BiomeData")) };
+        if let (Some(names), Some(Nbt::ByteArray(ids))) = (names, ids)
+            && names.len() < 128
+        {
+            for (name, id) in names {
+                let Ok(name) = biome::find(name) else { continue };
+                let at: Vec<(i32, i32)> = ids.iter().take((size.x * size.z) as usize).enumerate().filter(|(_, b)| number(id) == Some(**b as f64)).map(|(i, _)| (i as i32 % size.x, i as i32 / size.x)).collect();
+                if name != biome::PLAINS && !at.is_empty() {
+                    self.out.world.set_biome_at(name, at);
+                }
+            }
+        }
         Ok(())
     }
 

@@ -1,7 +1,7 @@
 //! Renders a small test scene: `cargo run --example scene -- out.png`
 use aib_assets::{Assets, setup};
 use aib_core::{IVec3, World};
-use aib_render::{Camera, Light, Renderer, mesh::{Mesher, Tints}, special::Special};
+use aib_render::{Camera, Light, Renderer, mesh::Mesher, special::Special};
 use rayon::prelude::*;
 use std::time::Instant;
 
@@ -56,7 +56,8 @@ fn main() -> anyhow::Result<()> {
     let t = Instant::now();
     let light = Light::compute(r, &w);
     eprintln!("light {:?}", t.elapsed());
-    let mesher = Mesher { reg: r, models: &a.models, atlas: &a.atlas, special: &special, tints: Tints::default() };
+    let colors = aib_render::biome::BiomeColors::load(&mut a.source).unwrap();
+    let mesher = Mesher::new(&a, &special, &colors, &w);
     let t = Instant::now();
     let keys: Vec<IVec3> = w.sections().map(|(k, _)| k).collect();
     let meshes: Vec<_> = keys.par_iter().map(|k| (*k, mesher.section(&w, &light, *k))).collect();

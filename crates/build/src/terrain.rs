@@ -72,6 +72,19 @@ impl Area {
         }
     }
 
+    /// A box around the area, unless it is everywhere.
+    pub fn bounds(&self) -> Option<(Vec2, Vec2)> {
+        let around = |p: &[Vec2], by: f32| p.iter().fold((Vec2::MAX, Vec2::MIN), |a, p| (a.0.min(*p - by), a.1.max(*p + by)));
+        let (lo, hi) = match &self.form {
+            Form::All => return None,
+            Form::Oval { at, r, .. } => around(&[*at], r.max_element()),
+            Form::Box { lo, hi } => (*lo, *hi),
+            Form::Outline(p) => around(p, 0.0),
+            Form::Path { points, width } => around(points, width / 2.0),
+        };
+        Some((lo - self.rough - 1.0, hi + self.rough + 1.0))
+    }
+
     /// Blocks inside the edge, negative outside.
     pub fn depth(&self, p: Vec2) -> f32 {
         let d = match &self.form {
@@ -157,6 +170,8 @@ pub struct Cover {
     pub shore: f32,
     pub plants: Option<Palette>,
     pub density: f32,
+    /// Height from which snow lies, in layers that smooth the steps of a slope.
+    pub snow: Option<f32>,
     pub seed: u32,
 }
 
@@ -583,6 +598,8 @@ impl Land {
         let above: Vec<(f32, Palette)> = cover.above.iter().map(|(y, p)| (*y, turned(p))).collect();
         let plants = cover.plants.as_ref().map(turned);
         let water = reg.parse_state("water").ok()?;
+        let layers: Vec<StateId> = (1..=8).filter_map(|n| reg.parse_state(&format!("snow[layers={n}]")).ok()).collect();
+        let snowed = |i: usize, p: IVec3, y: i32| cover.snow.is_some_and(|from| y as f32 + (wobble(Vec2::new(p.x as f32, p.z as f32), 7.0, cover.seed ^ 3) - 0.5) * 8.0 >= from) && !sheer[i] && !self.water[i].is_finite();
 
         let at = |p: IVec3| site.turn.pos(p) + site.origin;
         let a = at(IVec3::new(self.x, lowest, self.z));
@@ -660,7 +677,8 @@ impl Land {
                             } else {
                                 // Uneven edges where one height gives way to the next.
                                 let blur = (wobble(Vec2::new(p.x as f32, p.z as f32), 7.0, cover.seed ^ 3) - 0.5) * 8.0;
-                                above.iter().rev().find(|(from, _)| y as f32 + blur >= *from).map_or_else(|| top.pick(w), |(_, b)| b.pick(w))
+                                let s = above.iter().rev().find(|(from, _)| y as f32 + blur >= *from).map_or_else(|| top.pick(w), |(_, b)| b.pick(w));
+                                if snowed(i, p, y) { reg.with(s, "snowy", "true").unwrap_or(s) } else { s }
                             }
                         } else if self.water[i] >= y as f32 {
                             water
@@ -673,6 +691,11 @@ impl Land {
                             };
                             let plant = plants.as_ref().map(|m| m.pick(at(IVec3::new(p.x, 0, p.z))));
                             match plant {
+                                _ if y > from && self.paint[i] == 0 && below(dy - 1) && snowed(i, p, y - 1) && !layers.is_empty() => {
+                                    // What rounding took off the height, in eighths of a block.
+                                    let rest = if y - 1 == self.h[i].round() as i32 { self.h[i] - self.h[i].round() + 0.5 } else { 0.0 };
+                                    layers[((rest * 8.0) as usize).min(layers.len() - 1)]
+                                }
                                 Some(s) if grows(dy - 1) => s,
                                 Some(s) if dy >= 1 - deep && reg.get(s, "half") == Some("lower") && !below(dy - 1) && grows(dy - 2) => reg.with(s, "half", "upper").unwrap_or(s),
                                 _ if self.was[i].is_finite() && y as f32 <= self.was[i] => StateId::AIR,

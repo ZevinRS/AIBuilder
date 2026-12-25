@@ -257,6 +257,8 @@ r = call("pack", image="pack_save", action="save", name="medieval/arched window"
 assert "Saved medieval/arched window (build, 5x6x3)" in r and call.pictures == 1, r
 r = call("pack", action="save", name="medieval/warm stone", palette='{wall=mix{stone_bricks=4,cracked_stone_bricks=1}, trim="dark_oak_planks"}', description="Walls and trim.", tags="palette, stone, warm")
 assert 'palette("medieval/warm stone")' in r, r
+call("build", label="themes", render=[], script='biome("savanna",{x=200,z=0,r=12}) fill(190,0,-10,210,0,10,"grass_block") tree{x=200,y=1,z=0,kind="acacia"} tree{x=230,y=1,z=0,kind="mushroom"} tree{x=260,y=1,z=0,kind="jungle"} tree{x=300,y=1,z=0,kind="conifer",snow=true} tree{x=330,y=1,z=0,kind="birch"}')
+call("build", label="remove themes", render=[], script='fill(170,-5,-40,360,50,40,"air")')
 r = call("pack", action="save", name="medieval/boulder", function="rock", example='fill(-5,0,-5,5,0,5,"grass_block") rock(0,0,3)', description="Boulder on the ground.", tags="rock, terrain")
 assert "rock(x, z, r)" in r, r
 call("pack", action="save", name="medieval/lamp", head="lamp", description="Lamp.", tags="lamp, light")

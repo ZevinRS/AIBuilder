@@ -3,7 +3,7 @@ use crate::notes::Notes;
 use aib_assets::{Assets, setup};
 use aib_build::Project;
 use aib_core::{IVec3, StateId, World};
-use aib_render::{Light, Renderer, Voxels, mesh::{Mesher, Tints}, special::Special};
+use aib_render::{Light, Renderer, Voxels, biome::BiomeColors, mesh::Mesher, special::Special};
 use anyhow::{Context, Result};
 use glam::Vec3;
 use rayon::prelude::*;
@@ -18,6 +18,7 @@ pub fn data_dir() -> Result<PathBuf> {
 pub struct App {
     pub assets: Assets,
     pub special: Special,
+    colors: BiomeColors,
     /// Shared so the viewer can keep drawing while the next scene is prepared.
     pub gpu: Option<Arc<Mutex<Renderer>>>,
     pub project: Option<Project>,
@@ -45,7 +46,8 @@ impl App {
         let mut special = Special::new(&mut assets)?;
         special.plain_banners(&mut assets)?;
         let data = data_dir()?;
-        Ok(App { assets, special, gpu: None, project: None, projects: data.join("projects"), references: data.join("references"), packs: data.join("packs"), notes: Notes::new(&data), scene: None, lit: None, shots: vec![], last_edit: None, worn: Default::default(), no_skin: Default::default() })
+        let colors = BiomeColors::load(&mut assets.source)?;
+        Ok(App { assets, special, colors, gpu: None, project: None, projects: data.join("projects"), references: data.join("references"), packs: data.join("packs"), notes: Notes::new(&data), scene: None, lit: None, shots: vec![], last_edit: None, worn: Default::default(), no_skin: Default::default() })
     }
 
     pub fn project(&mut self) -> Result<&mut Project> {
@@ -69,7 +71,7 @@ impl App {
             self.wear(&p.heads);
             self.project = Some(p);
         }
-        if self.scene.as_ref().is_some_and(|s| s.changed_sections(world).is_empty()) {
+        if self.scene.as_ref().is_some_and(|s| s.looks_like(world)) {
             return Ok(());
         }
         self.fetch_skins(world);
@@ -84,7 +86,7 @@ impl App {
         let light = Light::compute(&self.assets.registry, world);
         let extra = self.special.entities(&mut self.assets, world, &light);
         let a = &self.assets;
-        let mesher = Mesher { reg: &a.registry, models: &a.models, atlas: &a.atlas, special: &self.special, tints: Tints::default() };
+        let mesher = Mesher::new(a, &self.special, &self.colors, world);
         let keys: Vec<IVec3> = world.sections().map(|(k, _)| k).chain(extra.keys().copied()).collect::<std::collections::HashSet<_>>().into_iter().collect();
         let meshes = keys
             .par_iter()
@@ -105,11 +107,11 @@ impl App {
     /// Like `show`, and also prepares shader mode.
     pub fn show_lit(&mut self, world: &World) -> Result<()> {
         self.show(world)?;
-        if self.lit.as_ref().is_some_and(|s| s.changed_sections(world).is_empty()) {
+        if self.lit.as_ref().is_some_and(|s| s.looks_like(world)) {
             return Ok(());
         }
         let a = &self.assets;
-        let mesher = Mesher { reg: &a.registry, models: &a.models, atlas: &a.atlas, special: &self.special, tints: Tints::default() };
+        let mesher = Mesher::new(a, &self.special, &self.colors, world);
         let voxels = Voxels::build(&mesher, world);
         self.gpu.as_ref().unwrap().lock().unwrap().set_voxels(&voxels);
         self.lit = Some(world.clone());

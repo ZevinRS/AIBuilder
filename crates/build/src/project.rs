@@ -77,6 +77,12 @@ struct File {
     functions: BTreeMap<String, String>,
     #[serde(default)]
     locks: BTreeMap<String, i32>,
+    /// Names, the first being the one used everywhere else. Left out where all is plains.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    biomes: Vec<String>,
+    /// For each chunk with its own biomes: x, z, then 16 places in the list packed four to a number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    biome_cells: Option<IntArray>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -178,7 +184,10 @@ impl Project {
                 },
             })
             .collect();
-        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.iter().map(|(k, h)| Ok((k.clone(), serde_json::to_string(h)?))).collect::<Result<_>>()?, survival: self.limits.survival, target: self.limits.version.clone(), no_entities: self.limits.no_entities, displays: self.limits.displays, stable: self.limits.stable, pieces: self.world.piece_names().skip(1).map(String::from).collect(), plan: self.plan.as_ref().map(serde_json::to_string).transpose()?, models: (!self.models.is_empty()).then(|| serde_json::to_string(&self.models)).transpose()?, map: self.map.as_ref().map(serde_json::to_string).transpose()?, functions: self.functions.clone(), locks: self.locks.clone(), palette };
+        let biomes = if self.world.has_biomes() { self.world.biome_names().to_vec() } else { vec![] };
+        let cells: Vec<i32> = self.world.biome_cells().flat_map(|((x, z), c)| [x, z].into_iter().chain((0..4).map(|i| i32::from_le_bytes(std::array::from_fn(|j| c[i * 4 + j])))).collect::<Vec<_>>()).collect();
+        let biome_cells = (!cells.is_empty()).then(|| IntArray::new(cells));
+        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.iter().map(|(k, h)| Ok((k.clone(), serde_json::to_string(h)?))).collect::<Result<_>>()?, survival: self.limits.survival, target: self.limits.version.clone(), no_entities: self.limits.no_entities, displays: self.limits.displays, stable: self.limits.stable, pieces: self.world.piece_names().skip(1).map(String::from).collect(), plan: self.plan.as_ref().map(serde_json::to_string).transpose()?, models: (!self.models.is_empty()).then(|| serde_json::to_string(&self.models)).transpose()?, map: self.map.as_ref().map(serde_json::to_string).transpose()?, functions: self.functions.clone(), locks: self.locks.clone(), palette, biomes, biome_cells };
         std::fs::create_dir_all(self.path.parent().context("bad project path")?)?;
         // Write beside the old file and swap, so a crash never leaves a half-written project.
         let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
@@ -230,6 +239,18 @@ impl Project {
                 })();
             });
             result?;
+        }
+        if let Some(first) = file.biomes.first() {
+            p.world.set_biome(first);
+        }
+        let mut of: BTreeMap<u8, Vec<(i32, i32)>> = BTreeMap::new();
+        for c in file.biome_cells.iter().flat_map(|c| c.chunks_exact(6)) {
+            for (i, b) in c[2..].iter().flat_map(|v| v.to_le_bytes()).enumerate() {
+                of.entry(b).or_default().push((c[0] * 16 + i as i32 % 4 * 4, c[1] * 16 + i as i32 / 4 * 4));
+            }
+        }
+        for (b, at) in of {
+            p.world.set_biome_at(file.biomes.get(b as usize).context("damaged project file")?, at);
         }
         p.plan = file.plan.map(|s| serde_json::from_str(&s)).transpose().context("damaged project file")?;
         p.models = file.models.map(|s| serde_json::from_str(&s)).transpose().context("damaged project file")?.unwrap_or_default();

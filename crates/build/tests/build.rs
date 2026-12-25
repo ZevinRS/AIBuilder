@@ -405,3 +405,37 @@ fn objects_say_what_they_cut_into() {
         assert_eq!(with(&wall.world, &[], &[], ok).unwrap().cuts, [], "{ok}");
     }
 }
+
+#[test]
+fn biomes_bands_and_snow() {
+    need_data!();
+    let reg = REG.as_ref().unwrap();
+    let o = exec(
+        "biome('savanna') biome('swamp', {x1=0,z1=0,x2=7,z2=7})\n\
+         at(20,0,0,90,function() biome('desert', {x1=0,z1=0,x2=7,z2=3}) end)\n\
+         fill(0,0,0,9,11,9,bands{{2,'stone'},{1,'white_terracotta'}, wander=0})\n\
+         local l=terrain{x1=30,z1=0,x2=60,z2=30,y=5} l:raise{x=45,z=15,r=14,height=5} l:build{snow=true}",
+    )
+    .unwrap();
+    assert_eq!((o.world.biome_at(5, 5), o.world.biome_at(-9, 40)), ("swamp", "savanna"));
+    assert!((10..30).any(|x| (-10..10).any(|z| o.world.biome_at(x, z) == "desert")));
+    assert_eq!([0, 1, 2, 3, 5].map(|y| at(&o, 4, y, 4)), ["stone", "stone", "white_terracotta", "stone", "white_terracotta"]);
+    let snow: std::collections::HashSet<String> = (30..60).flat_map(|x| (5..12).map(move |y| (x, y))).map(|(x, y)| at(&o, x, y, 15)).filter(|s| s.starts_with("snow")).collect();
+    assert!(snow.len() > 3, "{snow:?}");
+    assert!(exec("biome('savana')").err().unwrap().contains("savanna"));
+
+    // Through a file and back, and into a release without them.
+    let write = |v| aib_build::export::write(reg, &o.world, "b", aib_build::export::Format::Schem, IVec3::ZERO, v).unwrap();
+    let back = aib_build::import::read(reg, &write(None).bytes).unwrap();
+    let lo = o.world.bounds().unwrap().0;
+    assert_eq!((back.world.biome_at(4 - lo.x, 4 - lo.z), back.world.biome_at(20 - lo.x, 20 - lo.z)), ("swamp", "savanna"));
+    write(Some("1.13"));
+
+    let dir = std::env::temp_dir().join(format!("aib-biome-{}", std::process::id()));
+    let mut p = Project::new(&dir, "b").unwrap();
+    p.world = o.world.clone();
+    p.save(reg).unwrap();
+    let q = Project::open(reg, &dir, "b").unwrap();
+    assert!((-30..70).all(|x| (-30..40).all(|z| q.world.biome_at(x, z) == o.world.biome_at(x, z))));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

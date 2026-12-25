@@ -60,7 +60,7 @@ impl Mesher<'_> {
 
         let sprites = if water { self.models.water } else { self.models.lava };
         let layer = if water { Layer::Translucent } else { Layer::Solid };
-        let tint = if water { rgb(self.tints.water) } else { [1.0; 3] };
+        let tint = if water { rgb(pad.tints.at(p).water) } else { [1.0; 3] };
         let light = |at: IVec3| {
             let (a, b) = (split(self.light_at(pad, at)), split(self.light_at(pad, at + IVec3::Y)));
             [a[0].max(b[0]), a[1].max(b[1])]

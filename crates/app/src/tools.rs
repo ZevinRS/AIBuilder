@@ -628,7 +628,7 @@ impl Server {
             if !bad.is_empty() {
                 bail!("Nothing was placed, because this project rules out some of the blocks. {}. Swap those and keep the design as ambitious as it was.", bad.join("; "));
             }
-            let changed = !o.world.changed_sections(&p.world).is_empty();
+            let changed = !o.world.looks_like(&p.world);
             let mut found = checks::find(&reg, &app.assets.models, &o.world, Some(&before));
             let mut cuts: Vec<loose::Loose> = vec![];
             for c in &o.cuts {

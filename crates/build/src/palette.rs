@@ -11,6 +11,8 @@ pub enum Palette {
     Mix { items: Vec<(f32, Palette)>, scale: f32, cells: bool, seed: u32 },
     /// Blends through a list from one point to another. `dither` controls how ragged the bands are.
     Gradient { from: Vec3, to: Vec3, items: Vec<Palette>, dither: f32, seed: u32 },
+    /// Level layers with a thickness each, repeating upwards. `wander` bends them by that many blocks.
+    Bands { items: Vec<(f32, Palette)>, wander: f32, seed: u32 },
 }
 
 /// Patch size of a mix that does not give one.
@@ -62,6 +64,18 @@ impl Palette {
                 let i = t.clamp(0.0, 1.0) * items.len() as f32 + (perlin(p.as_vec3() / 2.5, *seed, 2) - 0.5) * dither;
                 items[(i.floor().max(0.0) as usize).min(items.len() - 1)].pick(p)
             }
+            Palette::Bands { items, wander, seed } => {
+                let total: f32 = items.iter().map(|i| i.0).sum();
+                let bend = (perlin(Vec3::new(p.x as f32, 0.0, p.z as f32) / 30.0, *seed, 2) - 0.5) * 2.0 * wander;
+                let mut n = (p.y as f32 + bend + 0.5).rem_euclid(total);
+                for (w, i) in items {
+                    n -= w;
+                    if n < 0.0 {
+                        return i.pick(p);
+                    }
+                }
+                items.last().unwrap().1.pick(p)
+            }
         }
     }
 
@@ -75,6 +89,7 @@ impl Palette {
             Palette::One(s) => Palette::One(f(*s)),
             Palette::Mix { items, scale, cells, seed } => Palette::Mix { items: items.iter().map(|(w, p)| (*w, p.map(f))).collect(), scale: *scale, cells: *cells, seed: *seed },
             Palette::Gradient { from, to, items, dither, seed } => Palette::Gradient { from: *from, to: *to, items: items.iter().map(|p| p.map(f)).collect(), dither: *dither, seed: *seed },
+            Palette::Bands { items, wander, seed } => Palette::Bands { items: items.iter().map(|(w, p)| (*w, p.map(f))).collect(), wander: *wander, seed: *seed },
         }
     }
 }

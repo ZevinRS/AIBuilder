@@ -2,7 +2,7 @@
 use crate::data::{compound, text};
 use crate::legacy::{Map, data_in, split, state_in};
 use aib_core::world::iter_box;
-use aib_core::{Entity, IVec3, Registry, StateId, World, versions};
+use aib_core::{Entity, IVec3, Registry, StateId, World, biome, versions};
 use anyhow::{Context, Result, bail};
 use fastnbt::{ByteArray, IntArray, LongArray, Value as Nbt};
 use flate2::{Compression, write::GzEncoder};
@@ -143,7 +143,7 @@ fn schem(reg: &Registry, world: &World, name: &str, lo: IVec3, size: IVec3, orig
         })
         .collect();
     let short = |v: i32| Nbt::Short(v as u16 as i16);
-    compound([(
+    let mut out = compound([(
         "Schematic",
         compound([
             ("Version", Nbt::Int(3)),
@@ -156,7 +156,28 @@ fn schem(reg: &Registry, world: &World, name: &str, lo: IVec3, size: IVec3, orig
             ("Blocks", compound([("Palette", Nbt::Compound(palette)), ("Data", Nbt::ByteArray(ByteArray::new(blocks))), ("BlockEntities", Nbt::List(tiles))])),
             ("Entities", Nbt::List(entities)),
         ]),
-    )])
+    )]);
+    if world.has_biomes()
+        && let Nbt::Compound(m) = &mut out
+        && let Some(Nbt::Compound(m)) = m.get_mut("Schematic")
+    {
+        let mut names: Vec<&str> = vec![];
+        let ids: Vec<i8> = world
+            .biome_names()
+            .iter()
+            .map(|n| {
+                let n = biome::name_in(n, version);
+                names.iter().position(|o| *o == n).unwrap_or_else(|| {
+                    names.push(n);
+                    names.len() - 1
+                }) as i8
+            })
+            .collect();
+        let layer: Vec<i8> = (lo.z..=hi.z).flat_map(|z| (lo.x..=hi.x).map(move |x| (x, z))).map(|(x, z)| ids[world.biome_index(x, z) as usize]).collect();
+        let palette = names.iter().enumerate().map(|(i, n)| (format!("minecraft:{n}"), Nbt::Int(i as i32))).collect();
+        m.insert("Biomes".into(), compound([("Palette", Nbt::Compound(palette)), ("Data", Nbt::ByteArray(ByteArray::new(layer.repeat(size.y as usize))))]));
+    }
+    out
 }
 
 fn palette_entry(state: &str) -> Nbt {

@@ -464,20 +464,24 @@ local function lasting(leaves)
 end
 
 -- What a trunk may grow through. Anything else was built on purpose.
-local WILD = "air,replaceable,*_leaves,*_sapling,dirt,coarse_dirt,rooted_dirt,grass_block,podzol,mycelium,moss_block,pale_moss_block,mud,sand,red_sand,gravel,clay,snow,snow_block"
+local WILD = "air,replaceable,*_leaves,*_sapling,dirt,coarse_dirt,rooted_dirt,grass_block,podzol,mycelium,moss_block,pale_moss_block,mud,sand,red_sand,gravel,clay,snow,snow_block,*_tulip,dandelion,poppy,allium,azure_bluet,oxeye_daisy,cornflower,blue_orchid,lily_of_the_valley,sunflower,lilac,rose_bush,peony,red_mushroom,brown_mushroom,sweet_berry_bush,bamboo,sugar_cane"
 
 function tree(t)
 	local o = options("tree", t, {
-		x = REQUIRED, y = REQUIRED, z = REQUIRED, kind = "round", height = "", spread = "", log = "", leaves = "", seed = "", tufts = "", lean = "",
+		x = REQUIRED, y = REQUIRED, z = REQUIRED, kind = "round", height = "", spread = "", log = "", leaves = "", seed = "", tufts = "", lean = "", snow = false,
 	})
 	local KINDS = {
 		round = { height = 12, spread = 0.46, lean = 0.08, log = "oak_wood", leaves = "3 oak_leaves, 1 azalea_leaves" },
 		pads = { height = 16, spread = 0.45, lean = 0.12, log = "dark_oak_wood", leaves = "3 oak_leaves, 1 mangrove_leaves" },
 		conifer = { height = 18, spread = 0.2, lean = 0, log = "spruce_wood", leaves = "4 spruce_leaves, 1 dark_oak_leaves" },
 		palm = { height = 11, spread = 0.55, lean = 0.4, log = "jungle_wood", leaves = "jungle_leaves" },
+		birch = { height = 13, spread = 0.36, lean = 0.1, log = "5 birch_wood, 1 diorite", leaves = "4 birch_leaves, 1 oak_leaves" },
+		acacia = { height = 11, spread = 0.65, lean = 0.3, log = "acacia_wood", leaves = "acacia_leaves" },
+		jungle = { height = 28, spread = 0.36, lean = 0.04, log = "jungle_wood", leaves = "4 jungle_leaves, 1 oak_leaves" },
+		mushroom = { height = 10, spread = 0.5, lean = 0.12, log = "mushroom_stem", leaves = "red_mushroom_block" },
 		dead = { height = 12, spread = 0.4, lean = 0.15, log = "stripped_spruce_wood", leaves = "spruce_leaves" },
 	}
-	local kind = KINDS[o.kind] or fail("tree kind must be round, pads, conifer, palm or dead")
+	local kind = KINDS[o.kind] or fail("tree kind must be round, pads, birch, acacia, jungle, conifer, palm, mushroom or dead")
 	local H = o.height or kind.height
 	local R = max((o.spread or kind.spread * H), 1)
 	local log, leaves = o.log or kind.log, lasting(o.leaves or kind.leaves)
@@ -497,7 +501,10 @@ function tree(t)
 		return o.x + cos(toward) * d + sin(u * 5 + toward) * min(lean * 0.5, 0.6), o.y + H * u, o.z + sin(toward) * d
 	end
 	local thick = max(H / 20 - 0.5, 0)
-	local crown = o.kind == "conifer" and 0.86 or o.kind == "palm" and 1 or 0.82
+	if o.kind == "jungle" then
+		thick = max(H / 18, 0.8)
+	end
+	local crown = o.kind == "conifer" and 0.86 or (o.kind == "palm" or o.kind == "mushroom") and 1 or 0.82
 	local points = {}
 	for i = 0, 6 do
 		local x, y, z = trunk(crown * i / 6)
@@ -523,16 +530,25 @@ function tree(t)
 	-- Thick trunks may reach one block into the ground, but no deeper.
 	place(shape.curve(points):intersect(shape.box(o.x - H * 2, o.y - 1, o.z - H * 2, o.x + H * 2, o.y + H * 2, o.z + H * 2)), log, { only = WILD })
 	-- Roots flare out from the base.
-	if H >= 8 and o.kind ~= "palm" then
+	if H >= 8 and o.kind ~= "palm" and o.kind ~= "mushroom" then
 		local n = H >= 14 and 5 or 3
 		local turn = r(0, 2 * pi)
 		for i = 1, n do
 			local a = turn + i * 2 * pi / n + r(-0.3, 0.3)
 			local d = thick * 1.35 + r(0.9, 1.6)
-			limb({ { o.x, o.y + 1 + thick, o.z }, { o.x + cos(a) * d, o.y, o.z + sin(a) * d } }, wood)
+			local up = o.kind == "jungle" and H * r(0.1, 0.2) or 1 + thick
+			limb({ { o.x + cos(a) * thick * 0.7, o.y + up, o.z + sin(a) * thick * 0.7 }, { o.x + cos(a) * d, o.y, o.z + sin(a) * d } }, wood)
 		end
 	end
 
+	-- Leaves, remembering the highest in each spot of a tier so snow can lie on them.
+	local tops = {}
+	local function leaf(x, y, z, block)
+		set_air(x, y, z, block or leaves)
+		if o.snow then
+			table.insert(tops, { x, y, z })
+		end
+	end
 	local function clump(x, y, z, w, h, hang, flatness)
 		for px = floor(x - w - 1), ceil(x + w + 1) do
 			for pz = floor(z - w - 1), ceil(z + w + 1) do
@@ -543,7 +559,7 @@ function tree(t)
 					-- The underside is flatter than the top.
 					local d = flat + (up < 0 and (up * flatness) ^ 2 or up ^ 2)
 					if d + (noise(px / 2.2, py / 2.2, pz / 2.2, seed) - 0.5) * 1.3 < 0.95 then
-						set_air(px, py, pz, leaves)
+						leaf(px, py, pz)
 						lowest, highest = lowest or py, py
 					end
 				end
@@ -573,12 +589,12 @@ function tree(t)
 					local d = sqrt((px - x) ^ 2 + (pz - z) ^ 2)
 					if d <= w + (rand(px, y, pz, seed) - 0.5) * 0.9 and (d < 1.2 or top - y < 3 or rand(px, y, pz, seed + 1) > 0.14) then
 						-- Branch tips droop.
-						set_air(px, d > w - 0.8 and w > 2 and y - 1 or y, pz, leaves)
+						leaf(px, d > w - 0.8 and w > 2 and y - 1 or y, pz)
 					end
 				end
 			end
 		end
-		set_air(floor(o.x + 0.5), top + 1, floor(o.z + 0.5), leaves)
+		leaf(floor(o.x + 0.5), top + 1, floor(o.z + 0.5))
 	elseif o.kind == "palm" then
 		local x, y, z = trunk(1)
 		local n = R > 9 and 9 or 7
@@ -592,19 +608,64 @@ function tree(t)
 				frond[k + 1] = { x + cos(a) * long * u, y + 1 + up * sin(u * pi) - down * u ^ 3, z + sin(a) * long * u, u > 0.15 and u < 0.7 and R > 9 and 0.75 or 0 }
 			end
 			limb(frond, function(px, py, pz)
-				set_air(px, py, pz, leaves)
+				leaf(px, py, pz)
 			end)
 			if R > 9 then
 				place(shape.curve(frond), leaves, { only = "air" })
 			end
 		end
 		set_air(floor(x + 0.5), floor(y + 1.5), floor(z + 0.5), leaves)
-	else
-		local pads = o.kind == "pads"
-		local n = pads and 5 or max(4, floor(H / 2.6))
+	elseif o.kind == "acacia" then
+		-- Two or three flat crowns at different heights, each on its own bent branch.
+		local n = R > 6 and 3 or 2
 		local turn = r(0, 2 * pi)
 		for i = 1, n do
-			local u = (pads and 0.45 or 0.5) + 0.34 * (i - 1) / (n - 1)
+			local a = turn + i * 2 * pi / n + r(-0.4, 0.4)
+			local long, up = i == 1 and R * 0.15 or R * r(0.45, 0.65), i == 1 and 1 or r(0.68, 0.88)
+			local x, y, z = trunk(0.5)
+			local ex, ey, ez = x + cos(a) * long, o.y + H * up, z + sin(a) * long
+			limb({ { x, y, z }, { x + cos(a) * long * 0.7, y + (ey - y) * 0.45, z + sin(a) * long * 0.7 }, { ex, ey, ez } }, wood)
+			local w = R * (i == 1 and 0.72 or r(0.48, 0.6))
+			for px = floor(ex - w - 1), ceil(ex + w + 1) do
+				for pz = floor(ez - w - 1), ceil(ez + w + 1) do
+					local d = sqrt((px - ex) ^ 2 + (pz - ez) ^ 2) + (noise(px / 2.5, pz / 2.5, i, seed) - 0.5) * 2
+					if d < w then
+						leaf(px, floor(ey), pz)
+					end
+					if d < w * 0.6 then
+						leaf(px, floor(ey) + 1, pz)
+					end
+				end
+			end
+		end
+	elseif o.kind == "mushroom" then
+		-- A hollow cap: flat, domed or tall, chosen by the seed.
+		local x, y, z = trunk(1)
+		local tall = ({ 0.4, 0.75, 0.75, 1.5 })[1 + floor(r(0, 3.99))]
+		local h = max(R * tall, 1.5)
+		local red = string.find(leaves, "red_mushroom", 1, true)
+		local base = floor(y + 0.5) - floor(h * 0.35)
+		for py = 0, ceil(h) do
+			local w = R * sqrt(max(1 - (py / (h + 0.5)) ^ 2, 0))
+			local above = R * sqrt(max(1 - ((py + 1) / (h + 0.5)) ^ 2, 0))
+			for px = floor(x - w - 1), ceil(x + w + 1) do
+				for pz = floor(z - w - 1), ceil(z + w + 1) do
+					local d = sqrt((px - x) ^ 2 + (pz - z) ^ 2)
+					if d <= w + 0.3 and (d > min(above, w - 1) - 0.7 or py >= ceil(h) - 1) then
+						local spot = red and noise(px / 1.6, (base + py) / 1.6, pz / 1.6, seed) > 0.72
+						leaf(px, base + py, pz, spot and "mushroom_stem" or nil)
+					end
+				end
+			end
+		end
+		limb({ { x, base, z }, { x, base + ceil(h) - 1, z } }, wood)
+	else
+		local giant = o.kind == "jungle"
+		local pads = o.kind == "pads" or o.kind == "birch" or giant
+		local n = pads and (giant and 7 or 5) or max(4, floor(H / 2.6))
+		local turn = r(0, 2 * pi)
+		for i = 1, n do
+			local u = giant and 0.62 + 0.2 * (i - 1) / (n - 1) or (pads and 0.45 or 0.5) + 0.34 * (i - 1) / (n - 1)
 			local a = turn + i * 2.4 + r(-0.25, 0.25)
 			local long = R * (pads and r(0.8, 1.05) or r(0.55, 0.8)) * (1.15 - 0.5 * (i - 1) / (n - 1))
 			local x, y, z = trunk(u * crown / 0.82)
@@ -628,6 +689,12 @@ function tree(t)
 		if o.kind ~= "dead" then
 			local x, y, z = trunk(crown)
 			clump(x, y + 1, z, R * (pads and 0.6 or 0.64), max(R * (pads and 0.26 or 0.62), 1.2), pads and 4 or 1, pads and 2 or 1.3)
+		end
+	end
+	for _, p in tops do
+		local under = get(p[1], p[2], p[3])
+		if (string.find(under, "_leaves", 1, true) or string.find(under, "mushroom", 1, true)) and rand(p[1], p[2], p[3], seed + 7) < 0.85 then
+			set_air(p[1], p[2] + 1, p[3], rand(p[1], 8, p[3], seed) < 0.3 and "snow[layers=2]" or "snow[layers=1]")
 		end
 	end
 	if met > 0 then

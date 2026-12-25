@@ -279,6 +279,10 @@ fn floating(parts: &mut Parts, world: &World, before: Option<&World>, out: &mut 
         {
             continue;
         }
+        // Loose leaves are part of how trees look.
+        if cells.iter().all(|c| { let n = reg.block(c.1).short(); n.ends_with("_leaves") || n == "snow" }) {
+            continue;
+        }
         let mut kinds: FxHashMap<&str, usize> = FxHashMap::default();
         cells.iter().for_each(|c| *kinds.entry(reg.block(c.1).short()).or_default() += 1);
         let (name, n) = kinds.iter().max_by_key(|(k, n)| (**n, **k)).unwrap();

@@ -14,7 +14,7 @@ use crate::shape::{Shape, smooth_path};
 use crate::terrain::{self, Area, Cover, Form, Land, Site};
 use aib_core::transform::Turn;
 use aib_core::world::{SIZE, iter_box, local_index, section_of};
-use aib_core::{IVec3, Registry, StateId, World};
+use aib_core::{IVec3, Registry, StateId, World, biome};
 use anyhow::Result;
 use glam::{DMat3, DVec3, Mat4, Vec2, Vec3};
 use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods, UserDataRef, Value, Variadic, VmState};
@@ -497,6 +497,11 @@ impl UserData for LuaLand {
                 shore: opt(&t, "beach", 3.0)?,
                 plants,
                 density: opt(&t, "density", 0.25)?,
+                snow: match t.get::<Value>("snow")? {
+                    Value::Nil | Value::Boolean(false) => None,
+                    Value::Boolean(true) => Some(f32::MIN),
+                    v => Some(number(&v).ok_or_else(|| mlua::Error::runtime("snow is true, or the height it starts from"))? as f32),
+                },
                 seed: opt(&t, "seed", 0)?,
             };
             let mut c = s.ctx.borrow_mut();
@@ -1294,6 +1299,49 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         // Table order is not fixed in Lua, so sort to keep results repeatable.
         items.sort_by_key(|(_, p)| p.pick(IVec3::ZERO));
         Ok(LuaPalette(Palette::Mix { items, scale: t.get::<Option<f32>>("scale")?.unwrap_or(PATCH), cells: t.get::<Option<bool>>("cells")?.unwrap_or(false), seed: t.get::<Option<u32>>("seed")?.unwrap_or(0) }))
+    });
+    def!(g, "bands", c, move |_, t: Table| {
+        let mut items = vec![];
+        for v in t.clone().sequence_values::<Table>() {
+            let v = v?;
+            let thick: f32 = v.get(1)?;
+            if !(thick > 0.0) {
+                return Err(mlua::Error::runtime("each band needs a thickness above 0"));
+            }
+            items.push((thick, fixed(&c, &v.get::<Value>(2)?)?));
+        }
+        if items.is_empty() {
+            return Err(mlua::Error::runtime("bands needs layers from the bottom up, such as bands{{4,\"brown_terracotta\"}, {1,\"white_terracotta\"}}"));
+        }
+        Ok(LuaPalette(Palette::Bands { items, wander: opt(&t, "wander", 1.0)?, seed: opt(&t, "seed", 0)? }))
+    });
+    def!(g, "biome", c, move |_, (name, t): (String, Option<Table>)| {
+        let name = biome::find(&name).map_err(err)?;
+        let Some(t) = t else {
+            c.borrow_mut().world.set_biome(name);
+            return Ok(());
+        };
+        let a = area(&t, 0.0)?;
+        let Some((lo, hi)) = a.bounds() else {
+            c.borrow_mut().world.set_biome(name);
+            return Ok(());
+        };
+        if (hi - lo).max_element() > 6000.0 {
+            return Err(mlua::Error::runtime("that area is too large; biome(name) on its own covers everything"));
+        }
+        let mut c = c.borrow_mut();
+        let mut at = vec![];
+        // Every second block, so turned areas leave no square out.
+        for z in (lo.y.floor() as i32..=hi.y.ceil() as i32).step_by(2) {
+            for x in (lo.x.floor() as i32..=hi.x.ceil() as i32).step_by(2) {
+                if a.depth(Vec2::new(x as f32, z as f32)) > 0.0 {
+                    let w = c.to_world(IVec3::new(x, 0, z));
+                    at.push((w.x, w.z));
+                }
+            }
+        }
+        c.world.set_biome_at(name, at);
+        Ok(())
     });
     def!(g, "gradient", c, move |_, t: Table| {
         let items: Vec<Palette> = t.get::<Table>("blocks")?.sequence_values::<Value>().map(|v| fixed(&c, &v?)).collect::<mlua::Result<_>>()?;

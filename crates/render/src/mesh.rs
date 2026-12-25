@@ -2,6 +2,7 @@
 use crate::light::Light;
 use crate::special::Special;
 use aib_assets::{Atlas, BakedModel, BakedQuad, BlockModels, Layer, SpriteId, atlas::PAGE};
+use crate::biome::Columns;
 use aib_core::world::{local_index, local_pos};
 use aib_core::{Dir, IVec3, Registry, StateId, World, registry::Tint};
 use bytemuck::{Pod, Zeroable};
@@ -74,6 +75,7 @@ impl Mesh {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
 pub struct Tints {
     pub grass: u32,
     pub foliage: u32,
@@ -117,13 +119,23 @@ pub struct Mesher<'a> {
     pub models: &'a BlockModels,
     pub atlas: &'a Atlas,
     pub special: &'a Special,
+    /// Of the commonest biome, for things that have no position.
     pub tints: Tints,
+    biomes: Vec<Tints>,
+}
+
+impl<'a> Mesher<'a> {
+    pub fn new(assets: &'a aib_assets::Assets, special: &'a Special, colors: &crate::biome::BiomeColors, world: &World) -> Mesher<'a> {
+        let biomes = colors.of(world);
+        Mesher { reg: &assets.registry, models: &assets.models, atlas: &assets.atlas, special, tints: biomes[crate::biome::commonest(world)], biomes }
+    }
 }
 
 /// A section plus a one-block border, so lookups during meshing are plain array reads.
 pub(crate) struct Pad {
     states: [StateId; 5832],
     light: [u8; 5832],
+    pub(crate) tints: Columns,
 }
 
 fn pad_index(p: IVec3) -> usize {
@@ -132,7 +144,7 @@ fn pad_index(p: IVec3) -> usize {
 
 impl Pad {
     fn new(world: &World, light: &Light, key: IVec3) -> Box<Pad> {
-        let mut pad = Box::new(Pad { states: [StateId::AIR; 5832], light: [0xf0; 5832] });
+        let mut pad = Box::new(Pad { states: [StateId::AIR; 5832], light: [0xf0; 5832], tints: Columns::Same(Tints::default()) });
         for n in aib_core::world::iter_box(IVec3::NEG_ONE, IVec3::ONE) {
             let (sec, lit) = (world.section(key + n), light.section(key + n));
             if sec.is_none() && lit.is_none() {
@@ -165,7 +177,8 @@ impl Mesher<'_> {
     pub fn section(&self, world: &World, light: &Light, key: IVec3) -> Mesh {
         let mut mesh = Mesh::default();
         let Some(sec) = world.section(key) else { return mesh };
-        let pad = Pad::new(world, light, key);
+        let mut pad = Pad::new(world, light, key);
+        pad.tints = Columns::new(world, &self.biomes, key);
         let mut surfaces = FxHashMap::default();
         for i in 0..4096 {
             let s = sec.get(i);
@@ -244,7 +257,7 @@ impl Mesher<'_> {
                 }
                 let mut tint = [1.0; 3];
                 if let Some(i) = q.tint {
-                    tint = info.tints.get(i as usize).map_or([1.0; 3], |t| rgb(self.tints.color(t)));
+                    tint = info.tints.get(i as usize).map_or([1.0; 3], |t| rgb(pad.tints.at(p).color(t)));
                 }
                 let shade = cardinal(q.shade.unwrap_or(q.dir));
                 let lit = if model.ao && info.light == 0 { self.smooth(pad, s, p, q) } else { self.flat(pad, s, p, q) };

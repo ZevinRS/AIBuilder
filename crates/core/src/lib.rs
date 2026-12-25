@@ -1,4 +1,5 @@
 //! Block registry and world storage.
+pub mod biome;
 pub mod entity;
 pub mod registry;
 pub mod support;

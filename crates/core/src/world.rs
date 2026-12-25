@@ -131,9 +131,25 @@ impl Section {
     }
 }
 
+/// Biomes in squares of 4 blocks, the size the game uses, the same from top to bottom.
+#[derive(Clone, PartialEq)]
+struct Biomes {
+    /// The first one is everywhere that has no square of its own.
+    names: Vec<String>,
+    /// By chunk, ordered z, x.
+    cells: FxHashMap<(i32, i32), [u8; 16]>,
+}
+
+impl Default for Biomes {
+    fn default() -> Self {
+        Biomes { names: vec![crate::biome::PLAINS.into()], cells: FxHashMap::default() }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct World {
     sections: FxHashMap<IVec3, Arc<Section>>,
+    biomes: Arc<Biomes>,
     /// Names of the pieces after the main one, which is number 0.
     names: Arc<Vec<String>>,
     /// The piece that blocks placed from now on belong to.
@@ -148,9 +164,55 @@ impl World {
         std::iter::once(MAIN).chain(self.names.iter().map(String::as_str))
     }
 
-    /// An empty world with the same pieces.
+    /// Names of the biomes in use. The first is the one found wherever nothing else was set.
+    pub fn biome_names(&self) -> &[String] {
+        &self.biomes.names
+    }
+
+    /// The place in [`World::biome_names`] of the biome at a column.
+    pub fn biome_index(&self, x: i32, z: i32) -> u8 {
+        self.biomes.cells.get(&(x >> 4, z >> 4)).map_or(0, |c| c[((z >> 2 & 3) * 4 + (x >> 2 & 3)) as usize])
+    }
+
+    pub fn biome_at(&self, x: i32, z: i32) -> &str {
+        &self.biomes.names[self.biome_index(x, z) as usize]
+    }
+
+    /// Whether there is anything but plains.
+    pub fn has_biomes(&self) -> bool {
+        *self.biomes != Biomes::default()
+    }
+
+    /// Chunks with biomes of their own, ordered z, x.
+    pub fn biome_cells(&self) -> impl Iterator<Item = ((i32, i32), &[u8; 16])> {
+        self.biomes.cells.iter().map(|(k, v)| (*k, v))
+    }
+
+    /// Makes one biome cover everything.
+    pub fn set_biome(&mut self, name: &str) {
+        self.biomes = Arc::new(Biomes { names: vec![name.into()], cells: FxHashMap::default() });
+    }
+
+    /// Sets the biome of the 4-block squares holding these columns.
+    pub fn set_biome_at(&mut self, name: &str, columns: impl IntoIterator<Item = (i32, i32)>) {
+        let b = Arc::make_mut(&mut self.biomes);
+        let i = b.names.iter().position(|n| n == name).unwrap_or_else(|| {
+            b.names.push(name.into());
+            b.names.len() - 1
+        }) as u8;
+        for (x, z) in columns {
+            b.cells.entry((x >> 4, z >> 4)).or_insert([0; 16])[((z >> 2 & 3) * 4 + (x >> 2 & 3)) as usize] = i;
+        }
+    }
+
+    /// Whether both worlds would look the same.
+    pub fn looks_like(&self, other: &World) -> bool {
+        (Arc::ptr_eq(&self.biomes, &other.biomes) || self.biomes == other.biomes) && self.changed_sections(other).is_empty()
+    }
+
+    /// An empty world with the same pieces and biomes.
     pub fn blank(&self) -> World {
-        World { names: self.names.clone(), piece: self.piece, ..World::default() }
+        World { names: self.names.clone(), biomes: self.biomes.clone(), piece: self.piece, ..World::default() }
     }
 
     pub fn find_piece(&self, name: &str) -> Option<u8> {
@@ -403,6 +465,18 @@ mod tests {
 
     const A: StateId = StateId(7);
     const B: StateId = StateId(9);
+
+    #[test]
+    fn biomes_cover_squares_of_four() {
+        let mut w = World::default();
+        w.set(IVec3::ZERO, A);
+        let before = w.clone();
+        w.set_biome_at("desert", [(-1, -1), (5, 0)]);
+        assert_eq!((w.biome_at(-4, -4), w.biome_at(-5, -1), w.biome_at(0, 0), w.biome_at(7, 3)), ("desert", "plains", "plains", "desert"));
+        assert!(w.has_biomes() && !w.looks_like(&before) && w.changed_sections(&before).is_empty());
+        w.set_biome("jungle");
+        assert_eq!((w.biome_at(-1, -1), w.biome_names().len()), ("jungle", 1));
+    }
 
     #[test]
     fn negative_coordinates_and_cleanup() {
