@@ -16,6 +16,16 @@ pub(crate) struct Face {
     shade: f32,
 }
 
+/// Skulls lie flat against walls and floors, and their open undersides show it. The game draws them
+/// slightly nearer to win over the block behind, so lift them off it by a hair.
+fn off_edges(faces: &mut [Face]) {
+    const LIFT: f32 = 0.002;
+    for v in faces.iter_mut().flat_map(|f| &mut f.pos) {
+        let near = |a: f32| if a.abs() < 1e-4 { LIFT } else if (a - 1.0).abs() < 1e-4 { 1.0 - LIFT } else { a };
+        *v = Vec3::new(near(v.x), near(v.y), near(v.z));
+    }
+}
+
 pub(crate) struct Group {
     pub(crate) faces: Vec<Face>,
     pub(crate) texture: Texture,
@@ -176,7 +186,9 @@ impl Builder<'_> {
                     k => bail!("unknown head \"{k}\""),
                 };
                 let texture = if tex.is_empty() { Texture::Skin } else { Texture::Fixed(self.sprite(&format!("entity/{tex}"))?) };
-                vec![Group { faces: self.faces(&format!("{layer}#main"), m, &all)?, texture, two_sided: true, layer: Layer::Cutout, glow: false }]
+                let mut faces = self.faces(&format!("{layer}#main"), m, &all)?;
+                off_edges(&mut faces);
+                vec![Group { faces, texture, two_sided: true, layer: Layer::Cutout, glow: false }]
             }
             "minecraft:banner" => {
                 let kind = if text("attachment") == "wall" { "wall_banner" } else { "standing_banner" };
@@ -424,4 +436,20 @@ pub fn skins_in(world: &aib_core::World) -> FxHashSet<String> {
 fn profile_key(profile: &Nbt) -> Option<String> {
     let Nbt::List(props) = field(profile, "properties")? else { return None };
     props.iter().find(|p| field(p, "name").and_then(string) == Some("textures")).and_then(|p| field(p, "value")).and_then(string).map(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skulls_keep_off_the_block_behind() {
+        let v = [Vec3::new(0.25, 0.0, 1.0), Vec3::new(0.75, 0.5, 1.000001), Vec3::new(1.016, 0.25, 0.5), Vec3::new(0.5, 0.75, 0.0)];
+        let mut f = [Face { pos: v, uv: [[0.0; 2]; 4], shade: 1.0 }];
+        off_edges(&mut f);
+        assert!(f[0].pos[0].y > 0.001 && f[0].pos[0].z < 0.999 && f[0].pos[1].z < 0.999 && f[0].pos[3].z > 0.001);
+        // Packed positions still tell the two apart, and everything else stays put.
+        assert!((0.002 * crate::mesh::STEPS).round() >= 1.0);
+        assert_eq!((f[0].pos[2], f[0].pos[0].x), (v[2], 0.25));
+    }
 }
