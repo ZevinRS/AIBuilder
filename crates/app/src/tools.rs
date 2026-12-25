@@ -110,6 +110,8 @@ struct RenderArgs {
     tour: Option<usize>,
     /// A large picture of the front of each landmark (every piece that is one thing) instead of the views, four to a page. Give the page number, from 1. Compare them with each other: the weakest one is what to work on next.
     fronts: Option<usize>,
+    /// Light everything fully, so dark rooms, undersides and dark materials can be checked. Works with views, inside, tour and fronts in the game style. It hides how dark a place really is, so judge the lighting without it.
+    fullbright: Option<bool>,
     /// Names of pieces to leave out, such as ["island"].
     hide: Option<Vec<String>>,
     /// Show only this box: [x1,y1,z1,x2,y2,z2].
@@ -723,7 +725,7 @@ impl Server {
             let views = a.render.unwrap_or_else(|| if changed { vec!["iso".into(), "northwest".into()] } else { vec![] });
             if !views.is_empty() {
                 // The blocks are already placed, so a failed picture must not look like a failed build.
-                match picture(app, RenderArgs { views: Some(views), inside: None, tour: None, fronts: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
+                match picture(app, RenderArgs { views: Some(views), inside: None, tour: None, fronts: None, fullbright: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
                     Ok(p) => out.extend(p),
                     Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
                 }
@@ -948,7 +950,7 @@ impl Server {
                 out.push(ContentBlock::text(format!("Outside this project's settings: {}", bad.join("; "))));
             }
             out.extend(status(app)?);
-            match picture(app, RenderArgs { views: None, inside: None, tour: None, fronts: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
+            match picture(app, RenderArgs { views: None, inside: None, tour: None, fronts: None, fullbright: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
                 Ok(p) => out.extend(p),
                 Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
             }
@@ -1162,6 +1164,17 @@ fn png(img: image::RgbaImage) -> Result<ContentBlock> {
 }
 
 fn picture(app: &mut App, a: RenderArgs) -> Reply {
+    app.fullbright = a.fullbright == Some(true);
+    if app.fullbright && a.style.is_some_and(|s| s != Style::Game) {
+        app.fullbright = false;
+        bail!("fullbright only works in the game style");
+    }
+    let out = pictured(app, a);
+    app.fullbright = false;
+    out
+}
+
+fn pictured(app: &mut App, a: RenderArgs) -> Reply {
     if a.inside == Some(true) {
         let out = interior(app, a.region.map(corners), None)?;
         return if out.is_empty() { text("No enclosed floors found. Use cut or an eye view to look inside.") } else { Ok(out) };

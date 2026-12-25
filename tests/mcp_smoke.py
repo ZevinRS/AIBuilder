@@ -219,6 +219,8 @@ call("project", action="open", name="closer")
 assert "Tour page 1 of" in call("render", tour=1, image="tour")
 call("render", tour=99, fails=True)
 assert "landmark" in call("render", fronts=1)
+call("render", tour=1, fullbright=True)
+call("render", style="sunny", fullbright=True, fails=True)
 call("project", action="create", name="mapped")
 assert "no map yet" in call("map")
 plan = [{"name": "spawn", "kind": "zone", "at": [[0, 0]], "radius": 45}, {"name": "sea", "kind": "water", "points": [[30, -60], [70, -60], [70, 60], [38, 60], [46, 10]]},

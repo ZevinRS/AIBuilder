@@ -170,7 +170,7 @@ pub fn render(app: &mut App, o: &Options) -> Result<RgbaImage> {
                 let sun = sun.unwrap_or([back.x.atan2(back.z).to_degrees() - 50.0, 36.0]);
                 gpu.render_shaded(&cam, &Look::new(*studio, sun), w, h, SAMPLES)?
             }
-            None => gpu.render(&cam, w, h, SKY)?,
+            None => gpu.render_lit(&cam, w, h, SKY, app.fullbright)?,
         };
         drop(gpu);
         let matrix = cam.matrix(w as f32 / h as f32);
@@ -223,7 +223,7 @@ pub fn portraits(app: &mut App, world: &World, l: &[(String, (IVec3, IVec3), Opt
         let bounds = shown.bounds().context("there is nothing to show")?;
         app.show(&shown)?;
         let cam = crate::plain::portrait(*area, *side, w as f32 / h as f32);
-        let mut img = app.gpu.as_ref().unwrap().lock().unwrap().render(&cam, w, h, SKY)?;
+        let mut img = app.gpu.as_ref().unwrap().lock().unwrap().render_lit(&cam, w, h, SKY, app.fullbright)?;
         font.draw(&mut img, 6, 6, name, 2);
         let (x, y) = (i as u32 % columns * w, i as u32 / columns * h);
         image::imageops::replace(&mut out, &img, x as i64, y as i64);
@@ -277,7 +277,7 @@ pub fn closeups(app: &mut App, world: &World, spots: &[crate::checks::Spot]) -> 
     for (i, s) in spots.iter().enumerate() {
         let (a, b) = (s.area.0.as_vec3(), s.area.1.as_vec3() + 1.0);
         let cam = Camera { eye: s.eye, target: (a + b) / 2.0, up: Vec3::Y, projection: aib_render::camera::Projection::Perspective { fov: 65.0 } };
-        let mut img = app.gpu.as_ref().unwrap().lock().unwrap().render(&cam, w, h, SKY)?;
+        let mut img = app.gpu.as_ref().unwrap().lock().unwrap().render_lit(&cam, w, h, SKY, app.fullbright)?;
         let matrix = cam.matrix(w as f32 / h as f32);
         for (p, q) in edges(&s.marks) {
             if let (Some(p), Some(q)) = (project(matrix, p.as_vec3(), w, h), project(matrix, q.as_vec3(), w, h)) {

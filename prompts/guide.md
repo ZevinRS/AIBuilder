@@ -45,6 +45,8 @@ Save anything you will use in more than one script with the build tool's `functi
 `roof{x1=0,x2=10,z1=0,z2=8,y=5, stairs="spruce_stairs", style="gable"|"hip", ridge="x"|"z", overhang=1, gable="oak_planks", slab="..."}`. `x1` to `z2` are the outer faces of the walls and `y` is their top row. Take them from the walls themselves, not from a wider cornice: a roof wider or higher than its walls leaves a slot under the eaves. `gable` fills the triangular ends. This suits small roofs. Over a span of 13 or more, one even slope looks unfinished: use `curved_roof{}` with `trim`, `ribs` and a mix, and work the gable as a front of its own.
 
 ## Finished pictures
+When a picture is too dark to judge, such as an unlit room, a cave or dark stone, take it again with `fullbright=true`. If a place needs that to be seen, players will not see it either, so consider adding light.
+
 Check work in the normal style: it is exact, and dramatic light hides mistakes. Once a build is done, or when the user wants a nice picture, use `render` with `style="sunny"` (open sky) or `style="studio"` (plain backdrop and reflecting floor, good for props and statues). `sun=[direction, height]`: height 10 for golden hour, -30 for night, which shows off lanterns and lit windows. One large view from an `eye:` position usually looks best.
 
 ## Ready-made parts
