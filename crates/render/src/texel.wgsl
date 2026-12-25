@@ -1,9 +1,3 @@
-// The square of the texture page one sprite may use: corner, then size, in pixels.
-fn slot_of(uv: vec2<f32>, flags: u32, page: f32) -> vec3<f32> {
-    let size = exp2(f32((flags >> 9u) & 15u));
-    return vec3<f32>(floor(uv * page / size) * size, size);
-}
-
 // The game's crisp-pixel sampling: sharp texels with antialiased edges. Smaller copies of the
 // page blend wider areas, so samples stay far enough inside the slot to never reach a neighbour.
 fn sample_texel(uv: vec2<f32>, flags: u32, slot: vec3<f32>, page: f32) -> vec4<f32> {

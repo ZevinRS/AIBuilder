@@ -1,5 +1,9 @@
 // The build as light sees it. Users define `rnd`, a number from 0 to 1.
-struct Material { color: vec4<f32>, light: vec4<f32> }
+/// A block, or one of its flat faces, which are listed after the blocks.
+/// Block: average colour and density; glow colour and light level; first face and how many.
+/// Face: rectangle it covers; texture position at the block's corner and per block along the first
+/// side; the same along the second side, texture page, direction; depth and tint.
+struct Material { color: vec4<f32>, light: vec4<f32>, more: vec4<f32>, last: vec4<f32> }
 struct Lamp { pos: vec4<f32>, color: vec4<f32> }
 @group(0) @binding(4) var sun_depth: texture_depth_2d;
 @group(0) @binding(5) var sun_tint: texture_2d<f32>;

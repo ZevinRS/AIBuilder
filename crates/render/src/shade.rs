@@ -23,6 +23,15 @@ pub struct Look {
     /// Direction the sun shines from: degrees round from the south towards the east, then degrees
     /// above the horizon. Below 0 is night.
     pub sun: [f32; 2],
+    /// How brightly lamps themselves shine, and how much they light what is around them. 1 is normal.
+    pub glow: f32,
+    pub lamps: f32,
+}
+
+impl Look {
+    pub fn new(studio: bool, sun: [f32; 2]) -> Look {
+        Look { studio, sun, glow: 1.0, lamps: 1.0 }
+    }
 }
 
 #[repr(C)]
@@ -74,6 +83,11 @@ pub(crate) fn module(d: &wgpu::Device, parts: &[&str]) -> wgpu::ShaderModule {
     d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(code.into()) })
 }
 
+pub(crate) fn light_module(d: &wgpu::Device) -> wgpu::ShaderModule {
+    let mirror = include_str!("shade_mirror.wgsl").replace("MIRROR_PAGES", "mirror_pages").replace("MIRROR_SAMP", "mirror_samp");
+    module(d, &[include_str!("shade_world.wgsl"), include_str!("slot.wgsl"), &mirror, include_str!("shade_light.wgsl")])
+}
+
 /// A picture being built up sample by sample.
 pub struct Canvas {
     pub width: u32,
@@ -108,7 +122,10 @@ pub(crate) struct Finish {
     bright: wgpu::RenderPipeline,
     down: wgpu::RenderPipeline,
     finish: wgpu::RenderPipeline,
+    measure: wgpu::RenderPipeline,
     smooth: wgpu::Sampler,
+    /// Shrinks the picture's brightness down to one pixel.
+    meter: Vec<wgpu::TextureView>,
 }
 
 impl Finish {
@@ -132,6 +149,11 @@ impl Finish {
             bright: screen("vs", "fs_bright", HALF),
             down: screen("vs", "fs_down", HALF),
             finish: screen("vs_final", "fs_final", COLOR),
+            measure: screen("vs", "fs_meter", HALF),
+            meter: {
+                let t = texture(d, 256, 256, 9, HALF, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+                (0..9).map(|i| t.create_view(&wgpu::TextureViewDescriptor { base_mip_level: i, mip_level_count: Some(1), ..Default::default() })).collect()
+            },
             smooth: d.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }),
         }
     }
@@ -155,15 +177,20 @@ impl Finish {
         for i in 1..levels.len() {
             screen(&self.down, &levels[i], &[image(&levels[i - 1]), smooth.clone()]);
         }
-        screen(&self.finish, &target.create_view(&Default::default()), &[uniform, source, image(&all), smooth]);
+        screen(&self.measure, &self.meter[0], &[uniform.clone(), source.clone()]);
+        for i in 1..self.meter.len() {
+            screen(&self.down, &self.meter[i], &[image(&self.meter[i - 1]), smooth.clone()]);
+        }
+        let meter = entry(4, wgpu::BindingResource::TextureView(&self.meter[8]));
+        screen(&self.finish, &target.create_view(&Default::default()), &[uniform, source, image(&all), smooth, meter]);
     }
 }
 
 impl Shader {
     fn new(r: &Renderer) -> Shader {
         let d = &r.device;
-        let scene = module(d, &[include_str!("texel.wgsl"), include_str!("shade_scene.wgsl")]);
-        let light = module(d, &[include_str!("shade_world.wgsl"), include_str!("shade_light.wgsl")]);
+        let scene = module(d, &[include_str!("slot.wgsl"), include_str!("texel.wgsl"), include_str!("shade_scene.wgsl")]);
+        let light = light_module(d);
         let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&r.layout)], immediate_size: 0 });
         let plain = |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
         let surfaces = [plain(COLOR), plain(POSITION), plain(HALF)];
@@ -227,7 +254,7 @@ impl Renderer {
     pub fn set_voxels(&mut self, v: &Voxels) {
         let buffer = |bytes: &[u8]| {
             // Empty lists still need something to bind.
-            let bytes = if bytes.is_empty() { &[0u8; 32][..] } else { bytes };
+            let bytes = if bytes.is_empty() { &[0u8; 64][..] } else { bytes };
             self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytes, usage: wgpu::BufferUsages::STORAGE })
         };
         use bytemuck::cast_slice;
@@ -305,8 +332,8 @@ impl Renderer {
             toward: toward.extend((scene.bounds.0.y - base.y) as f32).to_array(),
             sun: sun.extend(texel).to_array(),
             sun_color: wide(sun_color),
-            zenith: wide(zenith),
-            horizon: wide(horizon),
+            zenith: Vec3::from(zenith).extend(look.lamps).to_array(),
+            horizon: Vec3::from(horizon).extend(look.glow).to_array(),
             size: [width as f32, height as f32, i as f32, look.studio as u8 as f32],
             dim: scene.dim.extend(0).to_array(),
             base: base.extend(0).to_array(),
@@ -328,6 +355,7 @@ impl Renderer {
         let mut entries = vec![entry(0, s.uniform.as_entire_binding())];
         entries.extend(canvas.surfaces.iter().chain(&s.shadow).enumerate().map(|(i, v)| entry(i as u32 + 1, view(v))));
         entries.extend(scene.buffers.iter().chain([&canvas.total]).enumerate().map(|(i, b)| entry(i as u32 + 6, b.as_entire_binding())));
+        entries.extend([entry(16, view(&pages)), entry(17, wgpu::BindingResource::Sampler(&self.sampler))]);
         let lit = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &s.light.get_bind_group_layout(0), entries: &entries });
         let origins: Vec<[i32; 3]> = self.sections.iter().map(|b| b.origin.to_array()).chain([[0; 3]]).collect();
         let origins = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&origins), usage: wgpu::BufferUsages::VERTEX });
@@ -398,9 +426,13 @@ impl Renderer {
         self.trace(&mut canvas, camera, look, samples)?;
         let target = self.target(width, height);
         self.develop(&canvas, &target)?;
-        let (data, stride) = self.read(&target)?;
-        let rows = data.chunks(stride).flat_map(|r| &r[..width as usize * 4]).copied().collect();
-        RgbaImage::from_raw(width, height, rows).context("reading the picture")
+        self.picture(&target)
+    }
+
+    pub fn picture(&self, target: &Target) -> Result<RgbaImage> {
+        let (data, stride) = self.read(target)?;
+        let rows = data.chunks(stride).flat_map(|r| &r[..target.width as usize * 4]).copied().collect();
+        RgbaImage::from_raw(target.width, target.height, rows).context("reading the picture")
     }
 }
 
@@ -422,10 +454,10 @@ mod tests {
         r.set_voxels(&Voxels { dim: IVec3::ONE, grid: vec![0], cells: vec![[0; 4]], ..Default::default() });
         let c = Camera { eye: Vec3::new(5.0, 5.0, 9.0), target: Vec3::ZERO, up: Vec3::Y, projection: Projection::Perspective { fov: 50.0 } };
         for studio in [true, false] {
-            let img = r.render_shaded(&c, &Look { studio, sun: [0.0, 40.0] }, 64, 48, 4).unwrap();
+            let img = r.render_shaded(&c, &Look::new(studio, [0.0, 40.0]), 64, 48, 4).unwrap();
             assert!(img.pixels().all(|p| p.0[0].max(p.0[2]) > 20), "black or invalid pixels");
             let t = r.target(64, 48);
-            while r.draw_live(&c, &Look { studio, sun: [0.0, 40.0] }, &t).unwrap() {}
+            while r.draw_live(&c, &Look::new(studio, [0.0, 40.0]), &t).unwrap() {}
             let (data, stride) = r.read(&t).unwrap();
             assert!(data.chunks(stride).flat_map(|row| row[..256].chunks(4)).all(|p| p[0].max(p[2]) > 20), "black or invalid pixels in the window's version");
         }

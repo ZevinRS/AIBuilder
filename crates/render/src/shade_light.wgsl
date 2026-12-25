@@ -1,6 +1,8 @@
 @group(0) @binding(1) var g_color: texture_2d<f32>;
 @group(0) @binding(2) var g_pos: texture_2d<f32>;
 @group(0) @binding(3) var g_normal: texture_2d<f32>;
+@group(0) @binding(16) var mirror_pages: texture_2d_array<f32>;
+@group(0) @binding(17) var mirror_samp: sampler;
 @group(0) @binding(12) var<storage, read_write> total: array<vec4<f32>>;
 
 const PI = 3.14159265;
@@ -64,7 +66,7 @@ fn lamplight(pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let aim = best + 0.25 + 0.5 * vec3<f32>(rnd(), rnd(), rnd()) - pos;
     let far = length(aim);
     if (walk(pos + n * 0.01, aim / far, far, vec3<i32>(best)).found) { return vec3<f32>(0.0); }
-    return color * sum * (f32(cell.y) / f32(tries)) * bitcast<f32>(cell.z) * LAMP;
+    return color * sum * (f32(cell.y) / f32(tries)) * bitcast<f32>(cell.z) * LAMP * look.zenith.w;
 }
 
 fn scatter(n: vec3<f32>) -> vec3<f32> {
@@ -99,10 +101,9 @@ fn gather(pos_in: vec3<f32>, n_in: vec3<f32>, bounces: i32, direct: i32) -> vec3
 }
 
 fn reflection(pos: vec3<f32>, n: vec3<f32>, d: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
-    let h = walk(pos + n * 0.01, d, 1e6, vec3<i32>(-1));
+    let h = glimpse(pos + n * 0.01, d, 1e6, distance(pos, look.eye.xyz));
     if (!h.found) { return backdrop(at, d); }
-    let m = materials[h.id];
-    return m.color.rgb * gather(h.pos, h.normal, 0, 1) + m.light.rgb * 3.0;
+    return h.color * gather(h.pos, h.normal, 0, 1) + h.glow;
 }
 
 @compute @workgroup_size(8, 8)
@@ -178,8 +179,7 @@ fn light(@builtin(global_invocation_id) id: vec3<u32>) {
             out = color * gather(g.xyz, n, 2, 1);
         }
         if (c.a > 0.0) {
-            let top = max(max(color.r, color.g), color.b);
-            out += color * smoothstep(0.12, 0.7, top) * (0.4 + c.a) * 3.2;
+            out += shining(color, c.a);
         }
         if (!studio) {
             let away = max(distance(g.xyz, look.eye.xyz) - look.extra.w, 0.0) / look.extra.w;

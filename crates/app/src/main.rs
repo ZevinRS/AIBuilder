@@ -9,6 +9,7 @@ mod state;
 mod tools;
 mod view;
 mod viewer;
+mod walk;
 
 use anyhow::{Result, bail};
 

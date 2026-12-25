@@ -95,10 +95,9 @@ fn sun_at(pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 }
 
 fn mirror_ray(pos: vec3<f32>, n: vec3<f32>, d: vec3<f32>, around: vec3<f32>, at: vec2<f32>) -> vec3<f32> {
-    let h = walk(pos + n * 0.01, d, 96.0, vec3<i32>(-1));
+    let h = glimpse(pos + n * 0.01, d, 96.0, distance(pos, look.eye.xyz));
     if (!h.found) { return backdrop(at, d); }
-    let m = materials[h.id];
-    return m.color.rgb * (around + sun_at(h.pos, h.normal)) + m.light.rgb * 3.0;
+    return h.color * (around + sun_at(h.pos, h.normal)) + h.glow;
 }
 
 fn shade(v: Live, blended: bool) -> vec4<f32> {
@@ -148,8 +147,7 @@ fn shade(v: Live, blended: bool) -> vec4<f32> {
         tint = mix(color / max(max(color.r, color.g), max(color.b, 0.05)), vec3<f32>(1.0), 0.3);
     }
     if (v.facts.y >= 16u) {
-        let top = max(max(color.r, color.g), color.b);
-        out += color * smoothstep(0.12, 0.7, top) * (0.4 + f32(v.facts.y >> 4u) / 15.0) * 3.2;
+        out += shining(color, f32(v.facts.y >> 4u) / 15.0);
     }
     out *= keep;
     var alpha = keep;

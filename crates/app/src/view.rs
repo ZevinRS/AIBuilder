@@ -166,7 +166,7 @@ pub fn render(app: &mut App, o: &Options) -> Result<RgbaImage> {
                 let back = cam.eye - cam.target;
                 // From beside the camera, so both lit and shaded sides show.
                 let sun = sun.unwrap_or([back.x.atan2(back.z).to_degrees() - 50.0, 36.0]);
-                gpu.render_shaded(&cam, &Look { studio: *studio, sun }, w, h, SAMPLES)?
+                gpu.render_shaded(&cam, &Look::new(*studio, sun), w, h, SAMPLES)?
             }
             None => gpu.render(&cam, w, h, SKY)?,
         };
@@ -185,15 +185,18 @@ pub fn render(app: &mut App, o: &Options) -> Result<RgbaImage> {
     Ok(out)
 }
 
-/// A row for each floor: from above with the ceiling off, then standing in its largest room.
+/// A row for each floor: its plan from straight above, cut at head height; the same at an angle; then
+/// standing in its largest room.
 pub fn interior(app: &mut App, floors: &[crate::inside::Floor]) -> Result<RgbaImage> {
-    let (w, h) = (700, 480);
-    let mut out = RgbaImage::new(w * 2, h * floors.len() as u32);
+    let (w, h) = (640, 480);
+    let mut out = RgbaImage::new(w * 3, h * floors.len() as u32);
     let mut shots = vec![];
     for (row, f) in floors.iter().enumerate() {
         let y = row as u32 * h;
         let around = (f.lo - IVec3::ONE, f.hi + IVec3::new(1, 2, 1));
-        for (x, view, region) in [(0, "orbit:20,62".to_string(), Some(around)), (w, f.eye.clone(), None)] {
+        // Nothing below is drawn in the plan, so a hole shows as sky.
+        let plan = (f.lo - IVec3::new(2, 1, 2), f.hi + IVec3::new(2, 1, 2));
+        for (x, view, region) in [(0, "top".to_string(), Some(plan)), (w, "orbit:20,62".to_string(), Some(around)), (w * 2, f.eye.clone(), None)] {
             let labels = region.is_some();
             let img = render(app, &Options { views: vec![view], hidden: vec![], region, cut: None, width: w, height: h, labels, look: None })?;
             image::imageops::replace(&mut out, &img, x as i64, y as i64);

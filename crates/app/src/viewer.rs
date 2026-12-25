@@ -3,6 +3,7 @@
 use crate::files;
 use crate::state::{App, data_dir, raycast};
 use crate::view::{SKY, clip, outline};
+use crate::walk::{Input, Shapes, Walker};
 use aib_build::export::Format;
 use aib_core::{IVec3, StateId, World};
 use aib_render::gpu::Target;
@@ -16,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 const FOV: f32 = 55.0;
+const WALK_FOV: f32 = 70.0;
 /// Width of the controls beside the picture.
 const PANEL: f32 = 230.0;
 
@@ -47,6 +49,9 @@ struct Scene {
     whole: World,
     reg: Arc<aib_core::Registry>,
     version: Option<String>,
+    /// Height of each floor inside, where feet stand.
+    floors: Vec<i32>,
+    shapes: Shapes,
 }
 
 enum News {
@@ -87,6 +92,7 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
     let mut loaded: Option<(String, SystemTime)> = None;
     let mut world = World::default();
     let mut version = None;
+    let mut floors = vec![];
     let mut drawn: Option<Want> = None;
     loop {
         match want.recv_timeout(Duration::from_millis(250)) {
@@ -107,6 +113,13 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
                 Ok(p) => {
                     world = p.world;
                     version = p.limits.version;
+                    let mut sizes = std::collections::BTreeMap::<i32, usize>::new();
+                    for f in crate::inside::find(&app.assets.registry, &world, None).0 {
+                        *sizes.entry(f.y).or_default() += f.cells.len();
+                    }
+                    // Landings and odd corners are not floors of their own.
+                    let most = sizes.values().copied().max().unwrap_or(0);
+                    floors = sizes.into_iter().filter(|(_, n)| n * 6 >= most).map(|(y, _)| y).collect();
                     drawn = None;
                 }
                 Err(e) => _ = tell(News::Problem(format!("{e:#}"))),
@@ -132,6 +145,7 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
             continue;
         }
         let reg = app.assets.registry.clone();
+        let shapes = Shapes::of(&reg, &app.assets.models, &shown);
         let scene = Scene {
             name: entry.0.clone(),
             shown_bounds: shown.bounds(),
@@ -145,6 +159,8 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
             names: Arc::new(move |s| reg.format_short(s)),
             whole,
             version: version.clone(),
+            floors: floors.clone(),
+            shapes,
         };
         if !tell(News::Scene(Box::new(scene))) {
             return;
@@ -171,6 +187,8 @@ struct Viewer {
     drawn: Option<(Mat4, u32, u32, bool, Option<Look>)>,
     /// Shader mode, when it is on.
     look: Option<Look>,
+    /// Its settings from before it was switched off.
+    last_look: Option<Look>,
     /// Shader mode is still working out its light.
     settling: bool,
     selected: Option<(IVec3, StateId)>,
@@ -180,14 +198,23 @@ struct Viewer {
     exported: String,
     screenshot: Option<PathBuf>,
     frames: u32,
+    /// Walking around as a player, instead of flying.
+    walk: Option<Walker>,
+    /// The mouse is hidden and held, for looking around.
+    captured: bool,
 }
 
 impl Viewer {
     fn camera(&self) -> Camera {
+        if let Some(w) = &self.walk {
+            let eye = w.eye();
+            return Camera { eye, target: eye - Camera::back(self.yaw, self.pitch), up: Camera::up(self.yaw, self.pitch), projection: Projection::Perspective { fov: WALK_FOV } };
+        }
         Camera { eye: self.pivot + Camera::back(self.yaw, self.pitch) * self.distance, target: self.pivot, up: Camera::up(self.yaw, self.pitch), projection: Projection::Perspective { fov: FOV } }
     }
 
     fn look_from(&mut self, yaw: f32, pitch: f32, aspect: f32) {
+        self.walk = None;
         (self.yaw, self.pitch) = (yaw, pitch);
         let Some(points) = self.scene.as_ref().map(|s| &s.points).filter(|p| !p.is_empty()) else { return };
         let c = Camera::fit(points, yaw, pitch, false, aspect);
@@ -265,6 +292,13 @@ impl Viewer {
         if let Some((yaw, pitch)) = go {
             self.look_from(yaw, pitch, aspect);
         }
+        let mut walking = self.walk.is_some();
+        if ui.checkbox(&mut walking, "Walk around (F)").on_hover_text("Starts on the selected block, or wherever you are looking").changed() {
+            self.toggle_walk();
+        }
+        if let Some(w) = &mut self.walk {
+            ui.checkbox(&mut w.noclip, "Walk through walls (N)");
+        }
 
         ui.separator();
         ui.strong("Style");
@@ -285,6 +319,12 @@ impl Viewer {
                 ui.label("Height").on_hover_text("Below 0 is night");
                 ui.add(egui::Slider::new(&mut look.sun[1], -40.0..=85.0).fixed_decimals(0).suffix("°"));
             });
+            for (name, value, about) in [("Glow", &mut look.glow, "How bright light sources look"), ("Lamps", &mut look.lamps, "How much light sources light up their surroundings")] {
+                ui.horizontal(|ui| {
+                    ui.label(name).on_hover_text(about);
+                    ui.add(egui::Slider::new(value, 0.0..=2.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|t| t.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0)));
+                });
+            }
         }
 
         if let Some(pieces) = self.scene.as_ref().map(|s| &s.pieces).filter(|p| p.len() > 1) {
@@ -327,6 +367,22 @@ impl Viewer {
                     }
                 });
             }
+            let floors = self.scene.as_ref().map_or(&[][..], |s| &s.floors);
+            let mut plan = false;
+            if !floors.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Floor").on_hover_text("Shows one floor from above, cut at head height");
+                    for (i, y) in floors.iter().enumerate() {
+                        if ui.selectable_label(cuts[4] == Some(y + 1), format!("{}", i + 1)).on_hover_text(format!("y={}", y - 1)).clicked() {
+                            cuts[4] = Some(y + 1);
+                            plan = true;
+                        }
+                    }
+                });
+            }
+            if plan {
+                self.look_from(0.0, 89.9, aspect);
+            }
             if ui.add_enabled(cuts != [None; 6], egui::Button::new("Show everything")).clicked() {
                 cuts = [None; 6];
             }
@@ -364,7 +420,7 @@ impl Viewer {
         ui.separator();
         egui::CollapsingHeader::new("Controls").show(ui, |ui| {
         egui::Grid::new("help").num_columns(2).show(ui, |ui| {
-            for (a, b) in [("Drag", "Orbit"), ("Right-drag", "Look around"), ("Middle-drag", "Slide"), ("Scroll", "Zoom"), ("W A S D", "Fly"), ("Space / Shift", "Up / down"), ("Ctrl", "Faster"), ("Double-click", "Orbit that block"), ("Page Up / Down", "Top layer"), ("H", "Fullbright"), ("G", "Next style")] {
+            for (a, b) in [("Drag", "Orbit"), ("Right-drag", "Look around"), ("Middle-drag", "Slide"), ("Scroll", "Zoom"), ("W A S D", "Fly"), ("Space / Shift", "Up / down"), ("Ctrl", "Faster"), ("Double-click", "Orbit that block"), ("Page Up / Down", "Top layer"), ("H", "Fullbright"), ("G", "Next style"), ("F", "Walk / fly"), ("N", "Walk through walls")] {
                 ui.weak(a);
                 ui.weak(b);
                 ui.end_row();
@@ -426,15 +482,75 @@ impl Viewer {
         if style == self.look.map(|l| l.studio) {
             return;
         }
-        let sun = self.look.map_or([(self.yaw - 50.0 + 180.0).rem_euclid(360.0) - 180.0, 36.0], |l| l.sun);
-        self.look = style.map(|studio| Look { studio, sun });
+        let sun = self.look.or(self.last_look).map_or([(self.yaw - 50.0 + 180.0).rem_euclid(360.0) - 180.0, 36.0], |l| l.sun);
+        let kept = self.look.or(self.last_look).unwrap_or(Look::new(false, sun));
+        self.last_look = Some(kept);
+        self.look = style.map(|studio| Look { studio, sun, ..kept });
         if self.look.is_some() && !self.asked.lit {
             self.asked.lit = true;
             _ = self.want.send(self.asked.clone());
         }
     }
 
+    fn toggle_walk(&mut self) {
+        if let Some(w) = self.walk.take() {
+            // Carry on flying from the same spot.
+            self.pivot = w.eye() - Camera::back(self.yaw, self.pitch) * self.distance;
+            return;
+        }
+        let Some(s) = &self.scene else { return };
+        let Some((lo, hi)) = s.shown_bounds else { return };
+        let eye = self.camera().eye;
+        let here = eye - Vec3::Y * 1.62;
+        let inside = eye.cmpge(lo.as_vec3()).all() && eye.cmple(hi.as_vec3() + 1.0).all();
+        self.walk = Some(if let Some((p, _)) = self.selected {
+            Walker::on(&s.shapes, &s.shown, p)
+        } else if inside && Walker::fits(&s.shapes, &s.shown, here) {
+            Walker::new(here)
+        } else {
+            let seen = raycast(&s.shown, (lo, hi), eye, -Camera::back(self.yaw, self.pitch));
+            Walker::on(&s.shapes, &s.shown, seen.map_or(IVec3::new((lo.x + hi.x) / 2, lo.y, (lo.z + hi.z) / 2), |(p, _)| p))
+        });
+        // Look ahead rather than at the floor.
+        self.pitch = self.pitch.clamp(-20.0, 20.0);
+    }
+
+    fn walk(&mut self, ui: &egui::Ui) {
+        let (motion, keys, dt, leave) = ui.input(|i| {
+            let key = |k| i.key_down(k) as i32 as f32;
+            let back = Camera::back(self.yaw, 0.0);
+            let right = Vec3::Y.cross(back);
+            let go = (right * (key(Key::D) - key(Key::A)) - back * (key(Key::W) - key(Key::S))).normalize_or_zero();
+            let keys = Input { go, jump: i.key_down(Key::Space), slow: i.modifiers.shift, fast: i.modifiers.ctrl };
+            (i.pointer.motion().unwrap_or_default(), keys, i.stable_dt.min(0.05), i.key_pressed(Key::Escape) || i.viewport().focused == Some(false) && self.screenshot.is_none())
+        });
+        if leave {
+            self.toggle_walk();
+            return;
+        }
+        if self.captured {
+            self.yaw -= motion.x * 0.12;
+            self.pitch = (self.pitch + motion.y * 0.12).clamp(-89.9, 89.9);
+        }
+        let (Some(w), Some(s)) = (&mut self.walk, &self.scene) else { return };
+        w.noclip ^= ui.input(|i| i.key_pressed(Key::N));
+        let ground = s.bounds.map_or(0.0, |b| b.0.y as f32);
+        if w.step(&s.shapes, &s.shown, ground, keys, dt) || keys.go != Vec3::ZERO || keys.jump {
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn navigate(&mut self, ui: &egui::Ui, r: &egui::Response) {
+        let typing = ui.ctx().memory(|m| m.focused().is_some());
+        if !typing && ui.input(|i| i.key_pressed(Key::F)) {
+            self.toggle_walk();
+        }
+        if !typing {
+            self.switches(ui);
+        }
+        if self.walk.is_some() {
+            return self.walk(ui);
+        }
         let look = 0.25;
         let d = r.drag_delta();
         if r.dragged_by(PointerButton::Primary) {
@@ -459,15 +575,7 @@ impl Viewer {
             self.distance = (self.distance * (-scroll * 0.003).exp() / zoom).clamp(0.5, 20_000.0);
         }
         // Typing in a control must not move the camera.
-        if ui.ctx().memory(|m| m.focused().is_none()) {
-            self.fullbright ^= ui.input(|i| i.key_pressed(Key::H));
-            if ui.input(|i| i.key_pressed(Key::G)) {
-                self.restyle(match self.look.map(|l| l.studio) {
-                    None => Some(false),
-                    Some(false) => Some(true),
-                    Some(true) => None,
-                });
-            }
+        if !typing {
             let (go, dt) = ui.input(|i| {
                 let key = |k| i.key_down(k) as i32 as f32;
                 let ahead = Vec3::new(-back.x, 0.0, -back.z).normalize_or_zero();
@@ -481,6 +589,33 @@ impl Viewer {
         }
     }
 
+    fn switches(&mut self, ui: &egui::Ui) {
+        self.fullbright ^= ui.input(|i| i.key_pressed(Key::H));
+        if ui.input(|i| i.key_pressed(Key::G)) {
+            self.restyle(match self.look.map(|l| l.studio) {
+                None => Some(false),
+                Some(false) => Some(true),
+                Some(true) => None,
+            });
+        }
+    }
+
+    /// Holds the mouse while walking, and lets go afterwards.
+    fn hold_mouse(&mut self, ctx: &egui::Context, middle: Pos2) {
+        // The self-test must not take the mouse away from whoever is using the computer.
+        let want = self.walk.is_some() && self.screenshot.is_none();
+        if want == self.captured {
+            return;
+        }
+        self.captured = want;
+        use egui::{CursorGrab, ViewportCommand::{CursorGrab as Grab, CursorPosition, CursorVisible}};
+        if want {
+            ctx.send_viewport_cmd(CursorPosition(middle));
+        }
+        ctx.send_viewport_cmd(Grab(if want { CursorGrab::Locked } else { CursorGrab::None }));
+        ctx.send_viewport_cmd(CursorVisible(!want));
+    }
+
     fn block_at(&self, at: Pos2, rect: Rect, m: Mat4) -> Option<(IVec3, StateId)> {
         let s = self.scene.as_ref()?;
         let n = (at - rect.min) / rect.size() * 2.0 - Vec2::splat(1.0);
@@ -492,9 +627,14 @@ impl Viewer {
     fn picture(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) -> Result<()> {
         let (rect, r) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.navigate(ui, &r);
+        self.hold_mouse(ui.ctx(), rect.center());
         let aspect = rect.width() / rect.height().max(1.0);
         let m = self.camera().matrix(aspect);
-        if let Some(at) = r.interact_pointer_pos()
+        if self.walk.is_some() {
+            if self.captured && ui.input(|i| i.pointer.primary_pressed()) {
+                self.selected = self.block_at(rect.center(), rect, m);
+            }
+        } else if let Some(at) = r.interact_pointer_pos()
             && (r.clicked() || r.double_clicked())
         {
             self.selected = self.block_at(at, rect, m);
@@ -535,7 +675,7 @@ impl Viewer {
         let (target, id) = self.target.as_ref().unwrap();
         let m = self.camera().matrix(w as f32 / h as f32);
         let now = Some((m, w, h, self.fullbright, look));
-        let camera = Camera { eye: self.pivot + Camera::back(self.yaw, self.pitch) * self.distance, target: self.pivot, up: Camera::up(self.yaw, self.pitch), projection: Projection::Perspective { fov: FOV } };
+        let camera = self.camera();
         if let Some(look) = look {
             if self.drawn != now || self.settling {
                 let start = std::time::Instant::now();
@@ -556,6 +696,19 @@ impl Viewer {
         ui.painter().image(*id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         if let Some((p, _)) = self.selected {
             self.outline_block(&ui.painter_at(rect), rect, m, p);
+        }
+        if let Some(w) = &self.walk {
+            let paint = ui.painter_at(rect);
+            for (width, color) in [(3.0, Color32::BLACK), (1.0, Color32::WHITE)] {
+                for d in [Vec2::X, Vec2::Y] {
+                    paint.line_segment([rect.center() - d * 7.0, rect.center() + d * 7.0], Stroke::new(width, color));
+                }
+            }
+            let text = if w.noclip { "Walking through walls. N: stop at walls, F or Esc: fly" } else { "Walking. N: go through walls, F or Esc: fly" };
+            let at = rect.center_bottom() - Vec2::Y * 14.0;
+            let font = egui::FontId::proportional(14.0);
+            paint.text(at + Vec2::splat(1.0), egui::Align2::CENTER_BOTTOM, text, font.clone(), Color32::BLACK);
+            paint.text(at, egui::Align2::CENTER_BOTTOM, text, font, Color32::WHITE);
         }
         Ok(())
     }
@@ -586,6 +739,8 @@ impl eframe::App for Viewer {
             175 | 185 => input.events.push(egui::Event::ModifiersChanged(egui::Modifiers { shift: self.frames == 175, ..Default::default() })),
             190 | 200 => input.events.push(egui::Event::Key { key: Key::Space, physical_key: None, pressed: self.frames == 190, repeat: false, modifiers: Default::default() }),
             220 | 222 => input.events.push(egui::Event::Key { key: Key::G, physical_key: None, pressed: self.frames == 220, repeat: false, modifiers: Default::default() }),
+            448 | 480 => input.events.push(egui::Event::Key { key: if self.frames == 448 { Key::F } else { Key::N }, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }),
+            449 | 478 => input.events.push(egui::Event::Key { key: Key::W, physical_key: None, pressed: self.frames == 449, repeat: false, modifiers: Default::default() }),
             207 => input.events.push(egui::Event::Key { key: Key::H, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }),
             _ => {}
         }
@@ -660,14 +815,17 @@ impl Viewer {
             372 => save(path.with_extension("far_game.png")),
             380 => {
                 self.distance /= 3.0;
-                self.look = Some(Look { studio: true, sun: [-35.0, 40.0] });
+                self.look = Some(Look::new(true, [-35.0, 40.0]));
             }
             400 => save(path.with_extension("studio.png")),
-            402 => self.look = Some(Look { studio: false, sun: [-35.0, -30.0] }),
+            402 => self.look = Some(Look::new(false, [-35.0, -30.0])),
             422 => save(path.with_extension("night.png")),
-            424 => self.look = Some(Look { studio: false, sun: [60.0, 8.0] }),
+            424 => self.look = Some(Look::new(false, [60.0, 8.0])),
             444 => save(path.with_extension("golden.png")),
-            460 => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            446 => self.look = None,
+            450 | 479 | 484 => eprintln!("walking {:?}", self.walk.as_ref().map(|w| (w.feet, w.noclip))),
+            482 => save(path.with_extension("walk.png")),
+            500 => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             _ => {}
         }
     }
@@ -728,6 +886,7 @@ pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
                 fullbright: false,
                 drawn: None,
                 look: None,
+                last_look: None,
                 settling: false,
                 selected: None,
             origin: None,
@@ -735,8 +894,63 @@ pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
             exported: String::new(),
                 screenshot,
                 frames: 0,
+                walk: None,
+                captured: false,
             }))
         }),
     )
     .map_err(|e| anyhow!("opening the window: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Turns slowly on the spot and reports how much the sky's brightness jumps between frames.
+    /// Run with AIB_FLICKER set to "folder|project".
+    #[test]
+    #[ignore]
+    fn sky_stays_steady_while_turning() {
+        let place = std::env::var("AIB_FLICKER").unwrap();
+        let (dir, name) = place.split_once('|').unwrap();
+        let mut app = App::load().unwrap();
+        let world = aib_build::Project::open(&app.assets.registry, Path::new(dir), name).unwrap().world;
+        app.show_lit(&world).unwrap();
+        let (lo, hi) = world.bounds().unwrap();
+        let (mid, size) = ((lo + hi).as_vec3() / 2.0, (hi - lo).as_vec3());
+        let mut gpu = app.gpu.as_ref().unwrap().lock().unwrap();
+        let t = gpu.target(960, 600);
+        let reg = app.assets.registry.clone();
+        if let Some((p, s)) = aib_core::world::iter_box(lo, hi).map(|p| (p, world.get(p))).find(|(_, s)| reg.block(*s).short() == "smoker") {
+            let front = aib_core::Dir::from_name(reg.get(s, "facing").unwrap()).unwrap().offset().as_vec3();
+            let at = p.as_vec3() + 0.5;
+            for (name, glow) in [("full", 1.0), ("dim", 0.25)] {
+                let c = Camera { eye: at + front * 2.6 + Vec3::Y * 1.6 + front.cross(Vec3::Y) * 0.8, target: at + front * 0.7 - Vec3::Y * 0.4, up: Vec3::Y, projection: Projection::Perspective { fov: FOV } };
+                let look = Look { glow, ..Look::new(false, [-110.0, -40.0]) };
+                while gpu.draw_live(&c, &look, &t).unwrap() {}
+                gpu.picture(&t).unwrap().save(Path::new(dir).join(format!("furnace_{name}.png"))).unwrap();
+            }
+            let c = Camera { eye: at + front * 2.6 + Vec3::Y * 1.6 + front.cross(Vec3::Y) * 0.8, target: at + front * 0.7 - Vec3::Y * 0.4, up: Vec3::Y, projection: Projection::Perspective { fov: FOV } };
+            gpu.render_shaded(&c, &Look::new(false, [-110.0, -40.0]), 960, 600, 128).unwrap().save(Path::new(dir).join("furnace_still.png")).unwrap();
+        }
+        for sun in [36.0, -40.0] {
+            let look = Look::new(false, [-110.0, sun]);
+            for (label, away) in [("near", 0.7), ("edge", 1.4)] {
+                let mut sky = vec![];
+                for i in 0..120 {
+                    let yaw = 40.0 + i as f32 * 0.4;
+                    let eye = mid + Camera::back(35.0, 5.0) * size.length() * away;
+                    let back = Camera::back(yaw, -14.0);
+                    let c = Camera { eye, target: eye - back, up: Camera::up(yaw, -14.0), projection: Projection::Perspective { fov: FOV } };
+                    while gpu.draw_live(&c, &look, &t).unwrap() {}
+                    let img = gpu.picture(&t).unwrap();
+                    let row: f64 = (0..20).flat_map(|y| (0..960).map(move |x| (x, y))).map(|(x, y)| img.get_pixel(x, y).0[..3].iter().map(|v| *v as f64).sum::<f64>()).sum();
+                    sky.push(row / (960.0 * 20.0 * 3.0));
+                }
+                // Steady change is fine; a jump there and back is flicker.
+                let jumps: Vec<f64> = sky.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).collect();
+                println!("sun {sun} {label}: brightness {:.1}..{:.1}, jump mean {:.3} max {:.3}", sky.iter().copied().fold(f64::MAX, f64::min), sky.iter().copied().fold(0.0, f64::max), jumps.iter().sum::<f64>() / jumps.len() as f64, jumps.iter().copied().fold(0.0, f64::max));
+            }
+        }
+    }
 }

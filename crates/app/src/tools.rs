@@ -63,7 +63,7 @@ struct BuildArgs {
 struct RenderArgs {
     /// Up to 6 of: iso, southwest, northeast, northwest, north, south, east, west (each seen from that side), top, bottom, "orbit:yaw,pitch", "eye:x,y,z>x,y,z" (standing at a point, looking at another). Defaults to iso and northwest.
     views: Option<Vec<String>>,
-    /// Picture every floor inside the build instead of the views: from above with the ceiling off, and from standing height. Also lists openings in floors. Combine with region to pick out one part of a large build.
+    /// Picture every floor inside the build instead of the views: a plan from straight above cut at head height, an angled view with the ceiling off, and from standing height. Also lists openings in floors. Combine with region to pick out one part of a large build.
     inside: Option<bool>,
     /// Names of pieces to leave out, such as ["island"].
     hide: Option<Vec<String>>,

@@ -11,16 +11,25 @@ fn mean(p: vec2<i32>) -> vec4<f32> {
 
 fn corner(i: u32) -> vec4<f32> { return vec4<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0); }
 
-// Brightens dark rooms and calms bright scenes, judging by the build and not the background.
-fn expose() -> f32 {
-    var sum = 0.0;
-    var weight = 1e-3;
-    for (var i = 0; i < 1024; i++) {
-        let c = mean(vec2<i32>((vec2<f32>(f32(i % 32), f32(i / 32)) + 0.5) / 32.0 * look.size.xy));
-        sum += log2(max(dot(c.rgb, vec3<f32>(0.21, 0.72, 0.07)), 0.002)) * c.a;
-        weight += c.a;
+@group(0) @binding(4) var meter: texture_2d<f32>;
+
+// Brightens dark rooms and calms bright scenes. The background counts a little, so the picture
+// eases over to it as the build leaves the view instead of jumping.
+@fragment
+fn fs_meter(v: Full) -> @location(0) vec4<f32> {
+    var sum = vec2<f32>(0.0);
+    for (var i = 0; i < 16; i++) {
+        let p = (floor(v.clip.xy) + (vec2<f32>(f32(i % 4), f32(i / 4)) + 0.5) / 4.0) / 256.0;
+        let c = mean(vec2<i32>(p * look.size.xy));
+        let weight = max(c.a, 0.04);
+        sum += vec2<f32>(log2(max(dot(c.rgb, vec3<f32>(0.21, 0.72, 0.07)), 0.002)), 1.0) * weight;
     }
-    return clamp(pow(0.2 / exp2(sum / weight), 0.6), 0.35, 4.0);
+    return vec4<f32>(sum / 16.0, 0.0, 1.0);
+}
+
+fn expose() -> f32 {
+    let m = textureLoad(meter, vec2<i32>(0), 0).xy;
+    return clamp(pow(0.2 / exp2(m.x / m.y), 0.6), 0.35, 4.0);
 }
 
 @vertex

@@ -9,7 +9,9 @@ struct Look {
     /// w: size of one shadow pixel in blocks.
     sun: vec4<f32>,
     sun_color: vec4<f32>,
+    /// w: strength of light from lamps.
     zenith: vec4<f32>,
+    /// w: brightness of the lamps themselves.
     horizon: vec4<f32>,
     /// Width, height, sample number, 1 for the studio.
     size: vec4<f32>,

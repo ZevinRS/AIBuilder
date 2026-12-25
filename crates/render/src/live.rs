@@ -4,7 +4,7 @@
 use crate::camera::Camera;
 use crate::gpu::{COLOR, DEPTH, Renderer, Target};
 use crate::mesh::Vertex;
-use crate::shade::{BLOOM_LEVELS, Finish, HALF, Look, SHADOW, Scene, Shader, Uniform, attach, deep, module, texture};
+use crate::shade::{BLOOM_LEVELS, Finish, HALF, Look, SHADOW, Scene, Shader, Uniform, attach, deep, light_module, module, texture};
 use anyhow::{Context, Result};
 use rustc_hash::FxHashMap;
 use wgpu::util::DeviceExt;
@@ -64,8 +64,8 @@ impl Live {
     }
 
     fn new(d: &wgpu::Device) -> Live {
-        let code = module(d, &[include_str!("texel.wgsl"), include_str!("shade_scene.wgsl"), include_str!("shade_world.wgsl"), include_str!("shade_live.wgsl")]);
-        let light = module(d, &[include_str!("shade_world.wgsl"), include_str!("shade_light.wgsl")]);
+        let code = module(d, &[include_str!("slot.wgsl"), include_str!("texel.wgsl"), include_str!("shade_scene.wgsl"), include_str!("shade_world.wgsl"), &include_str!("shade_mirror.wgsl").replace("MIRROR_PAGES", "pages").replace("MIRROR_SAMP", "samp"), include_str!("shade_live.wgsl")]);
+        let light = light_module(d);
         let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: both, ty, count: None };
         let image = |sample_type, view_dimension| wgpu::BindingType::Texture { sample_type, view_dimension, multisampled: false };
@@ -190,8 +190,10 @@ impl Renderer {
             }
         };
 
-        if baked.look != Some(*look) {
-            (baked.look, baked.samples, baked.done) = (Some(*look), 0, 0);
+        // How bright lamps look changes nothing that is kept.
+        let kept = Look { glow: 1.0, ..*look };
+        if baked.look != Some(kept) {
+            (baked.look, baked.samples, baked.done) = (Some(kept), 0, 0);
             self.queue.write_buffer(&live.uniform, 0, bytemuck::bytes_of(&u));
             let bind = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.layout, entries: &[entry(0, live.uniform.as_entire_binding()), entry(1, view(&pages)), entry(2, wgpu::BindingResource::Sampler(&self.sampler))] });
             let origins: Vec<[i32; 3]> = self.sections.iter().map(|b| b.origin.to_array()).chain([[0; 3]]).collect();

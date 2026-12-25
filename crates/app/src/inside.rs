@@ -21,7 +21,7 @@ pub struct Floor {
     pub cells: Vec<IVec3>,
     /// Cells in the largest single room, when several were joined.
     room: usize,
-    /// A standing view along the longest clear line in that room.
+    /// A standing view of as much of that room as possible.
     pub eye: String,
 }
 
@@ -69,20 +69,26 @@ impl Grid<'_> {
         true
     }
     fn eye(&self, cells: &[IVec3]) -> String {
-        let mut best = (0.0, cells[0], IVec3::X);
-        for c in cells.iter().step_by(cells.len().div_ceil(400)) {
-            for d in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)] {
-                let d = IVec3::new(d.0, 0, d.1);
-                let run = (1..=REACH).take_while(|n| !self.solid(c + IVec3::Y + d * n)).count() as f32 * d.as_vec3().length();
-                // Prefer diagonals, which show two walls.
-                let run = run * if d.x != 0 && d.z != 0 { 1.2 } else { 1.0 };
-                if run > best.0 {
-                    best = (run, *c, d);
+        // The most open view: how far a fan of lines gets, so it neither faces a corner nor hugs a wall.
+        let mut best = (0.0, cells[0], glam::Vec3::X);
+        let clear = |c: IVec3, turn: f32| {
+            let (z, x) = turn.to_radians().sin_cos();
+            let (from, d) = (c.as_vec3() + glam::Vec3::new(0.5, 1.5, 0.5), glam::Vec3::new(x, 0.0, z));
+            (1..=REACH * 2).take_while(|n| !self.solid((from + d * *n as f32 * 0.5).floor().as_ivec3())).count() as f32 * 0.5
+        };
+        for c in cells.iter().step_by(cells.len().div_ceil(300)) {
+            let runs: Vec<f32> = (0..24).map(|i| clear(*c, i as f32 * 15.0)).collect();
+            for i in 0..24 {
+                let fan = [-3, -2, -1, 0, 1, 2, 3].map(|o: i32| runs[(i + o).rem_euclid(24) as usize]);
+                let score = fan.iter().map(|r| r.min(14.0)).sum::<f32>() + 4.0 * fan.iter().copied().fold(3.0, f32::min);
+                if score > best.0 {
+                    let (z, x) = (i as f32 * 15.0).to_radians().sin_cos();
+                    best = (score, *c, glam::Vec3::new(x, 0.0, z));
                 }
             }
         }
         let from = best.1.as_vec3() + glam::Vec3::new(0.5, 1.62, 0.5);
-        let to = from + best.2.as_vec3() * 6.0 - glam::Vec3::Y;
+        let to = from + best.2 * 6.0 - glam::Vec3::Y;
         format!("eye:{:.1},{:.1},{:.1}>{:.1},{:.1},{:.1}", from.x, from.y, from.z, to.x, to.y, to.z)
     }
     fn climbable(&self, cells: &[IVec3]) -> bool {

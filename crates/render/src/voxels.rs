@@ -1,6 +1,6 @@
 //! A coarse copy of the build for tracing light: one average colour and density per block.
 use crate::mesh::{Mesher, rgb};
-use aib_assets::{Atlas, SpriteId};
+use aib_assets::{Atlas, SpriteId, atlas::PAGE};
 use aib_core::{Dir, IVec3, StateId, World};
 use rustc_hash::FxHashMap;
 
@@ -17,10 +17,10 @@ pub struct Voxels {
     pub bounds: (IVec3, IVec3),
     /// Per section: 0 when empty, otherwise the brick number plus one.
     pub grid: Vec<u32>,
-    /// Two block states per number.
+    /// Two entries of `materials` per number, 0 for air.
     pub bricks: Vec<u32>,
-    /// Per block state: linear colour and density, then emitted light.
-    pub materials: Vec<[f32; 8]>,
+    /// Every kind of block used, then the flat faces they are made of. See `Material` in the shader.
+    pub materials: Vec<[f32; 16]>,
     /// Per section: first entry in `light_ids`, how many, and a scale.
     pub cells: Vec<[u32; 4]>,
     pub light_ids: Vec<u32>,
@@ -53,7 +53,9 @@ impl Voxels {
         let dim = hi - lo + 1;
         let cell = |k: IVec3| ((k.y - lo.y) * dim.z * dim.x + (k.z - lo.z) * dim.x + k.x - lo.x) as usize;
         let mut v = Voxels { lo, dim, bounds, grid: vec![0; dim.element_product() as usize], ..Default::default() };
-        let mut seen: FxHashMap<StateId, [f32; 8]> = FxHashMap::default();
+        let mut seen: FxHashMap<StateId, u32> = FxHashMap::default();
+        let mut faces: Vec<[f32; 16]> = vec![];
+        v.materials.push([0.0; 16]); // air
         let mut sprites = FxHashMap::default();
         let mut near: Vec<Vec<u32>> = vec![vec![]; v.grid.len()];
         for (k, sec) in world.sections() {
@@ -63,11 +65,21 @@ impl Voxels {
             v.grid[cell(k)] = (v.bricks.len() / 2048 + 1) as u32;
             for i in 0..4096 {
                 let s = sec.get(i);
-                if i % 2 == 0 { v.bricks.push(s.0 as u32) } else { *v.bricks.last_mut().unwrap() |= (s.0 as u32) << 16 }
-                if s == StateId::AIR {
+                let id = if s == StateId::AIR { 0 } else {
+                    *seen.entry(s).or_insert_with(|| {
+                        let mut mat = material(m, s, &mut sprites);
+                        let own = flat_faces(m, s);
+                        (mat[8], mat[9]) = (faces.len() as f32, own.len() as f32);
+                        faces.extend(own);
+                        v.materials.push(mat);
+                        v.materials.len() as u32 - 1
+                    })
+                };
+                if i % 2 == 0 { v.bricks.push(id) } else { *v.bricks.last_mut().unwrap() |= id << 16 }
+                if id == 0 {
                     continue;
                 }
-                let mat = *seen.entry(s).or_insert_with(|| material(m, s, &mut sprites));
+                let mat = v.materials[id as usize];
                 let p = k * 16 + aib_core::world::local_pos(i);
                 if mat[4] + mat[5] + mat[6] <= 0.0 || Dir::ALL.iter().all(|d| {
                     let n = world.get(p + d.offset());
@@ -83,10 +95,9 @@ impl Voxels {
                 }
             }
         }
-        v.materials = vec![[0.0; 8]; seen.keys().map(|s| s.0 as usize + 1).max().unwrap_or(1)];
-        for (s, mat) in seen {
-            v.materials[s.0 as usize] = mat;
-        }
+        let blocks = v.materials.len() as f32;
+        v.materials.iter_mut().for_each(|mat| mat[8] += blocks);
+        v.materials.extend(faces);
         for list in near {
             let step = list.len().div_ceil(MOST).max(1);
             let first = v.light_ids.len();
@@ -98,7 +109,44 @@ impl Voxels {
     }
 }
 
-fn material(m: &Mesher, s: StateId, sprites: &mut FxHashMap<SpriteId, ([f32; 3], f32)>) -> [f32; 8] {
+/// The faces of a block that lie square to the grid, for reflections to look at.
+fn flat_faces(m: &Mesher, s: StateId) -> Vec<[f32; 16]> {
+    let info = m.reg.info(s);
+    if info.invisible {
+        return vec![];
+    }
+    let mut out = vec![];
+    for q in m.models.get(s).iter().flat_map(|c| c.iter().take(1)).flat_map(|c| &c.1.quads) {
+        let normal = (q.pos[1] - q.pos[0]).cross(q.pos[2] - q.pos[0]).normalize_or_zero();
+        let Some(axis) = (0..3).find(|a| normal[*a].abs() > 0.999) else { continue };
+        let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+        let sprite = m.atlas.sprite(q.sprite);
+        let uv = q.uv.map(|t| [(sprite.x as f32 + t[0] * sprite.w as f32) / PAGE as f32, (sprite.y as f32 + t[1] * sprite.h as f32) / PAGE as f32]);
+        // How the texture moves along each side of the face.
+        let mut per = [[0.0f32; 2]; 2];
+        let mut square = true;
+        for to in [1, 3] {
+            let e = q.pos[to] - q.pos[0];
+            let along = if e[a].abs() > e[b].abs() { 0 } else { 1 };
+            let (len, off) = if along == 0 { (e[a], e[b]) } else { (e[b], e[a]) };
+            square &= off.abs() < 1e-3 && len.abs() > 1e-4;
+            per[along] = std::array::from_fn(|i| (uv[to][i] - uv[0][i]) / len);
+        }
+        if !square {
+            continue;
+        }
+        let ends = |i: usize| (q.pos.iter().map(|p| p[i]).fold(f32::MAX, f32::min), q.pos.iter().map(|p| p[i]).fold(f32::MIN, f32::max));
+        let ((a0, a1), (b0, b1)) = (ends(a), ends(b));
+        let at: [f32; 2] = std::array::from_fn(|i| uv[0][i] - per[0][i] * q.pos[0][a] - per[1][i] * q.pos[0][b]);
+        let slot = sprite.w.max(sprite.h).max(16).next_power_of_two().ilog2();
+        let tint = q.tint.and_then(|i| info.tints.get(i as usize)).map_or([1.0; 3], |t| rgb(m.tints.color(t)));
+        let code = axis as f32 * 2.0 + (normal[axis] > 0.0) as u8 as f32;
+        out.push([a0, b0, a1, b1, at[0], at[1], per[0][0], per[0][1], per[1][0], per[1][1], (sprite.page | slot << 9) as f32, code, q.pos[0][axis], tint[0], tint[1], tint[2]]);
+    }
+    out
+}
+
+fn material(m: &Mesher, s: StateId, sprites: &mut FxHashMap<SpriteId, ([f32; 3], f32)>) -> [f32; 16] {
     let info = m.reg.info(s);
     let (mut color, mut weight, mut area, mut shine) = ([0.0; 3], 0.0, 0.0, None);
     for choice in m.models.get(s) {
@@ -128,5 +176,7 @@ fn material(m: &Mesher, s: StateId, sprites: &mut FxHashMap<SpriteId, ([f32; 3],
     let top = light[0].max(light[1]).max(light[2]).max(1e-3);
     let power = (info.light as f32 / 15.0).powi(2);
     let [r, g, b] = light.map(|c| c / top * power);
-    [color[0], color[1], color[2], density, r, g, b, 0.0]
+    let mut out = [0.0; 16];
+    out[..8].copy_from_slice(&[color[0], color[1], color[2], density, r, g, b, info.light as f32 / 15.0]);
+    out
 }
