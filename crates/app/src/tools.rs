@@ -670,7 +670,11 @@ impl Server {
             });
             if let Some(m) = p.map.as_ref().filter(|_| changed) {
                 let old = m.compare(&reg, &before);
-                strayed.extend(m.compare(&reg, &o.world).into_iter().filter(|l| !old.contains(l)));
+                // The numbers move with every edit, but the problem was already reported.
+                let plain = |l: &String| l.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+                let old: Vec<String> = old.iter().map(plain).collect();
+                strayed.extend(m.compare(&reg, &o.world).into_iter().filter(|l| !old.contains(&plain(l))));
+                tick("map");
             }
             let locked = p.locks != o.locks;
             p.locks = o.locks;

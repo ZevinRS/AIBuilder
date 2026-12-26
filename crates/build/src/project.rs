@@ -9,6 +9,7 @@ use crate::model::Model;
 use crate::plan::Plan;
 use serde::{Deserialize, Serialize};
 use glam::DVec3;
+use std::io::Write;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -191,7 +192,10 @@ impl Project {
         std::fs::create_dir_all(self.path.parent().context("bad project path")?)?;
         // Write beside the old file and swap, so a crash never leaves a half-written project.
         let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
-        fastnbt::to_writer(GzEncoder::new(std::fs::File::create(&tmp)?, Compression::fast()), &file)?;
+        // In one piece, since the encoder touches the disk on every small write.
+        let mut out = GzEncoder::new(Vec::new(), Compression::fast());
+        out.write_all(&fastnbt::to_bytes(&file)?)?;
+        std::fs::write(&tmp, out.finish()?)?;
         replace(&tmp, &self.path).with_context(|| format!("saving {}", self.path.display()))
     }
 

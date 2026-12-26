@@ -1,4 +1,6 @@
 //! Maps: where everything goes on a large build, decided loosely before any block is placed.
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use crate::plan::Side;
 use crate::script::firm;
 use aib_core::world::local_pos;
@@ -357,23 +359,38 @@ impl Map {
         let mine: BTreeMap<u8, &Item> = names.iter().enumerate().filter_map(|(i, n)| self.items.iter().find(|t| same(&t.name, n) && matches!(t.kind, What::Landmark | What::Scenery)).map(|t| (i as u8, t))).collect();
         let mut strays: BTreeMap<u8, (usize, f32, IVec3)> = BTreeMap::new();
         let mut spans: BTreeMap<u8, (i32, i32)> = BTreeMap::new();
-        for (key, sec) in w.sections() {
-            if mine.is_empty() || sec.only_piece().is_some_and(|p| !mine.contains_key(&p)) {
-                continue;
-            }
-            for i in (0..4096).filter(|i| !reg.info(sec.get(*i)).air) {
-                let id = sec.piece(i);
-                let Some(t) = mine.get(&id) else { continue };
-                let p = key * 16 + local_pos(i);
-                let s = spans.entry(id).or_insert((p.y, p.y));
-                *s = (s.0.min(p.y), s.1.max(p.y));
-                let d = t.distance(Vec2::new(p.x as f32, p.z as f32));
-                if d > 1.5 {
-                    let e = strays.entry(id).or_insert((0, 0.0, p));
-                    e.0 += 1;
-                    if d > e.1 {
-                        (e.1, e.2) = (d, p);
-                    }
+        // By column, since the distance is the same all the way up: blocks, lowest and highest.
+        let columns = w
+            .sections()
+            .collect::<Vec<_>>()
+            .into_par_iter()
+            .filter(|(_, sec)| !mine.is_empty() && sec.only_piece().is_none_or(|p| mine.contains_key(&p)))
+            .fold(FxHashMap::<(u8, i32, i32), (usize, i32, i32)>::default, |mut m, (key, sec)| {
+                for i in (0..4096).filter(|i| !reg.info(sec.get(*i)).air && mine.contains_key(&sec.piece(*i))) {
+                    let p = key * 16 + local_pos(i);
+                    let c = m.entry((sec.piece(i), p.x, p.z)).or_insert((0, p.y, p.y));
+                    *c = (c.0 + 1, c.1.min(p.y), c.2.max(p.y));
+                }
+                m
+            })
+            .reduce(FxHashMap::default, |a, b| {
+                let (mut big, small) = if a.len() > b.len() { (a, b) } else { (b, a) };
+                for (k, v) in small {
+                    let c = big.entry(k).or_insert((0, v.1, v.2));
+                    *c = (c.0 + v.0, c.1.min(v.1), c.2.max(v.2));
+                }
+                big
+            });
+        let mut columns: Vec<_> = columns.into_par_iter().map(|((id, x, z), c)| (id, z, x, c, mine[&id].distance(Vec2::new(x as f32, z as f32)))).collect();
+        columns.par_sort_unstable_by_key(|c| (c.0, c.1, c.2));
+        for (id, z, x, (n, lo, hi), d) in columns {
+            let s = spans.entry(id).or_insert((lo, hi));
+            *s = (s.0.min(lo), s.1.max(hi));
+            if d > 1.5 {
+                let e = strays.entry(id).or_insert((0, 0.0, IVec3::new(x, lo, z)));
+                e.0 += n;
+                if d > e.1 {
+                    (e.1, e.2) = (d, IVec3::new(x, lo, z));
                 }
             }
         }
@@ -470,7 +487,9 @@ impl Map {
             return vec![];
         }
         let mut spans: BTreeMap<u8, (IVec3, IVec3, usize)> = BTreeMap::new();
-        let free = |id: u8| id != 0 && names.get(id as usize).is_some_and(|n| !self.items.iter().any(|t| same(&t.name, n)));
+        // Once for each piece: this is asked for every block.
+        let free: Vec<bool> = names.iter().enumerate().map(|(i, n)| i != 0 && !self.items.iter().any(|t| same(&t.name, n))).collect();
+        let free = |id: u8| free.get(id as usize) == Some(&true);
         for (key, sec) in w.sections() {
             if sec.only_piece().is_some_and(|p| !free(p)) {
                 continue;
