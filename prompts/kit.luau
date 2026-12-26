@@ -457,6 +457,11 @@ end
 
 -- A post from the ground, or `y`, up to whatever is above it, so it always meets what it holds.
 function support(t)
+	-- Posts stand in water as well as in air.
+	local function open(x, y, z)
+		local b = get(x, y, z)
+		return b == "air" or string.match(b, "^water") ~= nil
+	end
 	local o = options("support", t, { x = REQUIRED, z = REQUIRED, y = "", block = "oak_fence", width = 1, max = 80, foot = "", cap = "" })
 	local met = 0
 	for x = o.x, o.x + o.width - 1 do
@@ -467,7 +472,7 @@ function support(t)
 				local g = ground(x, z)
 				while g and not y do
 					local below = ground(x, z, { from = g - 1 })
-					if below and below < g - 1 and get(x, below + 1, z) == "air" then
+					if below and below < g - 1 and open(x, below + 1, z) then
 						y = below + 1
 					end
 					g = below
@@ -475,7 +480,7 @@ function support(t)
 			end
 			if y then
 				local top = y
-				while top - y < o.max and get(x, top, z) == "air" do
+				while top - y < o.max and open(x, top, z) do
 					top += 1
 				end
 				if top - y < o.max and top > y then

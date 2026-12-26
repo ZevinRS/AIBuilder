@@ -201,6 +201,9 @@ r = call("build", script='fill(0,0,0,8,5,8,"stone_bricks") fill(1,1,1,7,4,7,"air
 assert "no blueprint" in r, r
 r = call("build", script='fill(1,1,4,6,4,4,"spruce_planks")')
 assert "no blueprint" not in r and "inner wall stopping 1 short" in r, r
+call("project", action="create", name="river")
+r = call("build", script='fill(0,-8,0,12,-8,6,"sand") fill(0,-7,0,12,0,6,"water") fill(0,4,0,12,4,6,"spruce_planks") fill(3,-3,3,3,3,3,"dark_oak_log") support{x=9,z=3,block="dark_oak_log"}')
+assert "dark_oak_log post hanging above the bed of the water: 1, at (3, -3, 3)" in r, r
 call("project", action="create", name="planned")
 assert "no plan yet" in call("blueprint")
 house = {"floors": [

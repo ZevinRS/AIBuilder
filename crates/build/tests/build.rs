@@ -513,3 +513,13 @@ fn sheer_cuts_in_land_are_reported() {
     assert!(run("return x>45 and y+9 or y").contains("straight bank"));
     assert!(!run("return y+math.clamp((x-30)/30,0,1)*9").contains("straight bank"));
 }
+
+/// Supports go down through water to a bed that is deeper in the middle.
+#[test]
+fn supports_reach_the_bed_of_a_river() {
+    let o = exec("for x=0,12 do local bed=-math.min(x,12-x) fill(x,-8,0,x,bed,0,'sand') if bed<0 then fill(x,bed+1,0,x,0,0,'water') end end fill(0,4,0,12,4,0,'spruce_planks') for x=2,10,4 do support{x=x,z=0,block='dark_oak_log'} end").unwrap().world;
+    for (x, bed) in [(2, -2), (6, -6), (10, -2)] {
+        let at = |y| REG.as_ref().unwrap().block(o.get(IVec3::new(x, y, 0))).short().to_string();
+        assert_eq!((at(bed), at(bed + 1), at(0), at(3), at(4)), ("sand".into(), "dark_oak_log".into(), "dark_oak_log".into(), "dark_oak_log".into(), "spruce_planks".into()));
+    }
+}

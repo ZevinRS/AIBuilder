@@ -85,13 +85,13 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
     placed(reg, models, world, before, &keys, &mut more, &mut out.reach);
     // Only posts, banners and signs can be wrong here.
     let posts: Vec<bool> = (0..reg.states.len() as u16).map(StateId).map(|s| { let b = reg.block(s); ["FenceBlock", "WallBlock", "BannerBlock", "WallBannerBlock", "WallSignBlock"].iter().any(|c| b.is(c)) || b.short().ends_with("_log") }).collect();
-    let cube = |k: IVec3, sec: &aib_core::world::Section, i: usize| reg.info(sec.get(i)).full_cube && world.get(k * 16 + aib_core::world::local_pos(i) + IVec3::Y) == StateId::AIR;
+    let cube = |k: IVec3, sec: &aib_core::world::Section, i: usize| reg.info(sec.get(i)).full_cube && [IVec3::Y, IVec3::NEG_Y].iter().any(|d| { let s = world.get(k * 16 + aib_core::world::local_pos(i) + *d); s == StateId::AIR || reg.block(s).short() == "water" });
     let mut places: Vec<IVec3> = keys.par_iter().filter_map(|k| Some((*k, world.section(*k)?))).flat_map_iter(|(k, sec)| { let posts = &posts; (0..4096).filter(move |i| posts[sec.get(*i).0 as usize] || cube(k, sec, *i)).map(move |i| k * 16 + aib_core::world::local_pos(i)) }).collect();
     places.sort_by_key(|p| (p.y, p.z, p.x));
     {
         for p in places {
-            for what in [short_post(&mut parts, world, p), hung_wrong(&mut parts, world, p)].into_iter().flatten() {
-                let news = |b: &World| iter_box(p - IVec3::ONE, p + IVec3::new(1, 2, 1)).any(|q| b.get(q) != world.get(q)) && short_post(&mut parts, b, p).or_else(|| hung_wrong(&mut parts, b, p)).as_ref() != Some(&what);
+            for what in [short_post(&mut parts, world, p), short_foot(reg, world, p), hung_wrong(&mut parts, world, p)].into_iter().flatten() {
+                let news = |b: &World| iter_box(p - IVec3::ONE, p + IVec3::new(1, 2, 1)).any(|q| b.get(q) != world.get(q)) && ![short_post(&mut parts, b, p), short_foot(reg, b, p), hung_wrong(&mut parts, b, p)].contains(&Some(what.clone()));
                 if before.is_none_or(news) {
                     more.push((what, p));
                 }
@@ -446,6 +446,32 @@ fn short_support(reg: &Registry, world: &World, p: IVec3) -> Option<String> {
     Some(format!("{} support ending {gap} short of {}", reg.block(s).short(), reg.block(over).short()))
 }
 
+/// A post whose foot hangs above the ground, or above the bed of the water it stands in.
+fn short_foot(reg: &Registry, world: &World, p: IVec3) -> Option<String> {
+    let s = world.get(p);
+    let b = reg.block(s);
+    let open = |q: IVec3| !reg.info(world.get(q)).blocks_motion;
+    let post = b.is("FenceBlock") || b.is("WallBlock") || reg.info(s).full_cube && reg.get(s, "axis").is_none_or(|a| a == "y") && !b.is("LeavesBlock");
+    if !post || !open(p - IVec3::Y) || !(1..3).all(|k| reg.block(world.get(p + IVec3::Y * k)).id == b.id) {
+        return None;
+    }
+    if ![IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z].iter().all(|d| (0..2).all(|k| open(p + *d + IVec3::Y * k))) {
+        return None;
+    }
+    let below = reg.block(world.get(p - IVec3::Y)).short();
+    let wet = below == "water";
+    if !wet && !reg.info(world.get(p - IVec3::Y)).air {
+        return None;
+    }
+    // On land a larger gap can be walked under, so it is more likely to be meant.
+    let gap = (1..if wet { 48 } else { 3 }).find(|k| !open(p - IVec3::Y * (*k + 1)))?;
+    let ground = world.get(p - IVec3::Y * (gap + 1));
+    if aib_build::cuts::rock(b.short()) && aib_build::cuts::rock(reg.block(ground).short()) {
+        return None;
+    }
+    Some(format!("{} post hanging above the {}", b.short(), if wet { "bed of the water" } else { "ground" }))
+}
+
 /// A post that ends just below what it should hold up.
 fn short_post(parts: &mut Parts, world: &World, p: IVec3) -> Option<String> {
     let reg = parts.reg;
@@ -670,6 +696,26 @@ mod tests {
         let slide = |top: i32| format!("fill(-8,0,-8,8,0,8,'stone') fill(-6,12,0,6,12,0,'yellow_concrete') fill(-6,0,0,-6,12,0,'stone') fill(3,1,0,3,{top},0,'white_concrete')");
         assert!(go(&slide(9)).iter().any(|w| w.contains("white_concrete support ending")), "{:?}", go(&slide(9)));
         assert!(!go(&slide(11)).iter().any(|w| w.contains("support")));
+    }
+
+    #[test]
+    fn finds_posts_that_hang_above_the_ground() {
+        let assets = aib_assets::Assets::load(aib_assets::setup::DEFAULT_VERSION).unwrap();
+        let reg = &assets.registry;
+        let feet = |bed: i32, foot: i32, fluid: &str| {
+            let mut w = World::default();
+            for (x, z) in (0..12).flat_map(|x| (0..5).map(move |z| (x, z))) {
+                (bed + 1..9).for_each(|y| w.set(IVec3::new(x, y, z), reg.parse_state(fluid).unwrap()));
+                w.set(IVec3::new(x, bed, z), reg.parse_state("sand").unwrap());
+                w.set(IVec3::new(x, 10, z), reg.parse_state("spruce_planks").unwrap());
+            }
+            (foot..10).for_each(|y| w.set(IVec3::new(5, y, 2), reg.parse_state("dark_oak_log").unwrap()));
+            find(reg, &assets.models, &w, None).loose.into_iter().filter(|l| l.what.contains("hanging above")).map(|l| (l.what, l.places)).collect::<Vec<_>>()
+        };
+        assert_eq!(feet(0, 5, "water"), [("dark_oak_log post hanging above the bed of the water".into(), vec![IVec3::new(5, 5, 2)])]);
+        assert_eq!(feet(0, 3, "air"), [("dark_oak_log post hanging above the ground".into(), vec![IVec3::new(5, 3, 2)])]);
+        // Reaching down, or a hanging post with room to walk under it.
+        assert_eq!([feet(0, 1, "water"), feet(0, 1, "air"), feet(0, 5, "air")].concat(), []);
     }
 
     #[test]
