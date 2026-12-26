@@ -606,3 +606,36 @@ fn worn_ground_and_holes_take_water_in() {
     assert_eq!(count("fill(5,3,5,12,4,9,'oak_planks') fill(6,4,6,11,4,8,'air')"), 0);
     assert_eq!(count("fill(50,0,0,70,8,20,'stone') fill(51,1,1,69,7,19,'air') fill(60,1,1,60,7,1,'water')"), 0);
 }
+
+#[test]
+fn sails_have_no_gaps_and_hulls_stay_dry() {
+    need_data!();
+    for (dx, dz) in [(16, 0), (14, 8), (11, 11), (0, 16)] {
+        let o = exec(&format!("sail{{corners={{{{0,20,0}},{{{dx},20,{dz}}},{{{dx},4,{dz}}},{{0,4,0}}}},wind={{1,-1}}}}")).unwrap();
+        let (lo, hi) = o.world.bounds().unwrap();
+        let cells: std::collections::HashSet<IVec3> = aib_core::world::iter_box(lo, hi).filter(|p| at(&o, p.x, p.y, p.z) != "air").collect();
+        let mut next = vec![*cells.iter().next().unwrap()];
+        let mut seen: std::collections::HashSet<IVec3> = next.iter().copied().collect();
+        while let Some(p) = next.pop() {
+            // Blocks that share an edge let no light through.
+            for d in aib_core::world::iter_box(IVec3::NEG_ONE, IVec3::ONE).filter(|d| d.abs().element_sum() < 3) {
+                if cells.contains(&(p + d)) && seen.insert(p + d) {
+                    next.push(p + d);
+                }
+            }
+        }
+        assert_eq!(seen.len(), cells.len(), "torn at {dx}, {dz}");
+    }
+    for (length, heading) in [(6, 0), (9, 45), (13, 90), (24, 200), (52, 30)] {
+        let o = exec(&format!("fill(-40,-9,-40,40,0,40,'water') local s=hull{{x=0,y=0,z=0,length={length},heading={heading}}} print(s.at(0,0,1))")).unwrap();
+        for p in aib_core::world::iter_box(IVec3::new(-40, -9, -40), IVec3::new(40, 0, 40)) {
+            if at(&o, p.x, p.y, p.z) == "air" {
+                for d in [IVec3::X, IVec3::NEG_X, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z] {
+                    let q = p + d;
+                    assert!(!at(&o, q.x, q.y, q.z).starts_with("water"), "{length} long at {heading} leaks at {p}");
+                }
+            }
+        }
+    }
+    assert!(exec("sail{corners={{0,9,0},{0,0,0}},wind={1,0}}").err().unwrap().to_string().contains("3 or 4 corners"));
+}

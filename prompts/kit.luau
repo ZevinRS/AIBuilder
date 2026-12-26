@@ -747,6 +747,236 @@ local function limb(points, block)
 	end
 end
 
+-- Cloth held at its corners and filled by the wind, with no gaps at any angle.
+function sail(t)
+	local o = options("sail", t, { corners = REQUIRED, wind = REQUIRED, block = "white_wool", stripe = 2, belly = 0.22, arch = 0.12 })
+	local c = o.corners
+	if type(c) ~= "table" or #c < 3 or #c > 4 then
+		fail("sail needs 3 or 4 corners, as {{x,y,z}, ...}: along the yard first, then back along the foot")
+	end
+	local a, b, d, e = c[1], c[2], c[3], c[4]
+	if #c == 3 then
+		a, b, d, e = c[1], c[1], c[2], c[3]
+	end
+	local function flat(u, v, i)
+		return (a[i] * (1 - u) + b[i] * u) * (1 - v) + (e[i] * (1 - u) + d[i] * u) * v
+	end
+	local function length(p, q)
+		return sqrt((p[1] - q[1]) ^ 2 + (p[2] - q[2]) ^ 2 + (p[3] - q[3]) ^ 2)
+	end
+	local wide = max(length(a, b), length(e, d), 1)
+	local tall = max(length(a, e), length(b, d), 1)
+	-- Across the cloth, and level, whichever way it hangs.
+	local ax, az = (b[1] + d[1]) - (a[1] + e[1]), (b[3] + d[3]) - (a[3] + e[3])
+	local size = sqrt(ax * ax + az * az)
+	if size < 0.5 then
+		fail("this sail has no width seen from above; give its corners in order, along the yard first and then back along the foot")
+	end
+	local nx, nz = -az / size, ax / size
+	local wx, wz = o.wind[1] or 0, o.wind[2] or 0
+	local blow = sqrt(wx * wx + wz * wz)
+	if blow == 0 then
+		fail("wind is the direction it blows towards, such as wind={1,0} for east")
+	end
+	local push = (nx * wx + nz * wz) / blow
+	if push < 0 then
+		nx, nz, push = -nx, -nz, -push
+	end
+	-- Sails along the ship still fill a little.
+	local deep = o.belly * min(wide, tall) * max(push, 0.45)
+	local function at(u, v)
+		local out = deep * (0.88 * sin(pi * 0.72 * v) * max(sin(pi * u), 0) ^ 0.75 + 0.12 * sin(pi * v))
+		return flat(u, v, 1) + nx * out, flat(u, v, 2) + o.arch * tall * v ^ 3 * sin(pi * u), flat(u, v, 3) + nz * out
+	end
+	-- One depth for every cell seen along the axis the cloth faces most.
+	local along_x = abs(nx) > abs(nz)
+	local cells, order = {}, {}
+	local nu, nv = ceil(wide * 4), ceil(tall * 4)
+	for i = 0, nu do
+		for k = 0, nv do
+			local u, v = i / nu, k / nv
+			local x, y, z = at(u, v)
+			local side, depth = floor((along_x and z or x) + 0.5), along_x and x or z
+			local row = floor(y + 0.5)
+			local key = side .. "," .. row
+			local cell = cells[key]
+			if not cell then
+				cell = { side, row, depth, 0, u, v, 1 }
+				cells[key] = cell
+				table.insert(order, cell)
+			else
+				cell[3], cell[5], cell[6], cell[7] = cell[3] + depth, cell[5] + u, cell[6] + v, cell[7] + 1
+			end
+		end
+	end
+	-- The average depth of a cell keeps the cloth smooth.
+	for _, cell in order do
+		cell[3] = floor(cell[3] / cell[7] + 0.5)
+		cell[4] = cell[3]
+	end
+	local colors = type(o.block) == "table" and o.block or { o.block }
+	for _, cell in order do
+		local side, row, near, far = unpack(cell)
+		local u, v = cell[5] / cell[7], cell[6] / cell[7]
+		-- Reach the next cells, so no light shows through a step.
+		for _, d in { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } } do
+			local other = cells[(side + d[1]) .. "," .. (row + d[2])]
+			if other then
+				far = max(far, other[3] - 1)
+			end
+		end
+		local block
+		if type(o.block) == "function" then
+			block = o.block(u, v)
+		else
+			block = colors[floor(u * wide / o.stripe) % #colors + 1]
+		end
+		if block then
+			if along_x then
+				fill(near, row, side, far, row, side, block)
+			else
+				fill(side, row, near, side, row, far, block)
+			end
+		end
+	end
+	return at
+end
+
+local HEADINGS = { north = 0, east = 90, south = 180, west = 270 }
+
+-- A boat's body at any size and angle: curved both ways, hollow, watertight and dry inside.
+function hull(t)
+	local o = options("hull", t, {
+		x = REQUIRED, y = REQUIRED, z = REQUIRED, length = REQUIRED, heading = "north", width = "", side = "", draft = "",
+		bow = "", stern = "", transom = "", block = "spruce_planks", bottom = "", bands = "", deck = "", rail = 1, decks = "",
+	})
+	local L = o.length
+	if L < 5 then
+		fail("hull needs a length of 5 or more")
+	end
+	local big = L >= 14
+	-- Short boats are wider for their length, or there is no room for a curve.
+	local W = max(o.width or L * (big and 0.28 or 0.48), 3)
+	local transom = o.transom or (big and 0.55 or 0.75)
+	local side = max(o.side or L * 0.09, 1)
+	local draft = max(o.draft or L * 0.08, 1)
+	local bow, stern = o.bow or L * (big and 0.07 or 0.13), o.stern or (big and L * 0.13 or 0.5)
+	local deck = o.deck
+	if deck == nil then
+		deck = big and "spruce_planks" or false
+	end
+	local angle = type(o.heading) == "string" and HEADINGS[o.heading] or o.heading
+	if type(angle) ~= "number" then
+		fail("heading is north, east, south, west, or degrees clockwise from north")
+	end
+	local r = math.rad(angle)
+	local fx, fz = sin(r), -cos(r)
+	if angle % 90 == 0 then
+		fx, fz = floor(fx + 0.5), floor(fz + 0.5)
+	end
+	local function top(n)
+		return side + (n > 0 and bow or stern) * abs(n) ^ 2.2
+	end
+	local function keel(n)
+		return n > 0 and -draft + (draft + side * 0.5) * n ^ 5 or -draft + draft * 0.8 * abs(n) ^ 4
+	end
+	local function beam_at(n)
+		return W / 2 * (n > 0 and 1 - n ^ 2.6 or 1 - (1 - transom) * abs(n) ^ 2.4)
+	end
+	-- Whether a spot lies within the hull's outer shape. `open` leaves out its upper limit.
+	local function within(s, q, h, open)
+		local n = s / (L / 2)
+		if abs(n) > 1 then
+			return false
+		end
+		local up, low = top(n), keel(n)
+		if h < low - 0.5 or not open and h > up + 0.001 then
+			return false
+		end
+		local rise = min((h - low + 0.5) / (up - low + 0.5), 1)
+		local full = min(rise / 0.55, 1) ^ 0.5
+		-- The sides lean in slightly again above their widest point.
+		local lean = big and rise > 0.6 and 1 - (rise - 0.6) * 0.18 or 1
+		return abs(q) <= max(beam_at(n) * full * lean, 0.55)
+	end
+	local floor_y = floor(side + 0.001) - o.rail
+	local function deck_at(n)
+		local up = floor_y
+		for _, d in o.decks or {} do
+			if n >= d[1] and n <= d[2] then
+				up = max(up, floor_y + d[3])
+			end
+		end
+		return up
+	end
+	local wall, sides = family(o.block), {}
+	if o.bands then
+		for k, b in o.bands do
+			if type(k) ~= "number" or type(b) ~= "string" then
+				fail("bands lists blocks by row below the rail, such as bands={[1]=\"yellow_terracotta\", [3]=\"red_terracotta\"}")
+			end
+			sides[k] = b
+		end
+	end
+	local reach = ceil(L / 2 + W / 2) + 1
+	local high = ceil(side + max(bow, stern)) + 1
+	for dx = -reach, reach do
+		for dz = -reach, reach do
+			local s, q = dx * fx + dz * fz, -dx * fz + dz * fx
+			local n = s / (L / 2)
+			if abs(n) <= 1 and abs(q) <= W / 2 + 1 then
+				local x, z = o.x + dx, o.z + dz
+				local up = top(n)
+				local level = deck_at(n)
+				-- Where the deck steps up, a wall closes the space below it.
+				local step = nil
+				for _, d in { 1, -1 } do
+					local lower = deck_at((s + d) / (L / 2))
+					if deck and lower < level then
+						step = lower
+					end
+				end
+				for h = -ceil(draft) - 1, high do
+					if within(s, q, h) then
+						local shell = not within(s, q, h - 1, true) or not within(s, q, h + 1, true)
+						for _, d in { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } } do
+							local a, b = dx + d[1], dz + d[2]
+							shell = shell or not within(a * fx + b * fz, -a * fz + b * fx, h, true)
+						end
+						if shell then
+							local b = sides[floor(up - h + 0.001)]
+							if h <= 0 and o.bottom then
+								b = o.bottom
+							end
+							set(x, o.y + h, z, b or wall.full)
+							-- Half steps make the rail's curve smoother.
+							if wall.slab and not within(s, q, h + 1) and up - h >= 0.5 then
+								set(x, o.y + h + 1, z, wall.slab .. "[type=bottom]")
+							end
+						elseif deck and h == level then
+							set(x, o.y + h, z, deck)
+						elseif step and h > step and h < level then
+							set(x, o.y + h, z, wall.full)
+						else
+							set(x, o.y + h, z, "air")
+						end
+					end
+				end
+			end
+		end
+	end
+	local ship = { deck = o.y + (deck and floor_y or -ceil(draft) + 1), length = L, width = W, heading = angle }
+	-- A block position: `forward` and `right` of the middle, `up` from the deck, all in blocks.
+	function ship.at(forward, right, up)
+		return floor(o.x + forward * fx - (right or 0) * fz + 0.5), floor(ship.deck + (up or 0) + 0.5), floor(o.z + forward * fz + (right or 0) * fx + 0.5)
+	end
+	-- The y of the rail at `forward` blocks from the middle.
+	function ship.rail(forward)
+		return o.y + floor(top(max(-1, min(1, forward / (L / 2)))) + 0.001)
+	end
+	return ship
+end
+
 -- Leaves that stay when there is no log near them.
 local function lasting(leaves)
 	return (string.gsub(leaves, "([%w_:]+_leaves)(%[?)", function(name, bracket)
