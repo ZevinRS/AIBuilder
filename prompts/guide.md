@@ -85,7 +85,11 @@ Where a step works: `x,z,r` with `rz` and `turn` for an oval, `x1,z1,x2,z2` for 
 
 Scenery, all of which stops at anything built:
 - `rock{x,y,z,r | height, block, cap="grass_block", lean, toward, rough, layers, seed}` a boulder, or a standing stone when `height` is over twice `r`. Give neighbours the same `toward`.
-- `arch{from={x,y,z},to={x,y,z},height | r=2.5, sweep, block}` and `cave{points={{x,y,z,[r]},...} | r=3, floor}`
+- `column{x,y,z,height | r=1.5, block="quartz_block", trim, broken=false, seed}` a classical column with base and capital; the base is one block wider than `r` on each side. `chain{from={x,y,z},to={x,y,z} | sag, size=8, block}` a hanging chain; `size` is the length of a link, and below 7 the holes close up.
+- `arch{from={x,y,z},to={x,y,z},height | r=2.5, sweep, block}` and `cave{points={{x,y,z,[r]},...} | r=3, floor}` for tunnels
+- `cavern{x,z,rx,rz,y,height | rough=5, block, spikes=0.012, spike, floor=function(x,z) return y end, cover=6, seed}` hollows out a huge hall in the rock that is there: `y` is the usual floor, `spikes` the share of the roof that has stalactites, `cover` the rock always left under the surface. `floor` shapes the ground around roads and sites; return nil to leave a spot natural. It returns two functions, `local low, high = cavern{...}`, for the floor and roof at any x, z. Build it before anything inside it.
+- `light_cave{x1,z1,x2,z2,y1,y2 | gap=9, level=11}` spreads unseen lights over every floor in a cave. Building later covers some of them, so run it again at the end. Keep it low, and let lava, fires and lanterns give the bright spots. Survival projects need real lamps instead.
+- To check a cave from outside, put the mountain in a piece of its own and leave it out with `hide`.
 - `scatter{x1,x2,z1,z2,count | gap=4, on="grass_block", clump=0.6, flat=1, above, below, avoid=function(x,z) return true end}` finds spots: `for _, p in scatter{...} do tree{x=p.x,y=p.y,z=p.z, height=10+p.r*8} end`. `p.r` is a random 0 to 1.
 - Any shape takes `:rough(blocks, [scale], [seed])` for an uneven, natural surface.
 
@@ -137,7 +141,7 @@ Once a layout is drawn with the map tool, scripts read positions from it, so mov
 
 Build each thing in a `piece` of the same name. The app then says when it leaves its place, grows too tall, or covers something that should stay clear.
 
-## Block data (4th argument of set)
+## Block data (5th argument of set)
 - Signs: `{text={"line 1","line 2"}}` or `{text={lines={...}, color="white", glow=true}, back=...}`
 - Banners: `{patterns={{"creeper","black"},{"border","white"}}}`, bottom layer first
 - Decorated pots: `{sherds={"angler","brick","heart","brick"}}` as back, left, right, front
@@ -237,5 +241,9 @@ Aim for the quality of a popular showcase build, even for a short request. "Smal
 **Even quality.** A build is judged by its weakest large part, and one plain roof between fine towers makes the whole look amateur. Before starting a landmark, list its parts: each roof, gable, wall, tower, entrance, emblem, back and side. Build a big landmark in several scripts, form first, then a detailing pass for each part, rather than all in one. After each stage rank the parts, and spend the next pass on the weakest one, even when nothing about it is broken. The effort a part needs follows its size and how central it is, not how easy it was to picture. The build tool names the plainest walls and roofs; calm surfaces are fine where you chose them, never where you stopped.
 
 **Focal points** such as an emblem, eye, face, clock or rose window need the most care, since everyone looks there. Look up what the real thing is made of and give each part its own shape: an eye has lids, a white, an iris and a slit pupil. Build it in at least three depths, with a frame that stands out and a recess behind it, and make it large enough to read from the approach. If it cannot fit at that size, choose a simpler symbol. Picture it alone, straight on, and redo it until someone who was not told could name it.
+
+**Where players stand** decides whether something works. A statue that reads well from above can be a wall of lumps from the ground, so approve it from the view on the path in the automatic pictures, or with an `eye:` view from there. If it fails, make it larger, simplify it, turn it, or move the lookout further back. A person or animal that is a landmark is built from blocks and several times life size; a lone armor stand disappears. A figure function made for one size turns to mush at a third of it, so shape small ones separately, and give each figure in a group its own pose, prop and colors, with space between them.
+
+**Try parts alone.** `build` with `preview=true` runs a script in an empty world and shows it from four sides without touching the project. Shape every statue, facade and special part that way first, save it as a function, and place it once it is right. Build one landmark per script, so each gets its own look and its own fixes.
 
 **Review** each picture as a critic would. Would the outline be recognisable as a silhouette? Is any side plain? Is a feature hidden behind another? Do two dark areas merge? Fix the worst one, then look again.

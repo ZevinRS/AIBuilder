@@ -96,6 +96,8 @@ struct BuildArgs {
     label: Option<String>,
     /// Join fences, walls, panes and stair corners automatically. On by default.
     connect: Option<bool>,
+    /// Try the script by itself in an empty world and see pictures of the result, without changing the project. Use it to shape a statue, facade or tree on its own until it is right, then run it in place. Functions sent along are kept.
+    preview: Option<bool>,
     /// Views to picture afterwards, as in the render tool. Defaults to iso and northwest, which show opposite corners. Floors changed inside the build are pictured as well. Aim them at the part being worked on. Pass an empty list to skip pictures.
     render: Option<Vec<String>>,
 }
@@ -108,7 +110,7 @@ struct RenderArgs {
     inside: Option<bool>,
     /// Close views all over the build instead of the views, nine to a page. The first three on each page are the plainest walls and roofs, which need work most; the rest are the most detailed spots, where flaws hide. Give the page number, from 1. Go through the pages in the final review.
     tour: Option<usize>,
-    /// A large picture of the front of each landmark (every piece that is one thing) instead of the views, four to a page. Give the page number, from 1. Compare them with each other: the weakest one is what to work on next.
+    /// Each landmark (every piece that is one thing) instead of the views, three to a page: large from its front, and from where players on the nearest path see it. Give the page number, from 1. Compare them with each other: the weakest one is what to work on next.
     fronts: Option<usize>,
     /// Light everything fully, so dark rooms, undersides and dark materials can be checked. Works with views, inside, tour and fronts in the game style. It hides how dark a place really is, so judge the lighting without it.
     fullbright: Option<bool>,
@@ -634,6 +636,23 @@ impl Server {
                     return text(saved.trim_end());
                 }
             }
+            if a.preview == Some(true) {
+                setup.locks.clear();
+                let o = aib_build::run(&reg, &Default::default(), &setup, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60)).context("The script failed")?;
+                let bad = p.limits.problems(&reg, &Default::default(), &o.world);
+                let Some((lo, hi)) = o.world.bounds() else { return text(format!("{saved}The script placed nothing.\n{}", o.output)) };
+                let mut s = format!("{saved}Preview only, nothing was added to the project: {} blocks from {} to {} ({} ms).\n{}", o.placed, at(lo), at(hi), t.elapsed().as_millis(), o.output);
+                if !bad.is_empty() {
+                    s += &format!("\nThis project rules out some of its blocks. {}.", bad.join("; "));
+                }
+                let views = a.render.filter(|v| !v.is_empty()).unwrap_or_else(|| ["orbit:0,8", "orbit:35,25", "orbit:90,8", "orbit:215,25"].map(String::from).to_vec());
+                let real = std::mem::replace(&mut p.world, o.world);
+                let shown = picture(app, RenderArgs { views: Some(views), inside: None, tour: None, fronts: None, fullbright: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None });
+                app.project()?.world = real;
+                let mut out = vec![ContentBlock::text(s)];
+                out.extend(shown?);
+                return Ok(out);
+            }
             let o = aib_build::run(&reg, &p.world, &setup, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60)).with_context(|| if saved.is_empty() { "The script failed, and nothing was placed".into() } else { format!("{saved}The script failed, and nothing was placed") })?;
             let before = p.world.clone();
             let bad = p.limits.problems(&reg, &before, &o.world);
@@ -1144,21 +1163,35 @@ fn closer(app: &mut App, found: &checks::Found, before: &aib_core::World) -> Rep
     // On a map, the wide views show a landmark as a few pixels.
     let (lo, hi) = world.bounds().context("nothing to show")?;
     let wide = (hi - lo).max_element();
-    let mut changed = plain::landmarks(&world, Some(before));
+    let mut changed = plain::landmarks(&reg, &world, Some(before));
     changed.retain(|l| (l.2.1 - l.2.0).max_element() * 8 < wide * 5);
     changed.truncate(2);
     if !changed.is_empty() {
-        out.push(ContentBlock::text(format!("Up close from the front: {}. Judge each part against the best part beside it.", changed.iter().map(|l| l.1.as_str()).collect::<Vec<_>>().join(", "))));
-        out.push(png(fronts(app, &world, &changed)?)?);
+        let (note, img) = fronts(app, &world, &changed)?;
+        out.push(ContentBlock::text(format!("Up close from the front, and as players on the path see it: {}.{note} Judge each part against the best part beside it, and statues by the view from the path.", changed.iter().map(|l| l.1.as_str()).collect::<Vec<_>>().join(", "))));
+        out.push(png(img)?);
     }
     Ok(out)
 }
 
-/// Landmarks from the side the map says is their front.
-fn fronts(app: &mut App, world: &aib_core::World, l: &[(u8, String, (IVec3, IVec3), usize)]) -> Result<image::RgbaImage> {
+/// Landmarks from the front, and as players on the paths see them, with a note on any they cannot see.
+fn fronts(app: &mut App, world: &aib_core::World, l: &[(u8, String, (IVec3, IVec3), usize)]) -> Result<(String, image::RgbaImage)> {
     let map = app.project()?.map.clone();
-    let shots: Vec<_> = l.iter().map(|(_, n, area, _)| { let side = map.as_ref().and_then(|m| m.items.iter().find(|i| i.name.eq_ignore_ascii_case(n))).and_then(|i| i.facing); (n.clone(), *area, side) }).collect();
-    view::portraits(app, world, &shots)
+    let reg = app.assets.registry.clone();
+    let mut hidden = vec![];
+    let shots: Vec<_> = l
+        .iter()
+        .map(|(_, n, area, _)| {
+            let front = map.as_ref().and_then(|m| m.items.iter().find(|i| i.name.eq_ignore_ascii_case(n))).and_then(|i| i.facing);
+            let path = plain::seen_from(&reg, world, map.as_ref(), *area);
+            if path.is_some_and(|p| !p.1) {
+                hidden.push(format!("\"{n}\""));
+            }
+            view::Portrait { name: n.clone(), area: *area, front, path: path.map(|p| p.0) }
+        })
+        .collect();
+    let note = if hidden.is_empty() { String::new() } else { format!(" Something blocks the view of {} from the paths near it.", hidden.join(", ")) };
+    Ok((note, view::portraits(app, world, &shots)?))
 }
 
 fn png(img: image::RgbaImage) -> Result<ContentBlock> {
@@ -1210,18 +1243,18 @@ fn pictured(app: &mut App, a: RenderArgs) -> Reply {
     }
     if let Some(page) = a.fronts {
         let world = app.project()?.world.clone();
-        let mut all = plain::landmarks(&world, None);
+        let mut all = plain::landmarks(&app.assets.registry, &world, None);
         all.sort_by_key(|l| (l.2.0.z, l.2.0.x));
-        let pages = all.len().div_ceil(4);
+        let pages = all.len().div_ceil(3);
         if all.is_empty() {
             return text("No piece is a landmark of its own. Build each in a piece with its name, or use views.");
         }
         if page == 0 || page > pages {
             bail!("the fronts have {pages} pages");
         }
-        let shown = &all[(page - 1) * 4..(page * 4).min(all.len())];
-        let img = fronts(app, &world, shown)?;
-        return Ok(vec![ContentBlock::text(format!("Fronts, page {page} of {pages}: {}.", shown.iter().map(|l| l.1.as_str()).collect::<Vec<_>>().join(", "))), png(img)?]);
+        let shown = &all[(page - 1) * 3..(page * 3).min(all.len())];
+        let (note, img) = fronts(app, &world, shown)?;
+        return Ok(vec![ContentBlock::text(format!("Fronts, page {page} of {pages}: {}.{note}", shown.iter().map(|l| l.1.as_str()).collect::<Vec<_>>().join(", "))), png(img)?]);
     }
     let views = a.views.filter(|v| !v.is_empty()).unwrap_or_else(|| vec!["iso".into(), "northwest".into()]);
     if views.len() > 6 {

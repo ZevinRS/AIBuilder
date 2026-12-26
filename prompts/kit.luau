@@ -1152,6 +1152,173 @@ function cave(t)
 	return n
 end
 
+-- A huge underground hall: an uneven floor and vault inside whatever rock is there, thinning out at the rim.
+-- Returns floor(x,z) and roof(x,z), which are nil outside it.
+function cavern(t)
+	local o = options("cavern", t, { x = REQUIRED, z = REQUIRED, rx = REQUIRED, rz = REQUIRED, y = REQUIRED, height = REQUIRED, rough = 5, block = "", spikes = 0.012, spike = "", seed = 0, floor = "", cover = 6 })
+	local edge = o.seed * 17.3
+	local function inside(x, z)
+		local a, b = (x - o.x) / o.rx, (z - o.z) / o.rz
+		return sqrt(a * a + b * b) + (perlin(x / 23 + edge, z / 23) - 0.5) * 0.35
+	end
+	local function low(x, z)
+		local e = inside(x, z)
+		if e >= 1 then
+			return nil
+		end
+		local given = type(o.floor) == "function" and o.floor(x, z)
+		if given then
+			return floor(given + 0.5)
+		end
+		return floor(o.y + (perlin(x / 19, z / 19 + edge) - 0.5) * 2 * o.rough + max(0, e - 0.75) ^ 2 * o.height * 4)
+	end
+	local function high(x, z)
+		local e = inside(x, z)
+		if e >= 1 then
+			return nil
+		end
+		local top = floor(o.y + o.height * sqrt(max(0, 1 - e * e)) + (perlin(x / 13 + 40, z / 13 + edge) - 0.5) * 2 * o.rough)
+		-- Never through the surface above.
+		local sky = ground(x, z)
+		return sky and min(top, sky - o.cover) or top
+	end
+	local cut = {}
+	for x = floor(o.x - o.rx * 1.2), ceil(o.x + o.rx * 1.2) do
+		for z = floor(o.z - o.rz * 1.2), ceil(o.z + o.rz * 1.2) do
+			local a, b = low(x, z), high(x, z)
+			if a and b and b > a + 2 then
+				table.insert(cut, { x, z, a, b })
+			end
+		end
+	end
+	for _, c in cut do
+		fill(c[1], c[3] + 1, c[2], c[1], c[4], c[2], "air")
+		if o.block then
+			fill(c[1], c[3] - 2, c[2], c[1], c[3], c[2], o.block, { only = "!air,water,lava" })
+		end
+	end
+	for _, c in cut do
+		local room = c[4] - c[3]
+		if room > 14 and rand(c[1], 0, c[2], o.seed + 5) < o.spikes then
+			local long = floor(room * (0.12 + 0.25 * rand(c[2], 1, c[1], o.seed + 6)))
+			local block = o.spike or o.block or get(c[1], c[4] + 1, c[2])
+			if block ~= "air" then
+				local r = max(1.3, long / 4.5)
+				for dx = -ceil(r), ceil(r) do
+					for dz = -ceil(r), ceil(r) do
+						local d = sqrt(dx * dx + dz * dz) / r
+						local b = high(c[1] + dx, c[2] + dz)
+						if d < 1 and b then
+							local tip = floor(c[4] - long * (1 - d) ^ 1.4 * (0.8 + 0.2 * rand(c[1] + dx, 2, c[2] + dz)))
+							if b >= tip then
+								fill(c[1] + dx, tip, c[2] + dz, c[1] + dx, b, c[2] + dz, block, { only = "air" })
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return low, high
+end
+
+-- Unseen lights over the floor of a cave or hall, so it can be seen without a lamp every few steps.
+-- Runs again safely after more building.
+function light_cave(t)
+	local o = options("light_cave", t, { x1 = REQUIRED, z1 = REQUIRED, x2 = REQUIRED, z2 = REQUIRED, y1 = REQUIRED, y2 = REQUIRED, gap = 9, level = 11, above = 4 })
+	box(o)
+	local n = 0
+	for x = o.x1, o.x2, o.gap do
+		for z = o.z1, o.z2, o.gap do
+			local open = 0
+			for y = o.y1, o.y2 do
+				if get(x, y, z) == "air" then
+					open += 1
+					if open == o.above then
+						set(x, y, z, "light[level=" .. o.level .. "]")
+						n += 1
+					end
+				else
+					open = 0
+				end
+			end
+		end
+	end
+	return n
+end
+
+-- A classical column with a stepped base, fluted shaft and spreading capital. y is the first block of the base.
+function column(t)
+	local o = options("column", t, { x = REQUIRED, y = REQUIRED, z = REQUIRED, height = REQUIRED, r = 1.5, block = "quartz_block", trim = "", broken = false, seed = 0 })
+	local f = family(type(o.block) == "string" and o.block or "quartz_block")
+	local pillar = type(o.block) == "string" and string.gsub(o.block, "_block$", "") .. "_pillar"
+	local shaft = pillar and (exists(pillar) and pillar or f.full) or o.block
+	local trim = o.trim and family(o.trim).full or f.full
+	local w = ceil(o.r)
+	local top = o.y + o.height - 1
+	fill(o.x - w, o.y, o.z - w, o.x + w, o.y, o.z + w, trim)
+	place(shape.cylinder(o.x, o.y + 1, o.z, o.r + 0.4, 1), trim)
+	for dx = -w, w do
+		for dz = -w, w do
+			local d = sqrt(dx * dx + dz * dz)
+			if d <= o.r + 0.2 then
+				-- Grooves: every other block of the rim stands back.
+				local groove = o.r >= 2.4 and d > o.r - 0.8 and (dx + dz) % 2 == 1
+				local stop = top - 2
+				if o.broken then
+					stop = o.y + 2 + floor((o.height - 5) * (0.35 + 0.45 * perlin((o.x + dx) / 2.3 + o.seed, (o.z + dz) / 2.3)))
+				end
+				if not groove then
+					fill(o.x + dx, o.y + 2, o.z + dz, o.x + dx, stop, o.z + dz, shaft)
+				end
+			end
+		end
+	end
+	if not o.broken then
+		place(shape.cylinder(o.x, top - 1, o.z, o.r + 0.5, 1), trim)
+		fill(o.x - w - 1, top, o.z - w - 1, o.x + w + 1, top, o.z + w + 1, trim)
+	end
+end
+
+-- A hanging chain of big links between two points. size is the length of a link.
+function chain(t)
+	local o = options("chain", t, { from = REQUIRED, to = REQUIRED, sag = "", block = "polished_blackstone", size = 8 })
+	local a, b = o.from, o.to
+	local long = sqrt((b[1] - a[1]) ^ 2 + (b[2] - a[2]) ^ 2 + (b[3] - a[3]) ^ 2)
+	local sag = o.sag or long * 0.12
+	local function at_(u)
+		return a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u - sag * 4 * u * (1 - u), a[3] + (b[3] - a[3]) * u
+	end
+	local n = max(1, floor(long * 1.03 / max(2, o.size * 0.74) + 0.5))
+	local half = o.size / 2
+	for i = 0, n - 1 do
+		local u = (i + 0.5) / n
+		local x, y, z = at_(u)
+		local x1, y1, z1 = at_(max(0, u - 0.02))
+		local x2, y2, z2 = at_(min(1, u + 0.02))
+		local dx, dy, dz = x2 - x1, y2 - y1, z2 - z1
+		local l = sqrt(dx * dx + dy * dy + dz * dz)
+		dx, dy, dz = dx / l, dy / l, dz / l
+		-- Across the chain: level for one link, upright for the next.
+		local f = sqrt(dx * dx + dz * dz)
+		local sx, sy, sz = 1, 0, 0
+		if f > 0.05 then
+			sx, sy, sz = -dz / f, 0, dx / f
+		end
+		if i % 2 == 1 then
+			sx, sy, sz = dy * sz - dz * sy, dz * sx - dx * sz, dx * sy - dy * sx
+		end
+		local points = {}
+		local wide = max(1, o.size * 0.29)
+		for k = 0, 24 do
+			local w = k / 24 * 2 * math.pi
+			local c, s = math.cos(w) * half, math.sin(w) * wide
+			table.insert(points, { x + dx * c + sx * s, y + dy * c + sy * s, z + dz * c + sz * s })
+		end
+		place(shape.curve(points, max(0.5, o.size * 0.07)), o.block)
+	end
+end
+
 -- Spots for trees, rocks and plants: spaced apart, in clusters, on suitable ground.
 function scatter(t)
 	local o = options("scatter", t, {
@@ -1260,7 +1427,7 @@ function on_map(name, x, z, margin)
 		end
 	end
 	local p = t.points or {}
-	if t.kind == "path" or t.kind == "clear" then
+	if t.kind == "path" or t.kind == "clear" or (t.kind == "water" and t.width) then
 		for i = 1, #p - 1 do
 			if near(line(p[i], p[i + 1]) - (t.width or 3) / 2) then
 				return true

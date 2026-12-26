@@ -6,6 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 const SOLID: u8 = 1;
 /// Counts as a ceiling. Leaves do not, or every tree would be a room.
 const COVER: u8 = 2;
+const FLUID: u8 = 4;
 /// How far a wall can be from a spot that still counts as indoors.
 const REACH: i32 = 24;
 /// Smaller patches are table tops and ledges.
@@ -152,7 +153,9 @@ pub fn find(reg: &Registry, world: &World, area: Option<(IVec3, IVec3)>) -> (Vec
             }
             let state = s.get(i);
             g.cells[((p.y * size.z + p.z) * size.x + p.x) as usize] = *kinds.entry(state).or_insert_with(|| {
-                if !reg.states[state.0 as usize].blocks_motion {
+                if reg.block(state).is("LiquidBlock") {
+                    FLUID
+                } else if !reg.states[state.0 as usize].blocks_motion {
                     0
                 } else if reg.block(state).is("LeavesBlock") {
                     SOLID
@@ -162,7 +165,7 @@ pub fn find(reg: &Registry, world: &World, area: Option<(IVec3, IVec3)>) -> (Vec
             });
         }
     }
-    let stands = |p: IVec3| !g.solid(p) && !g.solid(p + IVec3::Y) && g.solid(p - IVec3::Y) && g.indoors(p);
+    let stands = |p: IVec3| g.at(p) & (SOLID | FLUID) == 0 && !g.solid(p + IVec3::Y) && g.solid(p - IVec3::Y) && g.indoors(p);
     let mut seen = FxHashSet::default();
     let mut floors = vec![];
     for p in aib_core::world::iter_box(lo + IVec3::Y, hi) {
@@ -176,7 +179,7 @@ pub fn find(reg: &Registry, world: &World, area: Option<(IVec3, IVec3)>) -> (Vec
             floors.push(Floor { y: p.y, lo, hi, room: cells.len(), eye: g.eye(&cells), cells });
         }
     }
-    let gap = |p: IVec3| (0..3).all(|d| !g.solid(p - IVec3::Y * d)) && g.indoors(p);
+    let gap = |p: IVec3| (0..3).all(|d| g.at(p - IVec3::Y * d) & (SOLID | FLUID) == 0) && g.indoors(p);
     let mut seen = FxHashSet::default();
     let mut openings = vec![];
     for f in &floors {

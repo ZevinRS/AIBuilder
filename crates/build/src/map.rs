@@ -52,7 +52,7 @@ pub struct Item {
     /// [x, z] blocks across, around each centre.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[i32; 2]>,
-    /// Or points, [[x, z], ...]: a route `width` wide for paths and clear lines of sight, an outline for the rest.
+    /// Or points, [[x, z], ...]: a route `width` wide for paths, clear lines of sight and rivers (water with a `width`), an outline for the rest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<[i32; 2]>,
     /// Blocks wide, for routes; 3 by default.
@@ -146,7 +146,7 @@ impl Item {
             });
         }
         let l: Vec<Vec2> = self.points.iter().map(|p| v(*p)).collect();
-        if matches!(self.kind, What::Path | What::Clear) && !l.is_empty() {
+        if (matches!(self.kind, What::Path | What::Clear) || self.kind == What::Water && self.width.is_some()) && !l.is_empty() {
             out.push(Form::Route(l, self.width.unwrap_or(3.0)));
         } else if l.len() > 2 {
             out.push(Form::Outline(l));

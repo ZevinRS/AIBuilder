@@ -238,7 +238,7 @@ fn kit_plants_and_cloth_build() {
 fn kit_mistakes_are_explained() {
     need_data!();
     let fails = |code: &str| exec(code).err().unwrap();
-    assert_eq!(fails("\ntree{x=0,y=0}"), "line 2: tree needs z");
+    assert_eq!(fails("\ntree{x=0,y=0}"), "line 2: tree needs z\nThat line: tree{x=0,y=0}");
     assert!(fails("spire{x=0,y=0,z=0,r=3,block='oak',hieght=4}").contains("no option \"hieght\""));
     assert!(fails("curved_roof{x1=0,x2=4,z1=0,z2=4,y=0,block='okay'}").contains("unknown block or material \"okay\""));
 }
@@ -482,4 +482,26 @@ fn supports_meet_what_they_hold_and_ground_blends() {
     assert!((9..=11).contains(&top(&done, 9)) && (9..=12).contains(&top(&done, -9)), "{} {}", top(&done, 9), top(&done, -9));
     let reg = REG.as_ref().unwrap();
     assert_eq!((reg.block(done.get(IVec3::new(12, top(&done, 12), 0))).short(), reg.block(done.get(IVec3::new(-12, top(&done, -12), 0))).short()), ("sand", "grass_block"));
+}
+
+/// Rock meeting rock is a foundation or a mountain, while a statue through a wall is a slip.
+/// Rivers can be routes, and a hidden function or a bad argument is named in the error.
+#[test]
+fn caves_parts_and_clear_errors() {
+    let reg = REG.as_ref().unwrap();
+    let kit = Setup { kit: KIT.into(), ..Default::default() };
+    let go = |w: &World, code: &str| run(reg, w, &kit, code, true, Duration::from_secs(20));
+    let hill = go(&World::default(), "fill(-40,0,-40,40,60,40,'stone')").unwrap().world;
+    let o = go(&hill, "local low,high=cavern{x=0,z=0,rx=30,rz=26,y=12,height=30} print(low(0,0), high(0,0), low(60,0)) light_cave{x1=-30,z1=-30,x2=30,z2=30,y1=1,y2=58} print(ground(0,0))").unwrap();
+    assert!(o.output.contains("nil"), "{}", o.output);
+    assert!(o.world.sections().any(|(_, s)| (0..4096).any(|i| reg.block(s.get(i)).short() == "light")));
+    assert_eq!(reg.block(o.world.get(IVec3::new(0, 58, 0))).short(), "stone");
+    assert!(go(&World::default(), "column{x=0,y=0,z=0,height=12} column{x=9,y=0,z=0,height=12,r=2.5,broken=true} chain{from={0,20,9},to={30,20,9}}").unwrap().placed > 200);
+    let lava = go(&World::default(), "fill(0,0,0,20,12,20,'smooth_basalt')").unwrap().world;
+    assert!(go(&lava, "place(shape.sphere(10,12,10,4),'deepslate')").unwrap().cuts.is_empty());
+    let fail = |code: &str| format!("{:#}", go(&World::default(), code).err().unwrap());
+    let e = fail("local rock = 'stone'\nrock{x=0,y=0,z=0,r=3}");
+    assert!(e.contains("hide the built-in functions") && e.contains("That line: rock{"), "{e}");
+    let e = fail("local a = 1\nset(0,0,0,'stone','')");
+    assert!(e.contains("That line: set(0,0,0") && !e.contains("hide the built-in"), "{e}");
 }

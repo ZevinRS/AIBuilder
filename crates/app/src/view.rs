@@ -210,22 +210,55 @@ pub fn interior(app: &mut App, floors: &[crate::inside::Floor]) -> Result<RgbaIm
     Ok(out)
 }
 
-/// Large close views of landmarks from the front, two to a row.
-pub fn portraits(app: &mut App, world: &World, l: &[(String, (IVec3, IVec3), Option<aib_build::plan::Side>)]) -> Result<RgbaImage> {
-    let (w, h) = (800, 640);
-    let columns = (l.len() as u32).clamp(1, 2);
-    let mut out = RgbaImage::new(w * columns, h * (l.len() as u32).div_ceil(columns).max(1));
+/// A picture, taken again with full light when it comes out too dark to judge, and a note on that.
+fn lit(app: &App, cam: &Camera, w: u32, h: u32) -> Result<(RgbaImage, &'static str)> {
+    let gpu = app.gpu.as_ref().unwrap().lock().unwrap();
+    let img = gpu.render_lit(cam, w, h, SKY, app.fullbright)?;
+    let dark = img.pixels().step_by(7).filter(|p| p.0[..3].iter().all(|c| *c < 26)).count() * 7;
+    if app.fullbright || dark * 4 < (w * h) as usize * 3 {
+        return Ok((img, ""));
+    }
+    Ok((gpu.render_lit(cam, w, h, SKY, true)?, " (very dark; shown fully lit)"))
+}
+
+/// A landmark to picture: its name, bounds, front, and where someone on a path stands to see it.
+pub struct Portrait {
+    pub name: String,
+    pub area: (IVec3, IVec3),
+    pub front: Option<aib_build::plan::Side>,
+    pub path: Option<Vec3>,
+}
+
+/// One landmark to a row: by itself from the front, then in place from where players see it.
+pub fn portraits(app: &mut App, world: &World, l: &[Portrait]) -> Result<RgbaImage> {
+    let (w, h) = (760, 580);
+    let mut out = RgbaImage::new(w * 2, h * l.len() as u32);
     let font = Font::new(app)?;
     let mut shots = vec![];
-    for (i, (name, area, side)) in l.iter().enumerate() {
+    app.show(world)?;
+    let bounds = world.bounds().context("there is nothing to show")?;
+    for (i, p) in l.iter().enumerate() {
+        let Some(eye) = p.path else { continue };
+        let (a, b) = (p.area.0.as_vec3(), p.area.1.as_vec3() + 1.0);
+        // Players look up at tall things, but not at their tips from close by.
+        let mut target = (a + b) / 2.0;
+        target.y = target.y.min(eye.y + (target - eye).with_y(0.0).length() * 0.6);
+        let cam = Camera { eye, target, up: Vec3::Y, projection: aib_render::camera::Projection::Perspective { fov: 70.0 } };
+        let mut img = lit(app, &cam, w, h)?;
+        font.draw(&mut img.0, 6, 6, &format!("{} from the path{}", p.name, img.1), 2);
+        let y = i as u32 * h;
+        image::imageops::replace(&mut out, &img.0, w as i64, y as i64);
+        shots.push(Shot { x: w, y, w, h, matrix: cam.matrix(w as f32 / h as f32), world: world.clone(), bounds });
+    }
+    for (i, Portrait { name, area, front: side, .. }) in l.iter().enumerate() {
         // Without what stands around it, which could hide it.
         let shown = clip(world, area.0 - IVec3::new(4, 1, 4), area.1 + IVec3::splat(4));
         let bounds = shown.bounds().context("there is nothing to show")?;
         app.show(&shown)?;
         let cam = crate::plain::portrait(*area, *side, w as f32 / h as f32);
-        let mut img = app.gpu.as_ref().unwrap().lock().unwrap().render_lit(&cam, w, h, SKY, app.fullbright)?;
-        font.draw(&mut img, 6, 6, name, 2);
-        let (x, y) = (i as u32 % columns * w, i as u32 / columns * h);
+        let (mut img, dark) = lit(app, &cam, w, h)?;
+        font.draw(&mut img, 6, 6, &format!("{name}{dark}"), 2);
+        let (x, y) = (0, i as u32 * h);
         image::imageops::replace(&mut out, &img, x as i64, y as i64);
         shots.push(Shot { x, y, w, h, matrix: cam.matrix(w as f32 / h as f32), world: shown, bounds });
     }
@@ -277,7 +310,7 @@ pub fn closeups(app: &mut App, world: &World, spots: &[crate::checks::Spot]) -> 
     for (i, s) in spots.iter().enumerate() {
         let (a, b) = (s.area.0.as_vec3(), s.area.1.as_vec3() + 1.0);
         let cam = Camera { eye: s.eye, target: (a + b) / 2.0, up: Vec3::Y, projection: aib_render::camera::Projection::Perspective { fov: 65.0 } };
-        let mut img = app.gpu.as_ref().unwrap().lock().unwrap().render_lit(&cam, w, h, SKY, app.fullbright)?;
+        let (mut img, dark) = lit(app, &cam, w, h)?;
         let matrix = cam.matrix(w as f32 / h as f32);
         for (p, q) in edges(&s.marks) {
             if let (Some(p), Some(q)) = (project(matrix, p.as_vec3(), w, h), project(matrix, q.as_vec3(), w, h)) {
@@ -287,7 +320,7 @@ pub fn closeups(app: &mut App, world: &World, spots: &[crate::checks::Spot]) -> 
         let p = s.marks.first().unwrap_or(&s.area).0;
         // Several slips in one picture get a line each.
         for (n, t) in s.text.split("; ").enumerate() {
-            let t = if n == 0 { format!("{t} at {}, {}, {}", p.x, p.y, p.z) } else { t.to_string() };
+            let t = if n == 0 { format!("{t} at {}, {}, {}{dark}", p.x, p.y, p.z) } else { t.to_string() };
             font.draw(&mut img, 6, 6 + n as i32 * 11, &t, 1);
         }
         let (x, y) = (i as u32 % columns * w, i as u32 / columns * h);

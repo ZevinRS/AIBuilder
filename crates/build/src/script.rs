@@ -812,6 +812,7 @@ fn execute(ctx: &Shared, kit: &str, functions: &Functions, code: &str, limit: Du
     api(&lua, ctx).map_err(|e| anyhow::anyhow!("{e}"))?;
     let fixed = lua.globals().pairs::<Value, Value>().filter_map(|p| p.ok()?.0.as_string()?.to_str().ok().map(|s| s.to_string())).collect();
     lua.load(kit).set_name("=kit").exec().map_err(|e| anyhow::anyhow!("kit.luau has a mistake: {}", clean(&e.to_string())))?;
+    let known: Vec<String> = lua.globals().pairs::<Value, Value>().filter_map(|p| { let (k, v) = p.ok()?; v.is_function().then(|| k.as_string()?.to_str().ok().map(|s| s.to_string()))? }).collect();
     let start = Instant::now();
     lua.set_interrupt(move |_| if start.elapsed() > limit { Err(mlua::Error::runtime(format!("stopped after {} seconds; use fill and shapes instead of looping over single blocks", limit.as_secs()))) } else { Ok(VmState::Continue) });
     library::load(&lua, functions, &fixed, |f| {
@@ -821,7 +822,17 @@ fn execute(ctx: &Shared, kit: &str, functions: &Functions, code: &str, limit: Du
     lua.sandbox(true).map_err(|e| anyhow::anyhow!("{e}"))?;
     if let Err(e) = lua.load(code).set_name("=script").exec() {
         let output = std::mem::take(&mut ctx.borrow_mut().output);
-        let msg = clean(&e.to_string());
+        let mut msg = clean(&e.to_string());
+        let line = msg.split_once("script:").or_else(|| msg.split_once("line ")).and_then(|(_, r)| r.split(|c: char| !c.is_ascii_digit()).next()?.parse::<usize>().ok());
+        if let Some(l) = line.and_then(|n| code.lines().nth(n.checked_sub(1)?)) {
+            let l: String = l.trim().chars().take(200).collect();
+            msg += &format!("\nThat line: {l}");
+        }
+        // A local such as `rock` hides the function of that name, and the error does not say so.
+        let hidden: Vec<&String> = known.iter().filter(|n| code.lines().any(|l| l.split(';').flat_map(|l| l.split("local ").skip(1)).any(|d| !d.starts_with("function") && d.split('=').next().unwrap_or("").split(',').any(|v| v.trim() == n.as_str())))).collect();
+        if msg.contains("attempt to call") && !hidden.is_empty() {
+            msg += &format!("\nThe script has variables named {}, which hide the built-in functions of the same name. Rename them.", hidden.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
+        }
         anyhow::bail!("{msg}{}", if output.is_empty() { String::new() } else { format!("\n\nPrinted before the error:\n{output}") });
     }
     Ok(())

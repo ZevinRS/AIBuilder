@@ -24,6 +24,11 @@ pub fn terrain(name: &str) -> bool {
 }
 
 /// The material a block is made of: cracked stone bricks and stone brick stairs are the same.
+/// Rock that also makes up land in darker places. Buildings use it too, so these only count as
+/// land where they meet each other or lie inside a mass.
+pub fn rock(name: &str) -> bool {
+    terrain(name) || matches!(name, "blackstone" | "basalt" | "smooth_basalt" | "cobbled_deepslate" | "netherrack" | "magma_block" | "soul_sand" | "soul_soil" | "end_stone" | "dripstone_block" | "obsidian" | "crimson_nylium" | "warped_nylium" | "cobblestone" | "mossy_cobblestone")
+}
 fn material(name: &str) -> String {
     let mut n = name;
     for p in ["waxed_", "infested_", "stripped_", "cracked_", "mossy_", "chiseled_", "smooth_", "polished_", "cut_"] {
@@ -58,7 +63,8 @@ pub fn find(reg: &Registry, was: &World, now: &World, any_size: bool) -> Vec<Cut
                 if names.0.ends_with("stained_glass") && [IVec3::X, IVec3::Z].iter().all(|d| was.get(at + *d) == old && was.get(at - *d) == old) {
                     return None;
                 }
-                (firm(reg, old) && !terrain(names.0) && material(names.0) != material(names.1)).then_some((at, Cut { at, old, new }))
+                let land = terrain(names.0) || rock(names.0) && (rock(names.1) || [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z].iter().filter(|d| rock(reg.block(was.get(at + **d)).short())).count() >= 5);
+                (firm(reg, old) && !land && material(names.0) != material(names.1)).then_some((at, Cut { at, old, new }))
             })
         })
         .collect();

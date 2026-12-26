@@ -448,6 +448,10 @@ fn short_support(reg: &Registry, world: &World, p: IVec3) -> Option<String> {
         let wide = if k <= 6 { 2 } else { 0 };
         iter_box(q - IVec3::new(wide, 0, wide), q + IVec3::new(wide, 0, wide)).map(|q| world.get(q)).find(|s| holds(*s)).map(|s| (k, s))
     })?;
+    // Spikes of natural rock point at the rock above them.
+    if aib_build::cuts::rock(reg.block(s).short()) && aib_build::cuts::rock(reg.block(over).short()) {
+        return None;
+    }
     Some(format!("{} support ending {gap} short of {}", reg.block(s).short(), reg.block(over).short()))
 }
 
@@ -472,6 +476,10 @@ fn short_post(parts: &mut Parts, world: &World, p: IVec3) -> Option<String> {
     } else {
         return None;
     };
+    // The branches of a tree.
+    if log && reg.block(over).id == b.id {
+        return None;
+    }
     Some(format!("{} post ending short of {}", b.short(), reg.block(over).short()))
 }
 

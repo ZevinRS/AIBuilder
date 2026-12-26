@@ -91,6 +91,14 @@ pub fn find(reg: &Registry, world: &World, before: Option<&World>) -> Vec<Plain>
                     *counts.entry(reg.info(cells[&(y, a)]).block).or_default() += 1;
                 }
                 let (id, n) = counts.into_iter().max_by_key(|c| (c.1, c.0)).unwrap();
+                // A roof hangs over its lowest edge, while a staircase starts from a floor.
+                if kind == 2 {
+                    let feet = (a1..=a2).filter(|a| { let along = (depth - y1) * (d.x + d.z); let p = if d.x != 0 { IVec3::new(along, y1, *a) } else { IVec3::new(*a, y1, along) }; (1..=3).any(|h| reg.info(world.get(p + d - IVec3::Y * h)).blocks_motion) }).count();
+                    if feet as i32 * 2 > wide {
+                        cells.retain(|(y, a), _| !(y1..=y2).contains(y) || !(a1..=a2).contains(a));
+                        continue;
+                    }
+                }
                 let one = n as f32 >= 0.75 * (tall * wide) as f32;
                 if tall.min(wide) < if one { ONE } else { MANY } {
                     // The rest is smaller still.
@@ -192,12 +200,14 @@ pub fn spots(world: &World, l: &[Plain]) -> Vec<Spot> {
 
 /// Pieces that are one thing each, rather than ground or scattered scenery, with their bounds
 /// and how many of their blocks an edit changed.
-pub fn landmarks(world: &World, before: Option<&World>) -> Vec<(u8, String, Area, usize)> {
+pub fn landmarks(reg: &Registry, world: &World, before: Option<&World>) -> Vec<(u8, String, Area, usize)> {
     let names: Vec<String> = world.piece_names().map(String::from).collect();
     let touched: FxHashSet<u8> = match before {
         None => (0..names.len() as u8).collect(),
         Some(b) => world.changed_sections(b).into_iter().filter_map(|k| world.section(k)).flat_map(|s| s.only_piece().map_or_else(|| (0..4096).map(|i| s.piece(i)).collect::<FxHashSet<u8>>(), |p| std::iter::once(p).collect())).collect(),
     };
+    let land: Vec<bool> = (0..reg.states.len() as u16).map(StateId).map(|s| aib_build::cuts::terrain(reg.block(s).short())).collect();
+    let mut soil: FxHashMap<u8, usize> = FxHashMap::default();
     let mut spans: FxHashMap<u8, (IVec3, IVec3, usize, usize)> = FxHashMap::default();
     for (k, sec) in world.sections() {
         if sec.only_piece().is_some_and(|p| p == 0 || !touched.contains(&p)) {
@@ -208,6 +218,7 @@ pub fn landmarks(world: &World, before: Option<&World>) -> Vec<(u8, String, Area
             if id == 0 || !touched.contains(&id) {
                 continue;
             }
+            *soil.entry(id).or_default() += usize::from(land[sec.get(i).0 as usize]);
             let p = k * 16 + local_pos(i);
             let s = spans.entry(id).or_insert((p, p, 0, 0));
             *s = (s.0.min(p), s.1.max(p), s.2 + 1, s.3 + usize::from(before.is_none_or(|b| b.get(p) != sec.get(i))));
@@ -215,10 +226,10 @@ pub fn landmarks(world: &World, before: Option<&World>) -> Vec<(u8, String, Area
     }
     let mut out: Vec<_> = spans
         .into_iter()
-        .filter(|(_, (lo, hi, n, new))| {
+        .filter(|(id, (lo, hi, n, new))| {
             let size = *hi - *lo + 1;
             let across = size.x.max(size.z);
-            *n >= 300 && *new >= 150 && size.y >= 6 && (7..=90).contains(&across)
+            *n >= 300 && *new >= 150 && size.y >= 6 && ((7..=90).contains(&across) || across <= 200 && soil[id] * 10 < *n * 6)
         })
         .map(|(id, (lo, hi, _, new))| (id, names[id as usize].clone(), (lo, hi), new))
         .collect();
@@ -237,6 +248,56 @@ pub fn portrait(area: Area, front: Option<aib_build::plan::Side>, aspect: f32) -
     };
     let (a, b) = (area.0.as_vec3(), area.1.as_vec3() + 1.0);
     Camera::orbit(a, b, yaw + 18.0, 10.0, false, aspect)
+}
+
+/// Where someone on a path, or on the ground around it if there are none, sees a landmark best
+/// from the distance it is made to be seen from. The flag tells whether any of it is in sight.
+pub fn seen_from(reg: &Registry, world: &World, map: Option<&aib_build::map::Map>, area: Area) -> Option<(Vec3, bool)> {
+    use aib_build::map::What;
+    use glam::Vec2;
+    let (lo, hi) = (area.0.as_vec3(), area.1.as_vec3() + 1.0);
+    let (m, size) = ((lo + hi) / 2.0, hi - lo);
+    let flat = Vec2::new(m.x, m.z);
+    let ideal = size.x.max(size.z).max(size.y) * 0.8 + 4.0;
+    let off = |p: Vec2| (Vec2::new(lo.x, lo.z) - p).max(p - Vec2::new(hi.x, hi.z)).max(Vec2::ZERO).length();
+    let mut spots: Vec<(Vec2, Option<i32>)> = vec![];
+    for i in map.iter().flat_map(|m| &m.items).filter(|i| i.kind == What::Path) {
+        for s in i.points.windows(2) {
+            let (a, b) = (Vec2::new(s[0][0] as f32, s[0][1] as f32), Vec2::new(s[1][0] as f32, s[1][1] as f32));
+            let n = (a.distance(b) / 3.0).ceil().max(1.0) as i32;
+            spots.extend((0..=n).map(|k| (a.lerp(b, k as f32 / n as f32), i.y)));
+        }
+    }
+    spots.retain(|(p, _)| (2.0..ideal * 2.5 + 20.0).contains(&off(*p)));
+    if spots.is_empty() {
+        for (turn, far) in (0..24).flat_map(|t| [0.6, 1.0, 1.5].map(|f| (t as f32 * 15.0, f))) {
+            let r = Vec2::new(size.x, size.z).length() / 2.0 + ideal * far;
+            spots.push((flat + Vec2::from_angle(turn.to_radians()) * r, None));
+        }
+    }
+    let solid = |p: IVec3| reg.info(world.get(p)).blocks_motion;
+    let wet = |p: IVec3| reg.block(world.get(p)).is("LiquidBlock");
+    let seen: Vec<Vec3> = [0.25, 0.5, 0.75].into_iter().flat_map(|x| [0.35, 0.6, 0.9].map(|y| Vec3::new(lo.x + size.x * x, lo.y + size.y * y, m.z))).collect();
+    let mut best: Option<(f32, Vec3, bool)> = None;
+    for (p, y) in spots {
+        let (x, z) = (p.x.round() as i32, p.y.round() as i32);
+        let near = y.unwrap_or(area.0.y);
+        let Some(feet) = (0..70).flat_map(|d| [near + d, near - d]).find(|y| { let q = IVec3::new(x, *y, z); solid(q - IVec3::Y) && !solid(q) && !solid(q + IVec3::Y) && !wet(q) }) else { continue };
+        let eye = Vec3::new(x as f32 + 0.5, feet as f32 + 1.62, z as f32 + 0.5);
+        let clear = seen
+            .iter()
+            .filter(|t| {
+                let way = **t - eye;
+                let step = way.normalize_or_zero() * 0.5;
+                (1..(way.length() * 2.0) as i32).map(|n| eye + step * n as f32).take_while(|q| q.cmplt(lo).any() || q.cmpgt(hi).any()).all(|q| !solid(q.floor().as_ivec3()))
+            })
+            .count();
+        let score = clear as f32 / 4.0 - ((off(p) + 2.0) / (ideal + 2.0)).ln().abs();
+        if best.is_none_or(|b| score > b.0) {
+            best = Some((score, eye, clear > 0));
+        }
+    }
+    best.map(|b| (b.1, b.2))
 }
 
 #[cfg(test)]
@@ -259,6 +320,14 @@ mod tests {
         assert!(!find(&reg, &w, None).iter().any(|p| p.out == IVec3::Z), "{:?}", text(&w));
         // Land is meant to be land, and only new work counts after an edit.
         assert!(text(&go("fill(0,0,0,30,30,30,'stone')")).is_empty());
+        assert!(text(&go("fill(-5,0,-5,20,0,30,'oak_planks') for i=0,11 do fill(0,i+1,10+i,14,i+1,10+i,'stone_brick_stairs[facing=south]') end")).iter().all(|t| !t.starts_with("roof")));
+        // Someone on the path sees the tower, unless a wall is in the way.
+        let map: aib_build::map::Map = rmcp::serde_json::from_str(r#"{"items":[{"name":"road","kind":"path","points":[[-30,40],[30,40]]}]}"#).unwrap();
+        let area = (IVec3::new(-5, 1, -5), IVec3::new(5, 20, 5));
+        let yard = "fill(-40,0,-40,40,0,50,'grass_block') fill(-5,1,-5,5,20,5,'bricks')";
+        let (eye, seen) = seen_from(&reg, &go(yard), Some(&map), area).unwrap();
+        assert!(seen && eye.z == 40.5 && (eye.y - 2.62).abs() < 0.01, "{eye}");
+        assert!(!seen_from(&reg, &go(&format!("{yard} fill(-40,1,30,40,40,30,'stone')")), Some(&map), area).unwrap().1);
         let old = go(hall);
         assert!(find(&reg, &old, Some(&old)).is_empty());
     }
