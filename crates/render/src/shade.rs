@@ -50,6 +50,15 @@ impl Look {
         Look { studio, sun, glow: 1.0, lamps: 1.0, water: Water::Reflections, clouds: 1.0, haze: 1.0, bloom: 1.0, brightness: 1.0, color: 1.0 }
     }
 
+    fn light_height(&self) -> f32 {
+        if self.sun[1] < 0.0 { (-self.sun[1]).max(20.0) } else { self.sun[1].max(2.0) }
+    }
+
+    /// Towards the sun, or the moon at night.
+    pub fn light_from(&self) -> Vec3 {
+        Camera::back(self.sun[0], self.light_height())
+    }
+
     /// The parts that change how light spreads, which is slow to work out again.
     pub(crate) fn lighting(&self) -> Look {
         Look { lamps: self.lamps, ..Look::new(self.studio, self.sun) }
@@ -100,6 +109,8 @@ pub struct Shader {
     pub(crate) sun: wgpu::RenderPipeline,
     pub(crate) tint: wgpu::RenderPipeline,
     light: wgpu::ComputePipeline,
+    mover: wgpu::RenderPipeline,
+    pub(crate) mover_sun: wgpu::RenderPipeline,
     finish: Finish,
     shadow: [wgpu::TextureView; 2],
     pub(crate) scene: Option<Scene>,
@@ -230,7 +241,7 @@ impl Finish {
 impl Shader {
     fn new(r: &Renderer) -> Shader {
         let d = &r.device;
-        let scene = module(d, &[include_str!("slot.wgsl"), include_str!("texel.wgsl"), include_str!("shade_scene.wgsl")]);
+        let scene = module(d, &[include_str!("slot.wgsl"), include_str!("texel.wgsl"), include_str!("shade_scene.wgsl"), include_str!("mover.wgsl"), include_str!("mover_scene.wgsl")]);
         let light = light_module(d);
         let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&r.layout)], immediate_size: 0 });
         let plain = |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
@@ -238,18 +249,20 @@ impl Shader {
         let multiply = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Dst, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add };
         let untouched = [Some(wgpu::ColorTargetState { format: COLOR, blend: None, write_mask: wgpu::ColorWrites::empty() })];
         let tinted = [Some(wgpu::ColorTargetState { format: COLOR, blend: Some(wgpu::BlendState { color: multiply, alpha: multiply }), write_mask: wgpu::ColorWrites::ALL })];
-        let draw = |vs, fs, cull, compare, write, targets: &[Option<wgpu::ColorTargetState>]| {
+        let both = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&r.layout), Some(&r.movers.layout)], immediate_size: 0 });
+        let sections = [
+            Some(wgpu::VertexBufferLayout { array_stride: size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Uint16x4, 1 => Unorm16x2, 2 => Unorm8x4, 3 => Unorm8x4] }),
+            Some(wgpu::VertexBufferLayout { array_stride: 12, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![4 => Sint32x3] }),
+        ];
+        let make = |vs, fs, cull, compare, write, targets: &[Option<wgpu::ColorTargetState>], moving: bool| {
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: None,
-                layout: Some(&layout),
+                layout: Some(if moving { &both } else { &layout }),
                 vertex: wgpu::VertexState {
                     module: &scene,
                     entry_point: Some(vs),
                     compilation_options: Default::default(),
-                    buffers: &[
-                        Some(wgpu::VertexBufferLayout { array_stride: size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Uint16x4, 1 => Unorm16x2, 2 => Unorm8x4, 3 => Unorm8x4] }),
-                        Some(wgpu::VertexBufferLayout { array_stride: 12, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![4 => Sint32x3] }),
-                    ],
+                    buffers: if moving { &crate::movers::BUFFERS } else { &sections },
                 },
                 primitive: wgpu::PrimitiveState { cull_mode: cull, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(write), depth_compare: Some(compare), stencil: Default::default(), bias: Default::default() }),
@@ -259,6 +272,7 @@ impl Shader {
                 cache: None,
             })
         };
+        let draw = |vs, fs, cull, compare, write, targets: &[Option<wgpu::ColorTargetState>]| make(vs, fs, cull, compare, write, targets, false);
         use wgpu::{CompareFunction::{GreaterEqual, LessEqual}, Face};
         let used = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         Shader {
@@ -267,6 +281,8 @@ impl Shader {
             clear: draw("vs", "fs_clear", Some(Face::Back), GreaterEqual, true, &surfaces),
             mirror_solid: draw("vs_mirror", "fs", Some(Face::Front), GreaterEqual, true, &surfaces),
             mirror_clear: draw("vs_mirror", "fs_clear", Some(Face::Front), GreaterEqual, true, &surfaces),
+            mover: make("vs_mover", "fs", None, GreaterEqual, true, &surfaces, true),
+            mover_sun: make("vs_mover_sun", "fs_sun", None, LessEqual, true, &untouched, true),
             sun: draw("vs_sun", "fs_sun", None, LessEqual, true, &untouched),
             tint: draw("vs_sun", "fs_tint", None, LessEqual, false, &tinted),
             light: d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &light, entry_point: Some("light"), compilation_options: Default::default(), cache: None }),
@@ -331,10 +347,9 @@ impl Renderer {
         let nudge = Vec3::new((spread(i, 0.7548776662466927) * 2.0 - 1.0) / width as f32, (spread(i, 0.5698402909980532) * 2.0 - 1.0) / height as f32, 0.0);
         let view_proj = Mat4::from_translation(nudge * wobble) * Camera { eye, target, ..*camera }.matrix(aspect);
 
-        let height_of = look.sun[1];
-        let night = height_of < 0.0;
-        let up = if night { (-height_of).max(20.0) } else { height_of.max(2.0) };
-        let middle = Camera::back(look.sun[0], up);
+        let night = look.sun[1] < 0.0;
+        let up = look.light_height();
+        let middle = look.light_from();
         // A sun with some width gives shadows soft edges.
         let (a, r) = (spread(i, 0.6180339887498949) * std::f32::consts::TAU, spread(i, 0.4142135623730951).sqrt() * if look.studio { 0.09 } else { 0.022 } * wobble);
         let (x, y) = middle.any_orthonormal_pair();
@@ -418,6 +433,7 @@ impl Renderer {
                 }
             }
         };
+        let moving = self.movers.bind(d);
         for n in 0..samples {
             let u = self.uniform(scene, camera, look, canvas.width, canvas.height, Some(canvas.samples));
             self.queue.write_buffer(&s.uniform, 0, bytemuck::bytes_of(&u));
@@ -427,11 +443,13 @@ impl Renderer {
             }
             {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { color_attachments: &[attach(&s.shadow[1], 1.0)], depth_stencil_attachment: deep(&s.shadow[0], 1.0), ..Default::default() });
+                self.movers.draw_first(&mut pass, &s.mover_sun, &bind, &moving, &self.indices.0);
                 build(&mut pass, [&s.sun, &s.tint]);
             }
             {
                 let [a, b, c] = &canvas.surfaces;
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { color_attachments: &[attach(a, 0.0), attach(b, 0.0), attach(c, 0.0)], depth_stencil_attachment: deep(&canvas.depth, 0.0), ..Default::default() });
+                self.movers.draw_first(&mut pass, &s.mover, &bind, &moving, &self.indices.0);
                 build(&mut pass, [&s.solid, &s.clear]);
                 if look.studio {
                     build(&mut pass, [&s.mirror_solid, &s.mirror_clear]);

@@ -66,6 +66,7 @@ pub struct Renderer {
     /// Goes up whenever the sections change.
     pub(crate) revision: u64,
     pub(crate) shader: Option<crate::shade::Shader>,
+    pub(crate) movers: crate::movers::Movers,
     pub adapter: String,
 }
 
@@ -127,7 +128,8 @@ impl Renderer {
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, mipmap_filter: wgpu::MipmapFilterMode::Linear, ..Default::default() });
         let indices = index_buffer(&device, 4096);
         let info = adapter.get_info();
-        Ok(Renderer { layout, opaque, translucent, frame, sampler, pages: None, indices, sections: vec![], revision: 0, shader: None, adapter: format!("{} ({:?})", info.name, info.backend), instance, gpu: adapter, device, queue })
+        let movers = crate::movers::Movers::new(&device, &layout);
+        Ok(Renderer { movers, layout, opaque, translucent, frame, sampler, pages: None, indices, sections: vec![], revision: 0, shader: None, adapter: format!("{} ({:?})", info.name, info.backend), instance, gpu: adapter, device, queue })
     }
 
     /// Uploads changed texture pages with their mipmaps.
@@ -178,9 +180,7 @@ impl Renderer {
         self.sections.retain(|s| !given.contains(&s.origin));
         meshes.retain(|(_, m)| !m.opaque.is_empty() || !m.translucent.is_empty());
         let quads = meshes.iter().map(|(_, m)| m.opaque.len().max(m.translucent.len()) as u32 / 4).max().unwrap_or(0);
-        if quads > self.indices.1 {
-            self.indices = index_buffer(&self.device, quads.next_power_of_two());
-        }
+        self.fit_indices(quads);
         let buffer = |v: &[Vertex]| (!v.is_empty()).then(|| (self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(v), usage: wgpu::BufferUsages::VERTEX }), v.len() as u32 / 4 * 6));
         let made: Vec<Buffers> = meshes
             .par_iter()
@@ -204,6 +204,13 @@ impl Renderer {
             total += s.corners.len() as u32;
         }
         self.revision += 1;
+    }
+
+    /// Makes sure this many faces can be drawn in one go.
+    pub(crate) fn fit_indices(&mut self, quads: u32) {
+        if quads > self.indices.1 {
+            self.indices = index_buffer(&self.device, quads.next_power_of_two());
+        }
     }
 
     pub fn target(&self, width: u32, height: u32) -> Target {
@@ -279,7 +286,12 @@ impl Renderer {
             });
             pass.set_bind_group(0, &bind, &[]);
             pass.set_vertex_buffer(1, origins.slice(..));
+            let moving = self.movers.bind(&self.device);
             for blend in [false, true] {
+                if blend {
+                    self.movers.draw(&mut pass, &self.movers.plain, &moving, &self.indices.0);
+                    pass.set_vertex_buffer(1, origins.slice(..));
+                }
                 pass.set_pipeline(if blend { &self.translucent } else { &self.opaque });
                 pass.set_index_buffer(self.indices.0.slice(..), wgpu::IndexFormat::Uint32);
                 for (i, (s, sorted)) in order.iter().enumerate() {

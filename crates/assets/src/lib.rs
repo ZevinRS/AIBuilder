@@ -4,6 +4,7 @@ pub mod bake;
 pub mod items;
 pub mod layers;
 pub mod setup;
+pub mod shapes;
 pub mod skins;
 pub mod source;
 
