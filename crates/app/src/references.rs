@@ -44,6 +44,14 @@ fn words(s: &str) -> Vec<String> {
 /// The best matches first. Rarer words count for more, tags count for more than notes, and the first
 /// tags count most because they name the main subject.
 pub fn search(all: Vec<Reference>, query: &str) -> Vec<Reference> {
+    let scores = score(&all, query);
+    let mut scored: Vec<(f32, Reference)> = scores.into_iter().zip(all).collect();
+    scored.retain(|(s, _)| *s > 0.0);
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.into_iter().map(|(_, r)| r).collect()
+}
+
+fn score(all: &[Reference], query: &str) -> Vec<f32> {
     let strength: Vec<Vec<f32>> = {
         let index: Vec<_> = all.iter().map(|r| (r.tags.split(',').map(words).collect::<Vec<_>>(), words(&r.name), words(&r.notes))).collect();
         words(query)
@@ -64,10 +72,92 @@ pub fn search(all: Vec<Reference>, query: &str) -> Vec<Reference> {
             })
             .collect()
     };
-    let mut scored: Vec<(f32, Reference)> = all.into_iter().enumerate().map(|(i, r)| (strength.iter().map(|s| s[i]).sum(), r)).collect();
-    scored.retain(|(s, _)| *s > 0.0);
+    (0..all.len()).map(|i| strength.iter().map(|s| s[i]).sum()).collect()
+}
+
+fn tags(r: &Reference) -> Vec<String> {
+    r.tags.split(',').map(|t| words(t).join(" ")).filter(|t| !t.is_empty()).collect()
+}
+
+/// Pictures taken from far away, which show how a place is laid out but not its detail.
+fn wide(r: &Reference) -> bool {
+    ["aerial", "layout", "skyline", "metropolis"].iter().any(|w| tags(r).iter().any(|t| t == w))
+}
+
+/// Whether a picture is of our own time while the rest is not, which rarely suits.
+fn out_of_time(r: &Reference, theme: &[String]) -> bool {
+    let now = ["modern", "industrial", "suburban", "futuristic"];
+    tags(r).iter().any(|t| now.contains(&&t[..])) && !theme.iter().any(|w| now.contains(&&w[..]))
+}
+
+/// What people walk through and past, which pictures of whole places and single buildings leave out.
+fn walked(r: &Reference) -> bool {
+    ["street", "alley", "path", "eye level", "market", "stall", "garden", "courtyard", "yard", "camp"].iter().any(|w| tags(r).iter().any(|t| t == w))
+}
+
+/// Pictures that show parts of the places in `found` from nearby, each with another main subject.
+/// A search for a whole place brings up views of all of it, and says nothing about its streets.
+pub fn closer<'a>(all: &'a [Reference], found: &[&str]) -> Vec<&'a Reference> {
+    let hits: Vec<&Reference> = all.iter().filter(|r| found.contains(&&r.name[..])).collect();
+    if !hits.iter().any(|r| wide(r)) {
+        return vec![];
+    }
+    let theme: Vec<String> = hits.iter().flat_map(|r| tags(r)).collect();
+    let sizes = ["small", "medium", "large", "set", "prop", "detail", "proces", "process"];
+    let count = |t: &String| all.iter().filter(|r| tags(r).contains(t)).count();
+    let mut scored: Vec<(f32, &Reference)> = all
+        .iter()
+        .filter(|r| !found.contains(&&r.name[..]) && !wide(r) && !out_of_time(r, &theme))
+        .map(|r| {
+            let shared: f32 = tags(r)
+                .iter()
+                .filter(|t| !sizes.contains(&&t[..]))
+                .map(|t| hits.iter().filter(|h| tags(h).contains(t)).count() as f32 / hits.len() as f32 * (all.len() as f32 / count(t) as f32).ln())
+                .sum();
+            let linked = hits.iter().any(|h| h.notes.contains(&r.name) || r.notes.contains(&h.name));
+            (shared + if linked { 2.0 } else { 0.0 } + if walked(r) && shared > 0.0 { 2.0 } else { 0.0 }, r)
+        })
+        .filter(|(s, _)| *s > 1.5)
+        .collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    scored.into_iter().map(|(_, r)| r).collect()
+    let mut subjects = vec![];
+    let mut out = vec![];
+    for (_, r) in scored {
+        let main = tags(r).into_iter().next().unwrap_or_default();
+        if !subjects.contains(&main) {
+            subjects.push(main);
+            out.push(r);
+        }
+    }
+    out.truncate(5);
+    out
+}
+
+/// The best picture for each of several parts of one build, by name. Among equals, the one closest
+/// to the whole build and to the pictures in `liked` wins. Each picture is given once.
+pub fn for_parts<'a>(all: &'a [Reference], parts: &[(String, String)], liked: &[&str]) -> Vec<(String, &'a Reference)> {
+    let mut theme: Vec<String> = parts.iter().flat_map(|p| words(&p.1)).chain(all.iter().filter(|r| liked.contains(&&r.name[..])).flat_map(|r| words(&r.tags))).collect();
+    theme.sort();
+    theme.dedup();
+    let everything = score(all, &theme.join(" "));
+    let top = everything.iter().copied().fold(1.0, f32::max);
+    let mut out: Vec<(String, &Reference)> = vec![];
+    for (name, query) in parts {
+        let asked = words(query);
+        let best = score(all, query)
+            .into_iter()
+            .enumerate()
+            // Only pictures about it: a passing mention in the notes is no example.
+            .filter(|(i, _)| tags(&all[*i]).iter().take(5).any(|t| t.split(' ').any(|w| asked.iter().any(|q| q == w))))
+            .filter(|(i, _)| !out_of_time(&all[*i], &theme))
+            .filter(|(i, _)| !out.iter().any(|(_, r)| r.name == all[*i].name))
+            .map(|(i, s)| (s + 6.0 * everything[i] / top - if wide(&all[i]) { 4.0 } else { 0.0 }, i))
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, i)) = best {
+            out.push((name.clone(), &all[i]));
+        }
+    }
+    out
 }
 
 pub fn open(path: &Path) -> Result<DynamicImage> {
@@ -149,6 +239,17 @@ mod tests {
         std::fs::copy(&src, lib.join("a-valley.png")).unwrap();
         std::fs::write(lib.join("a-valley.md"), "tags: valley, castle, tree\n\nA valley.").unwrap();
         assert_eq!(find("tree"), ["oak-tree", "a-valley"], "the main subject wins over a passing mention");
+        for (n, t) in [("b-city", "city, layout, castle, street, stall"), ("c-street", "street, city, medieval"), ("d-street", "street, desert"), ("e-boat", "boat, sea")] {
+            std::fs::copy(&src, lib.join(format!("{n}.png"))).unwrap();
+            std::fs::write(lib.join(format!("{n}.md")), format!("tags: {t}\n\nNotes.")).unwrap();
+        }
+        let all = list(&lib);
+        let near = closer(&all, &["b-city"]);
+        assert!(near.iter().any(|r| r.name == "c-street") && !near.iter().any(|r| r.name == "e-boat" || r.name == "d-street"), "one of each subject, and nothing unrelated");
+        assert!(closer(&all, &["c-street"]).is_empty(), "already close");
+        let parts: Vec<(String, String)> = ["high street", "medieval stalls", "moat"].iter().map(|n| (n.to_string(), n.to_string())).collect();
+        let found: Vec<_> = for_parts(&all, &parts, &[]).into_iter().map(|(n, r)| (n, r.name.clone())).collect();
+        assert_eq!(found, [("high street".to_string(), "c-street".to_string()), ("medieval stalls".to_string(), "no-notes".to_string())]);
         std::fs::write(dir.join("bad.png"), "text").unwrap();
         assert!(add(&lib, &dir.join("bad.png"), "bad", "a", "b").is_err());
         let small = image::load_from_memory(&jpeg(&open(&src).unwrap(), 1400).unwrap()).unwrap();

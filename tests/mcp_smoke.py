@@ -227,6 +227,7 @@ call("project", action="open", name="closer")
 assert "Tour page 1 of" in call("render", tour=1, image="tour")
 call("render", tour=99, fails=True)
 assert "landmark" in call("render", fronts=1)
+assert "no paths on the map" in call("render", paths=1, fails=True)
 call("project", action="create", name="neighbours")
 r = call("build", script='''piece("island") fill(-40,0,-40,40,0,40,"grass_block") piece("hut") for _,x in {-30,20} do fill(x,1,0,x+8,6,8,"oak_planks") fill(x+1,2,1,x+7,5,7,"air") end''')
 assert "hut 42 east" in r and "tell each one's story" in r, r
@@ -293,6 +294,12 @@ call("pack", action="save", name="medieval/lamp", head="lamp", description="Lamp
 assert "arched window" in call("pack", image="packs", action="search", query="window") and call.pictures == 1
 file = re.search(r"Saved (.+\.aibpack) with 4 assets", call("pack", action="export", name="medieval")).group(1)
 assert "Added the pack" in call("pack", action="import", path=file, name="copy")
+call("project", action="create", name="walked")
+call("map", items=[{"name": "lane", "kind": "path", "points": [[-30, 0], [30, 0]], "width": 3}])
+call("build", script='fill(-40,0,-20,40,0,20,"grass_block") for x=-30,30,3 do set(x,1,4,"poppy") end', render=[])
+r = call("render", paths=1, image="paths")
+assert '"lane" have nothing beside them on the left' in r and "on the right" not in r and call.pictures == 1, r
+assert "nothing beside them" in call("inspect", loose=True)
 call("project", action="create", name="packed")
 r = call("build", image="pack_use", script="""fill(-8,0,-8,8,0,8,"grass_block") local m=palette("medieval/warm stone") fill(-8,1,-8,8,8,-8,m.wall) fill(-8,9,-8,8,9,-8,m.trim)
   asset(-4,1,-8,"copy/arched window",{swap={spruce="oak"}}) asset(4,1,-8,"medieval/arched window") asset(0,1,3,"medieval/arched window",{facing="west"}) asset(5,1,3,"medieval/arched window",{rotate=180,mirror=true})""", render=["orbit:25,20"])

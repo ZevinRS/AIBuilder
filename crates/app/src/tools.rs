@@ -1,6 +1,6 @@
 //! The MCP tools.
 use crate::state::App;
-use crate::{blueprint, heads, modeling, catalog, checks, plain, inside, map_view, notes, references, packs, view, ways};
+use crate::{blueprint, heads, modeling, catalog, checks, plain, inside, map_view, notes, references, routes, packs, view, ways};
 use aib_build::{Project, loose};
 use aib_core::IVec3;
 use aib_core::world::iter_box;
@@ -134,6 +134,8 @@ struct RenderArgs {
     tour: Option<usize>,
     /// Each landmark (every piece that is one thing) instead of the views, three to a page: large from its front, and from where players on the nearest path see it. Give the page number, from 1. Compare them with each other: the weakest one is what to work on next.
     fronts: Option<usize>,
+    /// Look along the paths of the map instead of the views, as someone walking them does, six places to a page, and list the stretches with nothing beside them. Give the page number, from 1. Judge each street, lane and trail as a place of its own.
+    paths: Option<usize>,
     /// Each object in its surroundings instead of the views, six to a page, with what is around it: every boat, tower, stall or house, also the copies of one. Give the page number, from 1. For judging whether things make sense beside each other.
     together: Option<usize>,
     /// Put a reference beside the picture to compare them: its name in the references library, or the path of a picture file, such as one found on the web. For the final review.
@@ -481,6 +483,7 @@ impl Server {
             if !differs.is_empty() {
                 s += &format!("\n\nWhere the build differs from the map:\n- {}", differs.join("\n- "));
             }
+            s += &examples(app, &m);
             Ok(vec![ContentBlock::text(s), png(map_view::draw(app, &m, &found)?)?])
         })
         .await
@@ -678,7 +681,7 @@ impl Server {
                 }
                 let views = a.render.filter(|v| !v.is_empty()).unwrap_or_else(|| ["orbit:0,8", "orbit:35,25", "orbit:90,8", "orbit:215,25"].map(String::from).to_vec());
                 let real = std::mem::replace(&mut p.world, o.world);
-                let shown = picture(app, RenderArgs { views: Some(views), inside: None, tour: None, fronts: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None });
+                let shown = picture(app, RenderArgs { views: Some(views), inside: None, tour: None, fronts: None, paths: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None });
                 app.project()?.world = real;
                 let mut out = vec![ContentBlock::text(s)];
                 out.extend(shown?);
@@ -780,7 +783,7 @@ impl Server {
             let views = a.render.unwrap_or_else(|| if changed { vec!["iso".into(), "northwest".into()] } else { vec![] });
             if !views.is_empty() {
                 // The blocks are already placed, so a failed picture must not look like a failed build.
-                match picture(app, RenderArgs { views: Some(views), inside: None, tour: None, fronts: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
+                match picture(app, RenderArgs { views: Some(views), inside: None, tour: None, fronts: None, paths: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
                     Ok(p) => out.extend(p),
                     Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
                 }
@@ -832,7 +835,10 @@ impl Server {
                 let kept = settle(app.project.as_ref().unwrap(), &mut found.loose);
                 let differs = strays(app.project.as_ref().unwrap(), reg, &world);
                 let differs = if differs.is_empty() { String::new() } else { format!("\n\nWhere the build differs from its plan:\n- {}", differs.join("\n- ")) };
-                let access = ways::access(reg, &app.assets.models, &world);
+                let mut access = ways::access(reg, &app.assets.models, &world);
+                if let Some(m) = &app.project.as_ref().unwrap().map {
+                    access.extend(routes::bare(reg, &world, m));
+                }
                 let differs = if access.is_empty() { differs } else { format!("\n\nGetting around:\n- {}{differs}", access.join("\n- ")) };
                 let dull = plain::find(reg, &world, None);
                 let differs = kept + &differs;
@@ -1016,7 +1022,7 @@ impl Server {
                 out.push(ContentBlock::text(format!("Outside this project's settings: {}", bad.join("; "))));
             }
             out.extend(status(app)?);
-            match picture(app, RenderArgs { views: None, inside: None, tour: None, fronts: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
+            match picture(app, RenderArgs { views: None, inside: None, tour: None, fronts: None, paths: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
                 Ok(p) => out.extend(p),
                 Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
             }
@@ -1445,6 +1451,31 @@ fn pictured(app: &mut App, a: RenderArgs) -> Reply {
         out.extend(company(app, &world, &shown, &all, 0)?);
         return Ok(out);
     }
+    if let Some(page) = a.paths {
+        let p = app.project()?;
+        let map = p.map.clone().filter(|m| m.items.iter().any(|i| i.kind == aib_build::map::What::Path)).context("there are no paths on the map; add them with the map tool, or use eye views")?;
+        let world = p.world.clone();
+        let reg = app.assets.registry.clone();
+        let all = routes::stops(&reg, &world, &map);
+        let pages = all.len().div_ceil(6);
+        if all.is_empty() {
+            return text("Nothing to stand on was found along the paths. Build the ground first.");
+        }
+        if page == 0 || page > pages {
+            bail!("the paths have {pages} pages");
+        }
+        let shown = &all[(page - 1) * 6..(page * 6).min(all.len())];
+        let at = |v: glam::Vec3| format!("{:.1},{:.1},{:.1}", v.x, v.y, v.z);
+        let views = shown.iter().map(|s| format!("eye:{}>{}", at(s.eye), at(s.to))).collect();
+        let mut s = format!("Along the paths, page {page} of {pages}: {}.", shown.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, s.path)).collect::<Vec<_>>().join(", "));
+        let bare = routes::bare(&reg, &world, &map);
+        if page == 1 && !bare.is_empty() {
+            s += &format!("\n\nNothing to see or use:\n- {}", bare.join("\n- "));
+        }
+        let mut out = vec![ContentBlock::text(s)];
+        out.extend(pictured(app, RenderArgs { views: Some(views), paths: None, labels: Some(false), width: Some(a.width.unwrap_or(1800)), height: Some(a.height.unwrap_or(900)), ..a })?);
+        return Ok(out);
+    }
     if let Some(page) = a.fronts {
         let world = app.project()?.world.clone();
         let mut all = plain::landmarks(&app.assets.registry, &world, None);
@@ -1496,6 +1527,37 @@ fn jpeg(bytes: Vec<u8>) -> ContentBlock {
     ContentBlock::image(base64::prelude::BASE64_STANDARD.encode(bytes), "image/jpeg")
 }
 
+/// Pictures from the library for the things on a map that have not been looked at yet.
+fn examples(app: &App, m: &aib_build::map::Map) -> String {
+    use aib_build::map::What;
+    let mut paths = 0;
+    let mut items: Vec<&aib_build::map::Item> = m.items.iter().collect();
+    // Zones are the least particular, so they choose last.
+    items.sort_by_key(|i| i.kind == What::Zone);
+    let parts: Vec<(String, String)> = items
+        .into_iter()
+        .filter(|i| i.kind != What::Clear)
+        // One or two streets speak for the rest.
+        .filter(|i| {
+            paths += usize::from(i.kind == What::Path);
+            i.kind != What::Path || paths <= 2
+        })
+        .map(|i| (i.name.clone(), if i.kind == What::Path { format!("{} street path", i.name) } else { i.name.clone() }))
+        .collect();
+    let all = references::list(&app.references);
+    let liked: Vec<&str> = app.viewed.iter().filter(|(p, _)| app.project.as_ref().is_some_and(|q| q.path == *p)).map(|(_, n)| &n[..]).collect();
+    let mut found = references::for_parts(&all, &parts, &liked);
+    if let Some(p) = &app.project {
+        found.retain(|(_, r)| !app.viewed.contains(&(p.path.clone(), r.name.clone())));
+    }
+    found.truncate(8);
+    if found.is_empty() {
+        return String::new();
+    }
+    let l: Vec<String> = found.iter().map(|(n, r)| format!("{n}: {}", r.name)).collect();
+    format!("\n\nPictures in the library that may help. View the ones that fit before building or detailing each part:\n- {}", l.join("\n- "))
+}
+
 fn find_references(app: &mut App, a: ReferencesArgs) -> Reply {
     let all = references::list(&app.references);
     let names = a.names.unwrap_or_default();
@@ -1515,7 +1577,7 @@ fn find_references(app: &mut App, a: ReferencesArgs) -> Reply {
                 return text(all.iter().map(line).collect::<Vec<_>>().join("\n"));
             };
             let everything = all.iter().map(line).collect::<Vec<_>>().join("\n");
-            let mut found = references::search(all, &query);
+            let mut found = references::search(references::list(&app.references), &query);
             if found.is_empty() {
                 return text(format!("Nothing matches \"{query}\". The library has:\n{everything}"));
             }
@@ -1523,7 +1585,13 @@ fn find_references(app: &mut App, a: ReferencesArgs) -> Reply {
             // One unreadable file must not hide the rest.
             let pictures: Vec<_> = found.par_iter().filter_map(|r| Some((r.name.clone(), references::open(&r.path).ok()?))).collect();
             let sheet = image::DynamicImage::ImageRgba8(view::sheet(app, &pictures)?);
-            Ok(vec![ContentBlock::text(found.iter().map(line).collect::<Vec<_>>().join("\n")), jpeg(references::jpeg(&sheet, 2000)?)])
+            let mut s = found.iter().map(line).collect::<Vec<_>>().join("\n");
+            let near = references::closer(&all, &found.iter().map(|r| &r.name[..]).collect::<Vec<_>>());
+            if !near.is_empty() {
+                s += "\n\nThese show parts of such places up close, for the detail between and on the buildings. View the ones that fit:\n";
+                s += &near.into_iter().map(line).collect::<Vec<_>>().join("\n");
+            }
+            Ok(vec![ContentBlock::text(s), jpeg(references::jpeg(&sheet, 2000)?)])
         }
         ReferencesAction::View => {
             if names.is_empty() || names.len() > 3 {
