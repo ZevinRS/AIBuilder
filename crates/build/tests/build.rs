@@ -626,6 +626,9 @@ fn the_ground_closes_up_against_what_stands_on_it() {
     let lane = |drop: i32| run(&format!("piece('dip',function() fill(3,{},0,6,4,20,'air') end) piece('lane',function() fill(0,5,8,9,5,11,'cobblestone') end)", 5 - drop));
     assert_eq!(count(&lane(1)), 16);
     assert_eq!(count(&lane(4)), 0);
+    // Half steps on top do not hide what is missing below.
+    let o = run("piece('dip',function() fill(3,4,0,6,4,20,'air') end) piece('lane',function() fill(0,5,8,9,5,11,'andesite') fill(0,6,8,9,6,11,'andesite_slab') end)");
+    assert_eq!(count(&o), 16);
 }
 
 #[test]

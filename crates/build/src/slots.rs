@@ -122,7 +122,8 @@ pub fn find(reg: &Registry, world: &World, keys: &[IVec3]) -> Slots {
     let paving = all()
         .map(|s| {
             let n = reg.block(s).short();
-            reg.info(s).full_cube && ["cobble", "stone", "gravel", "brick", "andesite", "granite", "diorite", "tuff", "dirt", "mud", "sand", "deepslate", "grass_block", "podzol", "moss_block"].iter().any(|w| n.contains(w)) || n == "dirt_path"
+            // Lanes climb in half steps, so slabs and stairs are part of them.
+            (reg.info(s).full_cube || reg.block(s).is("SlabBlock") || reg.block(s).is("StairBlock")) && ["cobble", "stone", "gravel", "brick", "andesite", "granite", "diorite", "tuff", "dirt", "mud", "sand", "deepslate", "grass_block", "podzol", "moss_block"].iter().any(|w| n.contains(w)) || n == "dirt_path"
         })
         .collect();
     let grassy = all().map(|s| matches!(reg.block(s).short(), "grass_block" | "podzol" | "mycelium" | "dirt_path")).collect();
@@ -170,9 +171,9 @@ fn gaps(look: &Look, keys: &[IVec3]) -> Vec<Vec<(IVec3, StateId)>> {
 }
 
 fn under(look: &Look, keys: &[IVec3]) -> Vec<Vec<(IVec3, StateId)>> {
-    let paved = |p: IVec3| look.paving[look.world.get(p).0 as usize] && (1..3).all(|y| look.empty(p + IVec3::Y * y));
+    let paved = |p: IVec3| look.paving[look.world.get(p).0 as usize] && (look.empty(p + IVec3::Y) || look.paving[look.world.get(p + IVec3::Y).0 as usize] && look.kind(p + IVec3::Y) == Kind::Part) && look.empty(p + IVec3::Y * 2);
     // How far down the ground is, if it is close.
-    let drop = |p: IVec3| (1..=UNDER + 1).find(|y| !look.empty(p - IVec3::Y * *y)).filter(|y| look.kind(p - IVec3::Y * *y) == Kind::Ground);
+    let drop = |p: IVec3| (1..=UNDER + 1).find(|y| !look.empty(p - IVec3::Y * *y)).filter(|y| { let q = p - IVec3::Y * *y; look.kind(q) == Kind::Ground || look.kind(q) == Kind::Wall && look.paving[look.world.get(q).0 as usize] });
     let mut hung: Vec<(IVec3, i32)> = keys
         .par_iter()
         .filter_map(|k| Some((*k, look.world.section(*k)?)))
@@ -180,7 +181,7 @@ fn under(look: &Look, keys: &[IVec3]) -> Vec<Vec<(IVec3, StateId)>> {
         .filter(|p| look.empty(*p - IVec3::Y) && paved(*p))
         .filter_map(|p| Some((p, drop(p)?)))
         // The lip of an overhang belongs to the ground itself.
-        .filter(|(p, d)| look.piece(*p) != look.piece(*p - IVec3::Y * *d))
+        .filter(|(p, d)| look.piece(*p) != look.piece(*p - IVec3::Y * *d) || look.kind(*p - IVec3::Y * *d) == Kind::Wall && look.kind(*p) == Kind::Part)
         // Part of a surface that rests on the ground nearby, and not a shelf, a roof or a table.
         .filter(|(p, _)| {
             (-3..=3).flat_map(|x| (-3..=3).map(move |z| (x, z))).flat_map(|(x, z)| (-2..=2).map(move |y| IVec3::new(x, y, z))).filter(|d| { let q = *p + *d; paved(q) && !look.empty(q - IVec3::Y) && !matches!(look.kind(q - IVec3::Y), Kind::Part | Kind::Way) }).count() >= 8
@@ -190,7 +191,8 @@ fn under(look: &Look, keys: &[IVec3]) -> Vec<Vec<(IVec3, StateId)>> {
     let mut found = FxHashMap::default();
     let mut cells = vec![];
     for (p, d) in hung {
-        if !look.outside(p) {
+        // Seen from the space above it, since a slab may lie on top.
+        if !look.outside(p + IVec3::Y) {
             continue;
         }
         for y in 1..d {
