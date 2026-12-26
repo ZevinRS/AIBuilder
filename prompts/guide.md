@@ -100,6 +100,10 @@ Scenery, all of which stops at anything built:
 
 Fit every building into its ground. Digging a square hole or standing it on a square platform makes it look pasted in. After placing it, `blend{piece="fort", y=20}` reshapes the land around it so it runs into the building at `y`, the top ground block, whether that means cutting a hill back or filling a slope up. The site can also be `x1,z1,x2,z2` or `x,z,r`. `reach` is how far it spreads, and is worked out from the height when left out. Afterwards add what gathers at an edge: grass, stones, drifts of sand against a wall, a worn path to the door.
 
+`settle_ground()` closes the ground up against everything standing on it: it fills slots one or two blocks wide between a bank and a wall, and the air under paths laid on a slope. Doors, windows, ladders, steps, water and bridges stay free. Run it once buildings and paths are in, before planting and placing figures, and again after any digging. It works block by block, so it suits a whole street of houses on a slope, where `blend` with its one height per site would disturb the neighbors.
+
+Bring each path right up to the door it serves, at the door's height. A path that passes a block away needs a step or a few paving blocks between them, not a hole. A flower bed lies level with the path beside it or higher, with an edge around it. Sunk a block below, it reads as missing ground.
+
 `land:build{top=function(x,z,y) return "sand" end}` chooses the surface column by column.
 
 ## Landscape themes

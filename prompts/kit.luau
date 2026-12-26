@@ -909,7 +909,8 @@ function hull(t)
 		end
 		return up
 	end
-	local wall, sides = family(o.block), {}
+	local walls, sides = material(o.block), {}
+	local keel = type(o.bottom) == "table" and material(o.bottom)
 	if o.bands then
 		for k, b in o.bands do
 			if type(k) ~= "number" or type(b) ~= "string" then
@@ -938,6 +939,7 @@ function hull(t)
 				end
 				for h = -ceil(draft) - 1, high do
 					if within(s, q, h) then
+						local wall = walls(x, o.y + h, z)
 						local shell = not within(s, q, h - 1, true) or not within(s, q, h + 1, true)
 						for _, d in { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } } do
 							local a, b = dx + d[1], dz + d[2]
@@ -946,7 +948,7 @@ function hull(t)
 						if shell then
 							local b = sides[floor(up - h + 0.001)]
 							if h <= 0 and o.bottom then
-								b = o.bottom
+								b = keel and keel(x, o.y + h, z).full or o.bottom
 							end
 							set(x, o.y + h, z, b or wall.full)
 							-- Half steps make the rail's curve smoother.

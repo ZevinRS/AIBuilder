@@ -105,6 +105,14 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
     // A deep hole counts once, where it can be seen from.
     more.extend(holes.iter().filter(|h| !h.iter().any(|p| all.contains(&(*p + IVec3::Y)))).map(|h| ("hole in the water, which settle_water() fills".to_string(), h[h.len() / 2])));
     tick("water");
+    let was = before.map(|b| aib_build::slots::find(reg, b, &keys));
+    let now = aib_build::slots::find(reg, world, &keys);
+    for (what, new, old) in [("narrow gap between the ground and what stands in it, which settle_ground() closes", now.gaps, was.as_ref().map(|w| &w.gaps)), ("open air under a path, which settle_ground() fills", now.under, was.as_ref().map(|w| &w.under))] {
+        let old: FxHashSet<IVec3> = old.into_iter().flatten().flatten().map(|c| c.0).collect();
+        more.extend(new.iter().filter(|g| g.iter().any(|c| !old.contains(&c.0))).map(|g| (what.to_string(), g[g.len() / 2].0)));
+    }
+    tick("slots");
+    figures(&mut parts, world, before, &mut more);
     open_roofs(reg, models, world, before, &mut more, &mut out.reach);
     tick("roofs");
     tick("posts");
@@ -117,7 +125,7 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
     ways.sort_by(|a, b| a.0.cmp(&b.0));
     let at = out.loose.iter().take_while(|l| l.breaks).count();
     let mut first: Vec<Loose> = vec![];
-    let (stairs, more): (Vec<_>, Vec<_>) = more.into_iter().partition(|m| m.0.starts_with("stairs ") || m.0.contains(" ending "));
+    let (stairs, more): (Vec<_>, Vec<_>) = more.into_iter().partition(|m| m.0.starts_with("stairs ") || m.0.contains("settle_ground") || m.0.starts_with("figure ") || m.0.contains(" ending "));
     for (what, p) in ways.into_iter().chain(stairs) {
         match first.iter_mut().find(|l| l.what == what) {
             Some(l) => l.places.push(p),
@@ -132,6 +140,36 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
         }
     }
     out
+}
+
+/// Armor stands with nothing under their feet, or with their body inside a block.
+fn figures(parts: &mut Parts, world: &World, before: Option<&World>, out: &mut Vec<(String, IVec3)>) {
+    let mut wrong = |w: &World, e: &aib_core::Entity| -> Option<&'static str> {
+        let small = matches!(e.field("Small"), Some(fastnbt::Value::Byte(1)));
+        let feet = e.pos.as_vec3();
+        // The space a figure takes up, a little narrower than it is.
+        let mut meets = |lo: Vec3, hi: Vec3| {
+            aib_core::world::iter_box(lo.floor().as_ivec3() - IVec3::Y, hi.floor().as_ivec3()).any(|q| {
+                let s = w.get(q);
+                parts.reg.info(s).blocks_motion && parts.of(s).iter().any(|(a, b)| (*a + q.as_vec3()).cmplt(hi).all() && (*b + q.as_vec3()).cmpgt(lo).all())
+            })
+        };
+        let wide = Vec3::new(0.2, 0.0, 0.2);
+        if meets(feet - wide + Vec3::Y * 0.6, feet + wide + Vec3::Y * if small { 0.8 } else { 1.6 }) {
+            return Some("figure stuck inside a block");
+        }
+        let cell = e.cell();
+        // Swimmers, and figures that hang from something or sit on another entity.
+        let held = (0..4).any(|y| !w.get(cell + IVec3::Y * y).eq(&StateId::AIR)) || w.entities().any(|o| !std::ptr::eq(&**o, e) && o.kind != "armor_stand" && o.pos.distance_squared(e.pos) < 2.3);
+        (!held && !meets(feet - wide - Vec3::Y * 0.6, feet + wide)).then_some("figure standing on air")
+    };
+    for e in world.entities().filter(|e| e.kind == "armor_stand" && !matches!(e.field("Invisible"), Some(fastnbt::Value::Byte(1)))) {
+        if let Some(what) = wrong(world, e)
+            && before.is_none_or(|b| !b.entities().any(|o| o.pos == e.pos) || wrong(b, e) != Some(what))
+        {
+            out.push((what.to_string(), e.cell()));
+        }
+    }
 }
 
 /// Holes in the roofs over rooms, through which the sky shows.
@@ -735,6 +773,19 @@ mod tests {
         let slide = |top: i32| format!("fill(-8,0,-8,8,0,8,'stone') fill(-6,12,0,6,12,0,'yellow_concrete') fill(-6,0,0,-6,12,0,'stone') fill(3,1,0,3,{top},0,'white_concrete')");
         assert!(go(&slide(9)).iter().any(|w| w.contains("white_concrete support ending")), "{:?}", go(&slide(9)));
         assert!(!go(&slide(11)).iter().any(|w| w.contains("support")));
+    }
+
+    #[test]
+    fn finds_figures_in_the_air_or_in_blocks() {
+        let assets = aib_assets::Assets::load(aib_assets::setup::DEFAULT_VERSION).unwrap();
+        let reg = std::sync::Arc::clone(&assets.registry);
+        let go = |code: &str| {
+            let w = aib_build::run(&reg, &World::default(), &Default::default(), &format!("fill(0,0,0,20,0,20,'stone') {code}"), true, std::time::Duration::from_secs(5)).unwrap().world;
+            find(&reg, &assets.models, &w, None).loose.into_iter().filter(|l| l.what.starts_with("figure")).map(|l| l.what).collect::<Vec<_>>()
+        };
+        assert_eq!(go("armor_stand(5,1,5) set(8,1,8,'oak_slab') armor_stand(8,1.5,8) armor_stand(12,1,12,{small=true}) set(12,2,12,'stone')"), Vec::<String>::new());
+        assert_eq!(go("armor_stand(5,4,5)"), ["figure standing on air"]);
+        assert_eq!(go("fill(5,1,5,5,3,5,'oak_log') armor_stand(5,1,5)"), ["figure stuck inside a block"]);
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod pack;
 pub mod palette;
 pub mod plan;
 pub mod pockets;
+pub mod slots;
 pub mod project;
 pub mod script;
 pub mod shape;

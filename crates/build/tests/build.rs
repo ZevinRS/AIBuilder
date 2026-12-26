@@ -608,6 +608,27 @@ fn worn_ground_and_holes_take_water_in() {
 }
 
 #[test]
+fn the_ground_closes_up_against_what_stands_on_it() {
+    need_data!();
+    // A bank of earth, 3 tall, that begins at x=10.
+    let bank = "piece('land',function() fill(0,0,0,30,4,20,'stone') fill(10,5,0,30,7,20,'dirt') end) ";
+    let run = |code: &str| exec(&format!("{bank}{code} print(settle_ground())")).unwrap();
+    let count = |o: &aib_build::script::Outcome| o.output.trim().parse::<i32>().unwrap();
+    // A house one block off the bank, and the same with a window looking onto it.
+    let house = "piece('house',function() fill(3,5,4,8,10,14,'oak_planks') fill(4,5,5,7,9,13,'air') ";
+    let o = run(&format!("{house} end)"));
+    assert_eq!((count(&o), at(&o, 9, 7, 9)), (33, "dirt".into()));
+    let o = run(&format!("{house} set(8,6,9,'glass') end)"));
+    assert_eq!((at(&o, 9, 6, 9), at(&o, 9, 5, 9), at(&o, 9, 7, 6)), ("air".into(), "dirt".into(), "dirt".into()));
+    // Wide enough to walk through, or standing free of the bank.
+    assert_eq!(count(&run("piece('house',function() fill(0,5,4,6,10,14,'oak_planks') end)")), 0);
+    // A lane that runs on level where the ground drops by 2, and a bridge over a deeper dip.
+    let lane = |drop: i32| run(&format!("piece('dip',function() fill(3,{},0,6,4,20,'air') end) piece('lane',function() fill(0,5,8,9,5,11,'cobblestone') end)", 5 - drop));
+    assert_eq!(count(&lane(1)), 16);
+    assert_eq!(count(&lane(4)), 0);
+}
+
+#[test]
 fn sails_have_no_gaps_and_hulls_stay_dry() {
     need_data!();
     for (dx, dz) in [(16, 0), (14, 8), (11, 11), (0, 16)] {
