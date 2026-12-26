@@ -1,10 +1,9 @@
 //! Follows the ways through a build like a player: doorways that lead nowhere, rooms nobody can
 //! walk into, boats that do not fit under a bridge, and gaps between steps and paving.
 use crate::inside::{self, Floor};
-use aib_build::map::{Map, What};
 use aib_core::world::local_pos;
 use aib_core::{Dir, IVec3, Registry, StateId, World};
-use glam::{Vec2, Vec3};
+use glam::Vec3;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
@@ -112,13 +111,12 @@ impl<'a> Ways<'a> {
         }
         out
     }
-    fn spread(&self, from: Vec<Spot>, fall: f32, may: &dyn Fn(IVec3) -> bool, seen: &mut FxHashSet<Spot>) -> Vec<Spot> {
+    fn spread(&self, from: Vec<Spot>, fall: f32, seen: &mut FxHashSet<Spot>) -> Vec<Spot> {
         let mut all: Vec<Spot> = from.into_iter().filter(|s| seen.insert(*s)).collect();
         let mut i = 0;
         while i < all.len() {
             for n in self.next(all[i], fall) {
-                let (Spot::On(p) | Spot::Climb(p)) = n;
-                if may(p) && seen.insert(n) {
+                if seen.insert(n) {
                     all.push(n);
                 }
             }
@@ -127,21 +125,21 @@ impl<'a> Ways<'a> {
         all
     }
     /// Everywhere that can be walked to from the largest connected place.
-    fn reached(&self, may: &dyn Fn(IVec3) -> bool) -> FxHashSet<Spot> {
-        let mut keys: Vec<IVec3> = self.ground.keys().copied().filter(|p| may(*p)).collect();
+    fn reached(&self) -> FxHashSet<Spot> {
+        let mut keys: Vec<IVec3> = self.ground.keys().copied().collect();
         keys.sort_unstable_by_key(|p| (p.y, p.z, p.x));
         let mut seen = FxHashSet::default();
         let mut best = vec![];
         for p in keys {
             if !seen.contains(&Spot::On(p)) {
-                let all = self.spread(vec![Spot::On(p)], CLIMB, may, &mut seen);
+                let all = self.spread(vec![Spot::On(p)], CLIMB, &mut seen);
                 if all.len() > best.len() {
                     best = all;
                 }
             }
         }
         let mut out = FxHashSet::default();
-        self.spread(best, FALL, may, &mut out);
+        self.spread(best, FALL, &mut out);
         out
     }
     fn enters(&self, f: &Floor, by: &FxHashSet<Spot>) -> bool {
@@ -245,9 +243,8 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
     out
 }
 
-/// Rooms that cannot be walked into, rooms entered only from outside their part of the map, and
-/// buildings where some windows are glazed and others are not.
-pub fn access(reg: &Registry, models: &aib_assets::BlockModels, world: &World, map: Option<&Map>) -> Vec<String> {
+/// Rooms that cannot be walked into, and buildings where some windows are glazed and others are not.
+pub fn access(reg: &Registry, models: &aib_assets::BlockModels, world: &World) -> Vec<String> {
     let keys: Vec<IVec3> = world.sections().map(|(k, _)| k).collect();
     let w = Ways::new(reg, models, world, ground(reg, models, world, &keys));
     let rooms = inside::find(reg, world, None).0;
@@ -258,25 +255,12 @@ pub fn access(reg: &Registry, models: &aib_assets::BlockModels, world: &World, m
     };
     let list = |l: &[&Floor]| { let more = if l.len() > 12 { format!(", and {} more", l.len() - 12) } else { String::new() }; l.iter().take(12).map(|f| place(f)).collect::<Vec<_>>().join(", ") + &more };
     let mut out = vec![];
-    let all = w.reached(&|_| true);
-    let (inside, mut shut): (Vec<&Floor>, Vec<&Floor>) = rooms.iter().partition(|f| w.enters(f, &all));
+    let all = w.reached();
+    let mut shut: Vec<&Floor> = rooms.iter().filter(|f| !w.enters(f, &all)).collect();
     // Hollows left between the ground and what stands on it are not rooms.
     shut.retain(|f| world.piece_at(f.cells[f.cells.len() / 2] - IVec3::Y) != "island" && f.cells.iter().filter(|c| aib_build::cuts::terrain(reg.block(world.get(**c - IVec3::Y)).short())).count() * 2 < f.cells.len());
     if !shut.is_empty() {
         out.push(format!("{} rooms or lofts that nobody can walk into. Give each a door, stairs or a ladder that leads there, or leave it sealed on purpose: {}", shut.len(), list(&shut)));
-    }
-    for z in map.iter().flat_map(|m| &m.items).filter(|i| i.kind == What::Zone) {
-        let within = |p: IVec3| z.distance(Vec2::new(p.x as f32, p.z as f32)) <= 0.5;
-        let mine: Vec<&Floor> = inside.iter().copied().filter(|f| f.cells.iter().any(|c| within(*c))).collect();
-        if mine.len() < 4 {
-            continue;
-        }
-        let near = w.reached(&within);
-        let far: Vec<&Floor> = mine.iter().copied().filter(|f| !w.enters(f, &near)).collect();
-        // Where most rooms are like that, the zone is simply open.
-        if !far.is_empty() && far.len() * 3 < mine.len() {
-            out.push(format!("{} rooms of \"{}\" can only be entered by leaving it first, so their doors may be on the wrong side: {}", far.len(), z.name, list(&far)));
-        }
     }
     let mut windows: BTreeMap<&str, (usize, usize, IVec3)> = BTreeMap::new();
     let cells: FxHashSet<IVec3> = rooms.iter().flat_map(|f| f.cells.iter().copied()).collect();
@@ -343,7 +327,7 @@ mod tests {
         w.set(v(0, 1, 5), s("oak_door[facing=north,half=lower]"));
         w.set(v(0, 2, 5), s("oak_door[facing=north,half=upper]"));
         assert_eq!(all(&a, &w), []);
-        assert_eq!(access(&a.registry, &a.models, &w, None), Vec::<String>::new());
+        assert_eq!(access(&a.registry, &a.models, &w), Vec::<String>::new());
         let mut bad = w.clone();
         bad.fill(v(0, 7, 5), v(0, 8, 5), StateId::AIR);
         bad.fill(v(5, 1, 0), v(5, 2, 0), StateId::AIR);
@@ -354,30 +338,8 @@ mod tests {
         bad.set(v(6, 1, 0), StateId::AIR);
         assert_eq!(all(&a, &bad), []);
         w.fill(v(-4, 1, 0), v(-4, 6, 0), s("oak_planks"));
-        let shut = access(&a.registry, &a.models, &w, None);
+        let shut = access(&a.registry, &a.models, &w);
         assert!(shut.len() == 1 && shut[0].starts_with("1 rooms or lofts") && shut[0].contains(", 7, "), "{shut:?}");
-    }
-
-    #[test]
-    fn rooms_belong_to_their_side_of_the_wall() {
-        let a = load();
-        let s = |n: &str| a.registry.parse_state(n).unwrap();
-        let mut w = World::default();
-        w.fill(v(-60, 0, -60), v(60, 0, 60), s("stone"));
-        for (lo, hi) in [(v(-30, 1, -30), v(30, 6, -30)), (v(-30, 1, 30), v(30, 6, 30)), (v(-30, 1, -30), v(-30, 6, 30)), (v(30, 1, -30), v(30, 6, 30))] {
-            w.fill(lo, hi, s("bricks"));
-        }
-        w.fill(v(-1, 1, -30), v(1, 3, -30), StateId::AIR);
-        for (i, x) in [-20, -10, 0, 10, 20].into_iter().enumerate() {
-            w.fill(v(x - 3, 1, 25), v(x + 3, 6, 31), s("oak_planks"));
-            w.fill(v(x - 2, 1, 26), v(x + 2, 5, 30), StateId::AIR);
-            let z = if i == 3 { 31 } else { 25 };
-            w.fill(v(x, 1, z), v(x, 2, z), StateId::AIR);
-        }
-        let mut m = Map::default();
-        m.change(rmcp::serde_json::from_str(r#"[{"name":"town","kind":"zone","area":[-30,-30,30,30]}]"#).unwrap(), &[]).unwrap();
-        let l = access(&a.registry, &a.models, &w, Some(&m));
-        assert!(l.len() == 1 && l[0].starts_with("1 rooms of \"town\" can only be entered by leaving it first") && l[0].contains("(10, 1, "), "{l:?}");
     }
 
     #[test]

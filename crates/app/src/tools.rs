@@ -794,7 +794,7 @@ impl Server {
                 let found = checks::find(reg, &app.assets.models, &world, None);
                 let differs = strays(app.project.as_ref().unwrap(), reg, &world);
                 let differs = if differs.is_empty() { String::new() } else { format!("\n\nWhere the build differs from its plan:\n- {}", differs.join("\n- ")) };
-                let access = ways::access(reg, &app.assets.models, &world, app.project.as_ref().and_then(|p| p.map.as_ref()));
+                let access = ways::access(reg, &app.assets.models, &world);
                 let differs = if access.is_empty() { differs } else { format!("\n\nGetting around:\n- {}{differs}", access.join("\n- ")) };
                 let dull = plain::find(reg, &world, None);
                 let differs = if dull.is_empty() { differs } else { format!("{differs}\n\nThe plainest parts of the build:\n{}", plain::lines(&dull, 12).join("\n")) };
