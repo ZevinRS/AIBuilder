@@ -233,6 +233,10 @@ struct Viewer {
     frames: u32,
     /// Walking around as a player, instead of flying.
     walk: Option<Walker>,
+    /// Where the eye is while flying like a spectator.
+    spectator: Option<Vec3>,
+    /// Blocks a second as a spectator. Scrolling changes it.
+    speed: f32,
     /// The mouse is hidden and held, for looking around.
     captured: bool,
     /// The blueprint is showing instead of the build.
@@ -277,10 +281,10 @@ impl Viewer {
     fn show_source(&mut self, planning: bool, model: Option<String>) {
         self.planning = planning;
         if planning {
-            self.walk = None;
+            self.leave();
         }
         if self.asked.model != model {
-            self.walk = None;
+            self.leave();
             self.selected = None;
             self.asked = Want { cuts: [None; 6], model, ..self.asked.clone() };
             _ = self.want.send(self.asked.clone());
@@ -315,15 +319,14 @@ impl Viewer {
     }
 
     fn camera(&self) -> Camera {
-        if let Some(w) = &self.walk {
-            let eye = w.eye();
+        if let Some(eye) = self.walk.as_ref().map(|w| w.eye()).or(self.spectator) {
             return Camera { eye, target: eye - Camera::back(self.yaw, self.pitch), up: Camera::up(self.yaw, self.pitch), projection: Projection::Perspective { fov: WALK_FOV } };
         }
         Camera { eye: self.pivot + Camera::back(self.yaw, self.pitch) * self.distance, target: self.pivot, up: Camera::up(self.yaw, self.pitch), projection: Projection::Perspective { fov: FOV } }
     }
 
     fn look_from(&mut self, yaw: f32, pitch: f32, aspect: f32) {
-        self.walk = None;
+        (self.walk, self.spectator) = (None, None);
         (self.yaw, self.pitch) = (yaw, pitch);
         let Some(points) = self.scene.as_ref().map(|s| &s.points).filter(|p| !p.is_empty()) else { return };
         let c = Camera::fit(points, yaw, pitch, false, aspect);
@@ -423,6 +426,10 @@ impl Viewer {
         });
         if let Some((yaw, pitch)) = go {
             self.look_from(yaw, pitch, aspect);
+        }
+        let mut spectating = self.spectator.is_some();
+        if ui.checkbox(&mut spectating, "Spectator (V)").on_hover_text("Mouse looks around, scroll changes speed").changed() {
+            self.toggle_spectator();
         }
         let mut walking = self.walk.is_some();
         if ui.checkbox(&mut walking, "Walk around (F)").on_hover_text("Starts on the selected block, or wherever you are looking").changed() {
@@ -555,7 +562,7 @@ impl Viewer {
         ui.separator();
         egui::CollapsingHeader::new("Controls").show(ui, |ui| {
         egui::Grid::new("help").num_columns(2).show(ui, |ui| {
-            for (a, b) in [("Drag", "Orbit"), ("Right-drag", "Look around"), ("Middle-drag", "Slide"), ("Scroll", "Zoom"), ("W A S D", "Fly"), ("Space / Shift", "Up / down"), ("Ctrl", "Faster"), ("Double-click", "Orbit that block"), ("Page Up / Down", "Top layer"), ("H", "Fullbright"), ("G", "Next style"), ("F2", "Save picture"), ("F", "Walk / fly"), ("N", "Walk through walls"), ("B", "Blueprint")] {
+            for (a, b) in [("Drag", "Orbit"), ("Right-drag", "Look around"), ("Middle-drag", "Slide"), ("Scroll", "Zoom"), ("W A S D", "Fly"), ("Space / Shift", "Up / down"), ("Ctrl", "Faster"), ("Double-click", "Orbit that block"), ("Page Up / Down", "Top layer"), ("H", "Fullbright"), ("G", "Next style"), ("F2", "Save picture"), ("V", "Spectator"), ("F", "Walk"), ("N", "Walk through walls"), ("B", "Blueprint")] {
                 ui.weak(a);
                 ui.weak(b);
                 ui.end_row();
@@ -652,11 +659,53 @@ impl Viewer {
         }
     }
 
+    /// Goes back to orbiting, with the eye where it is.
+    fn leave(&mut self) {
+        if self.walk.is_some() || self.spectator.is_some() {
+            self.pivot = self.camera().eye - Camera::back(self.yaw, self.pitch) * self.distance;
+            (self.walk, self.spectator) = (None, None);
+        }
+    }
+
+    fn toggle_spectator(&mut self) {
+        let eye = self.camera().eye;
+        let on = self.spectator.is_none() && self.scene.is_some();
+        self.leave();
+        self.spectator = on.then_some(eye);
+    }
+
+    /// Level flight whatever the pitch, through blocks, stopping the moment the keys are let go.
+    fn spectate(&mut self, ui: &egui::Ui) {
+        let (motion, go, scroll, dt, leave) = ui.input(|i| {
+            let key = |k| i.key_down(k) as i32 as f32;
+            let back = Camera::back(self.yaw, 0.0);
+            let right = Vec3::Y.cross(back);
+            let level = (right * (key(Key::D) - key(Key::A)) - back * (key(Key::W) - key(Key::S))).normalize_or_zero();
+            let go = level + Vec3::Y * (key(Key::Space) - i.modifiers.shift as i32 as f32);
+            // Shift turns scrolling sideways, and Ctrl turns it into a zoom gesture.
+            let scroll = (i.smooth_scroll_delta().x + i.smooth_scroll_delta().y) * 0.003 + i.zoom_delta().ln();
+            let leave = i.key_pressed(Key::Escape) || i.viewport().focused == Some(false) && self.screenshot.is_none();
+            (i.pointer.motion().unwrap_or_default(), go * if i.modifiers.ctrl { 3.0 } else { 1.0 }, scroll, i.stable_dt.min(0.1), leave)
+        });
+        if leave {
+            return self.leave();
+        }
+        if self.captured {
+            self.yaw -= motion.x * 0.12;
+            self.pitch = (self.pitch + motion.y * 0.12).clamp(-89.9, 89.9);
+        }
+        self.speed = (self.speed * scroll.exp()).clamp(1.0, 200.0);
+        if let Some(eye) = &mut self.spectator
+            && go != Vec3::ZERO
+        {
+            *eye += go * self.speed * dt;
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn toggle_walk(&mut self) {
-        if let Some(w) = self.walk.take() {
-            // Carry on flying from the same spot.
-            self.pivot = w.eye() - Camera::back(self.yaw, self.pitch) * self.distance;
-            return;
+        if self.walk.is_some() {
+            return self.leave();
         }
         let Some(s) = &self.scene else { return };
         let Some((lo, hi)) = s.shown_bounds else { return };
@@ -671,6 +720,7 @@ impl Viewer {
             let seen = raycast(&s.shown, (lo, hi), eye, -Camera::back(self.yaw, self.pitch));
             Walker::on(&s.shapes, &s.shown, seen.map_or(IVec3::new((lo.x + hi.x) / 2, lo.y, (lo.z + hi.z) / 2), |(p, _)| p))
         });
+        self.spectator = None;
         // Look ahead rather than at the floor.
         self.pitch = self.pitch.clamp(-20.0, 20.0);
     }
@@ -705,8 +755,14 @@ impl Viewer {
         if !typing && ui.input(|i| i.key_pressed(Key::F)) {
             self.toggle_walk();
         }
+        if !typing && ui.input(|i| i.key_pressed(Key::V)) {
+            self.toggle_spectator();
+        }
         if !typing {
             self.switches(ui);
+        }
+        if self.spectator.is_some() {
+            return self.spectate(ui);
         }
         if self.walk.is_some() {
             return self.walk(ui);
@@ -795,10 +851,10 @@ impl Viewer {
         }
     }
 
-    /// Holds the mouse while walking, and lets go afterwards.
+    /// Holds the mouse while walking or spectating, and lets go afterwards.
     fn hold_mouse(&mut self, ctx: &egui::Context, middle: Pos2) {
         // The self-test must not take the mouse away from whoever is using the computer.
-        let want = self.walk.is_some() && self.screenshot.is_none();
+        let want = (self.walk.is_some() || self.spectator.is_some()) && self.screenshot.is_none();
         if want == self.captured {
             return;
         }
@@ -825,7 +881,7 @@ impl Viewer {
         self.hold_mouse(ui.ctx(), rect.center());
         let aspect = rect.width() / rect.height().max(1.0);
         let m = self.camera().matrix(aspect);
-        if self.walk.is_some() {
+        if self.walk.is_some() || self.spectator.is_some() {
             if self.captured && ui.input(|i| i.pointer.primary_pressed()) {
                 self.selected = self.block_at(rect.center(), rect, m);
             }
@@ -892,17 +948,22 @@ impl Viewer {
         if let Some((p, _)) = self.selected {
             self.outline_block(&ui.painter_at(rect), rect, m, p);
         }
-        if let Some(w) = &self.walk {
+        let hint = match (&self.walk, self.spectator) {
+            (Some(w), _) if w.noclip => Some("Walking through walls. N: stop at walls, F or Esc: orbit".to_string()),
+            (Some(_), _) => Some("Walking. N: go through walls, F or Esc: orbit".to_string()),
+            (_, Some(_)) => Some(format!("Spectator, {:.0} blocks a second. Scroll: speed, V or Esc: orbit", self.speed)),
+            _ => None,
+        };
+        if let Some(text) = hint {
             let paint = ui.painter_at(rect);
             for (width, color) in [(3.0, Color32::BLACK), (1.0, Color32::WHITE)] {
                 for d in [Vec2::X, Vec2::Y] {
                     paint.line_segment([rect.center() - d * 7.0, rect.center() + d * 7.0], Stroke::new(width, color));
                 }
             }
-            let text = if w.noclip { "Walking through walls. N: stop at walls, F or Esc: fly" } else { "Walking. N: go through walls, F or Esc: fly" };
             let at = rect.center_bottom() - Vec2::Y * 14.0;
             let font = egui::FontId::proportional(14.0);
-            paint.text(at + Vec2::splat(1.0), egui::Align2::CENTER_BOTTOM, text, font.clone(), Color32::BLACK);
+            paint.text(at + Vec2::splat(1.0), egui::Align2::CENTER_BOTTOM, &text, font.clone(), Color32::BLACK);
             paint.text(at, egui::Align2::CENTER_BOTTOM, text, font, Color32::WHITE);
         }
         Ok(())
@@ -934,6 +995,8 @@ impl eframe::App for Viewer {
             175 | 185 => input.events.push(egui::Event::ModifiersChanged(egui::Modifiers { shift: self.frames == 175, ..Default::default() })),
             190 | 200 => input.events.push(egui::Event::Key { key: Key::Space, physical_key: None, pressed: self.frames == 190, repeat: false, modifiers: Default::default() }),
             220 | 222 => input.events.push(egui::Event::Key { key: Key::G, physical_key: None, pressed: self.frames == 220, repeat: false, modifiers: Default::default() }),
+            486 | 498 => input.events.push(egui::Event::Key { key: Key::V, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }),
+            488 | 492 => input.events.push(egui::Event::Key { key: Key::W, physical_key: None, pressed: self.frames == 488, repeat: false, modifiers: Default::default() }),
             448 | 480 => input.events.push(egui::Event::Key { key: if self.frames == 448 { Key::F } else { Key::N }, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }),
             449 | 478 => input.events.push(egui::Event::Key { key: Key::W, physical_key: None, pressed: self.frames == 449, repeat: false, modifiers: Default::default() }),
             207 => input.events.push(egui::Event::Key { key: Key::H, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }),
@@ -1034,6 +1097,9 @@ impl Viewer {
             446 => self.look = None,
             450 | 479 | 484 => eprintln!("walking {:?}", self.walk.as_ref().map(|w| (w.feet, w.noclip))),
             482 => save(path.with_extension("walk.png")),
+            // Flies ahead at one height, then stays put once the key is up.
+            487 | 493 | 497 | 499 => eprintln!("spectating {:?}, eye {}", self.spectator.is_some(), self.camera().eye),
+            495 => save(path.with_extension("spectate.png")),
             // The blueprint and the first model, where the project has them.
             500 if self.plan().is_some() => self.show_source(true, None),
             512 if self.planning => save(path.with_extension("plan.png")),
@@ -1112,7 +1178,7 @@ pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
             photo: String::new(),
                 screenshot,
                 frames: 0,
-                walk: None,
+                walk: None, spectator: None, speed: 12.0,
                 captured: false,
                 planning: false,
                 sheet: None,
