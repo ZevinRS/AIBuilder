@@ -239,6 +239,8 @@ struct Viewer {
     speed: f32,
     /// The mouse is hidden and held, for looking around.
     captured: bool,
+    /// When the mouse was last taken hold of, and how often.
+    grabbed: (f64, u32),
     /// The blueprint is showing instead of the build.
     planning: bool,
     /// The blueprint on the graphics card, how much it is enlarged, and where its middle is.
@@ -862,13 +864,28 @@ impl Viewer {
         // In another window the mouse is free, and coming back takes hold of it again.
         let here = ctx.input(|i| i.viewport().focused != Some(false));
         let want = here && (self.walk.is_some() || self.spectator.is_some()) && self.screenshot.is_none();
-        if want == self.captured {
+        if want {
+            // Without this egui shows its own cursor again whenever the mouse comes back.
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+        }
+        // Movement only arrives once the window has noticed the mouse in it, which can fail when
+        // coming back from another window. Take hold again until it has.
+        let now = ctx.input(|i| i.time);
+        let missing = want && !ctx.input(|i| i.pointer.has_pointer());
+        let lost = missing && now - self.grabbed.0 > 0.1;
+        if missing {
+            ctx.request_repaint();
+        }
+        if want == self.captured && !lost {
             return;
         }
         self.captured = want;
         use egui::{CursorGrab, ViewportCommand::{CursorGrab as Grab, CursorPosition, CursorVisible}};
         if want {
-            ctx.send_viewport_cmd(CursorPosition(middle));
+            self.grabbed = (now, self.grabbed.1 + 1);
+            // The mouse cannot be placed while it is held, and only a new place counts as moving.
+            ctx.send_viewport_cmd(Grab(CursorGrab::None));
+            ctx.send_viewport_cmd(CursorPosition(middle + Vec2::splat((self.grabbed.1 % 5) as f32 * 3.0)));
         }
         ctx.send_viewport_cmd(Grab(if want { CursorGrab::Locked } else { CursorGrab::None }));
         ctx.send_viewport_cmd(CursorVisible(!want));
@@ -1187,6 +1204,7 @@ pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
                 frames: 0,
                 walk: None, spectator: None, speed: 12.0,
                 captured: false,
+                grabbed: (0.0, 0),
                 planning: false,
                 sheet: None,
                 zoom: 1.0,
