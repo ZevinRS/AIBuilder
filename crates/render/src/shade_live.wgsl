@@ -83,7 +83,12 @@ fn sun_at(pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let b = look.sun_proj * vec4<f32>(cross(n, side) * 0.07, 0.0);
     // Past the far end of the shadow picture nothing is in the way.
     var lit = 0.0;
-    for (var i = 0; i < 12; i++) {
+    // The widest samples go first. Where they agree, the rest would say the same.
+    for (var i = 11; i >= 0; i--) {
+        if (i == 7 && (lit <= 0.0 || lit >= 3.999)) {
+            lit *= 3.0;
+            break;
+        }
         let r = sqrt((f32(i) + 0.5) / 12.0);
         let t = f32(i) * 2.3999632;
         let q = p.xyz + a.xyz * (r * cos(t)) + b.xyz * (r * sin(t));
@@ -99,6 +104,51 @@ fn mirror_ray(pos: vec3<f32>, n: vec3<f32>, d: vec3<f32>, around: vec3<f32>, at:
     if (!h.found) { return backdrop(at, d); }
     // Lamps must not glare off the water.
     return min(h.color * (around + sun_at(h.pos, h.normal)) + h.glow, vec3<f32>(1.5));
+}
+
+/// Blocks of water below a place, up to 8, blended between columns so shallows have no steps.
+fn water_depth(pos: vec3<f32>) -> f32 {
+    let p = pos.xz - 0.5;
+    let f = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), fract(p));
+    let top = i32(floor(pos.y - 0.05));
+    var deep = array<f32, 4>(8.0, 8.0, 8.0, 8.0);
+    for (var i = 0; i < 4; i++) {
+        let c = vec3<i32>(i32(floor(p.x)) + (i & 1), top, i32(floor(p.y)) + (i >> 1u));
+        if (any(c < vec3<i32>(0)) || any(c >= look.dim.xyz * 16)) { continue; }
+        for (var k = 0; k < 8 && k <= c.y; k++) {
+            let id = step_at(c - vec3<i32>(0, k, 0)).id;
+            if (id != 0u && materials[id].color.a >= 1.0) {
+                deep[i] = f32(k);
+                break;
+            }
+        }
+    }
+    return mix(mix(deep[0], deep[1], f.x), mix(deep[2], deep[3], f.x), f.y);
+}
+
+fn swell(p: vec2<f32>) -> f32 {
+    return lattice(p * 0.13) * 0.6 + lattice(p * vec2<f32>(0.31, 0.47) + 5.0) * 0.28 + lattice(p * vec2<f32>(1.1, 0.8) + 9.0) * 0.12;
+}
+
+/// Water as in painted pictures of the sea. Colour first, then how much it covers.
+fn smooth_water(pos: vec3<f32>, n: vec3<f32>, view: vec3<f32>, tint: vec3<f32>, around: vec3<f32>) -> vec4<f32> {
+    let deep = 1.0 - exp(-water_depth(pos) * 0.4);
+    // The biome still shows a little.
+    let body = mix(mix(vec3<f32>(0.2, 0.33, 0.24), vec3<f32>(0.062, 0.115, 0.1), deep), tint, 0.05);
+    var m = n;
+    if (n.y > 0.5) {
+        let w = pos.xz + vec2<f32>(look.base.xz & vec2<i32>(1023));
+        let here = swell(w);
+        let slope = vec2<f32>(swell(w + vec2<f32>(0.35, 0.0)) - here, swell(w + vec2<f32>(0.0, 0.35)) - here);
+        // Far away the waves are smaller than a pixel.
+        m = normalize(vec3<f32>(-slope.x * 2.2, 1.0, -slope.y * 2.2) * vec3<f32>(1.0 / (1.0 + distance(pos, look.eye.xyz) * 0.004), 1.0, 1.0 / (1.0 + distance(pos, look.eye.xyz) * 0.004)));
+    }
+    let sun = sun_at(pos, m);
+    let rim = pow(1.0 - clamp(-dot(m, view), 0.0, 1.0), 5.0);
+    let d = reflect(view, m);
+    let glint = pow(max(dot(d, look.sun.xyz), 0.0), 90.0) * 0.35;
+    let c = body * (around + sun) + sky(vec3<f32>(d.x, abs(d.y), d.z)) * (0.03 + 0.35 * rim) + sun * glint;
+    return vec4<f32>(c, mix(0.5, 0.97, deep));
 }
 
 fn shade(v: Live, blended: bool) -> vec4<f32> {
@@ -138,6 +188,12 @@ fn shade(v: Live, blended: bool) -> vec4<f32> {
     if (blended) {
         keep = select(c.a * v.color.a, 0.6, kind == 1u);
         shiny = 0.03 + select(0.08, 0.2, kind == 1u) * rim;
+        if (kind == 1u && look.style.x > 0.5) { shiny = 0.0; }
+        if (kind == 1u && look.style.x > 1.5) {
+            let w = smooth_water(pos, n, view, color, around);
+            out = w.rgb;
+            keep = w.a;
+        }
         if (kind == 1u && n.y > 0.5) {
             let w = pos.xz + vec2<f32>(look.base.xz & vec2<i32>(1023));
             m = normalize(vec3<f32>(0.03 * sin(w.x * 2.1 + w.y * 1.3) + 0.02 * sin(w.x * 5.3 - w.y * 3.7), 1.0, 0.03 * sin(w.y * 2.7 - w.x * 0.9) + 0.02 * sin(w.y * 6.1 + w.x * 2.9)));
@@ -151,12 +207,16 @@ fn shade(v: Live, blended: bool) -> vec4<f32> {
     if (shiny > 0.02) {
         var d = reflect(view, m);
         if (dot(d, n) < 0.02) { d = normalize(d + n * (0.02 - dot(d, n))); }
-        out = mix(out, mirror_ray(pos, n, d, around, v.clip.xy), shiny);
+        // Looking down, reflections are too faint to tell from plain sky, and tracing them is most of the work.
+        let clear = smoothstep(0.03, 0.045, shiny);
+        var seen = sky(d);
+        if (clear > 0.0) { seen = mix(seen, mirror_ray(pos, n, d, around, v.clip.xy), clear); }
+        out = mix(out, seen, shiny);
         alpha = mix(keep, 1.0, shiny);
     }
     if (look.size.w < 0.5 && look.eye.w < 0.5) {
         let away = max(distance(pos, look.eye.xyz) - look.extra.w, 0.0) / look.extra.w;
-        out = mix(sky(vec3<f32>(view.x, 0.02, view.z)) * alpha, out, exp(-away * 0.35));
+        out = mix(sky(vec3<f32>(view.x, 0.02, view.z)) * alpha, out, exp(-away * 0.35 * look.style.z));
     }
     // Written so that anything that is not a number comes out as 0.
     out = select(vec3<f32>(0.0), min(out, vec3<f32>(1e4)), out > vec3<f32>(0.0));

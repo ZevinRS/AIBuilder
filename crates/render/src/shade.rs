@@ -26,11 +26,33 @@ pub struct Look {
     /// How brightly lamps themselves shine, and how much they light what is around them. 1 is normal.
     pub glow: f32,
     pub lamps: f32,
+    /// How the window draws water. Traced pictures always reflect.
+    pub water: Water,
+    /// These are all 1 normally: clouds, haze in the distance, the soft halo around bright things,
+    /// brightness and strength of colour.
+    pub clouds: f32,
+    pub haze: f32,
+    pub bloom: f32,
+    pub brightness: f32,
+    pub color: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Water {
+    Reflections,
+    Plain,
+    /// Pale shallows, deep blue further out and broad soft waves, without the block pattern.
+    Smooth,
 }
 
 impl Look {
     pub fn new(studio: bool, sun: [f32; 2]) -> Look {
-        Look { studio, sun, glow: 1.0, lamps: 1.0 }
+        Look { studio, sun, glow: 1.0, lamps: 1.0, water: Water::Reflections, clouds: 1.0, haze: 1.0, bloom: 1.0, brightness: 1.0, color: 1.0 }
+    }
+
+    /// The parts that change how light spreads, which is slow to work out again.
+    pub(crate) fn lighting(&self) -> Look {
+        Look { lamps: self.lamps, ..Look::new(self.studio, self.sun) }
     }
 }
 
@@ -51,6 +73,15 @@ pub(crate) struct Uniform {
     pub(crate) base: [i32; 4],
     pub(crate) extra: [f32; 4],
     pub(crate) ground: [f32; 4],
+    pub(crate) style: [f32; 4],
+    pub(crate) tone: [f32; 4],
+}
+
+impl Uniform {
+    fn set_style(&mut self, look: &Look) {
+        self.style = [look.water as u8 as f32, look.clouds, look.haze, look.bloom];
+        self.tone = [look.brightness, look.color, 0.0, 0.0];
+    }
 }
 
 pub(crate) struct Scene {
@@ -121,6 +152,7 @@ fn spread(i: u32, a: f64) -> f32 {
 pub(crate) struct Finish {
     bright: wgpu::RenderPipeline,
     down: wgpu::RenderPipeline,
+    up: wgpu::RenderPipeline,
     finish: wgpu::RenderPipeline,
     measure: wgpu::RenderPipeline,
     smooth: wgpu::Sampler,
@@ -132,7 +164,7 @@ impl Finish {
     /// `source` is code that declares binding 1 and `pixel`, which reads one unfinished pixel.
     pub(crate) fn new(d: &wgpu::Device, source: &str) -> Finish {
         let post = module(d, &[source, include_str!("shade_post.wgsl")]);
-        let screen = |vs, fs, format| {
+        let screen = |vs, fs, format, blend| {
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: None,
                 layout: None,
@@ -140,16 +172,18 @@ impl Finish {
                 primitive: Default::default(),
                 depth_stencil: None,
                 multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState { module: &post, entry_point: Some(fs), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
+                fragment: Some(wgpu::FragmentState { module: &post, entry_point: Some(fs), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })] }),
                 multiview_mask: None,
                 cache: None,
             })
         };
+        let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
         Finish {
-            bright: screen("vs", "fs_bright", HALF),
-            down: screen("vs", "fs_down", HALF),
-            finish: screen("vs_final", "fs_final", COLOR),
-            measure: screen("vs", "fs_meter", HALF),
+            bright: screen("vs", "fs_bright", HALF, None),
+            down: screen("vs", "fs_down", HALF, None),
+            up: screen("vs", "fs_up", HALF, Some(wgpu::BlendState { color: add, alpha: add })),
+            finish: screen("vs_final", "fs_final", COLOR, None),
+            measure: screen("vs", "fs_meter", HALF, None),
             meter: {
                 let t = texture(d, 256, 256, 9, HALF, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
                 (0..9).map(|i| t.create_view(&wgpu::TextureViewDescriptor { base_mip_level: i, mip_level_count: Some(1), ..Default::default() })).collect()
@@ -161,14 +195,18 @@ impl Finish {
     pub(crate) fn run(&self, d: &wgpu::Device, enc: &mut wgpu::CommandEncoder, uniform: &wgpu::Buffer, source: wgpu::BindingResource, bloom: &wgpu::Texture, target: &wgpu::Texture) {
         let level = |i| bloom.create_view(&wgpu::TextureViewDescriptor { base_mip_level: i, mip_level_count: Some(1), ..Default::default() });
         let levels: Vec<_> = (0..BLOOM_LEVELS).map(level).collect();
-        let all = bloom.create_view(&Default::default());
         let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         let (uniform, source) = (entry(0, uniform.as_entire_binding()), entry(1, source));
         let smooth = entry(3, wgpu::BindingResource::Sampler(&self.smooth));
         let image = |v| entry(2, wgpu::BindingResource::TextureView(v));
         let mut screen = |pipeline: &wgpu::RenderPipeline, to: &wgpu::TextureView, entries: &[wgpu::BindGroupEntry]| {
+            let add = std::ptr::eq(pipeline, &self.up);
             let bind = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipeline.get_bind_group_layout(0), entries });
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { color_attachments: &[attach(to, 0.0)], ..Default::default() });
+            let mut color = attach(to, 0.0);
+            if let (true, Some(c)) = (add, &mut color) {
+                c.ops.load = wgpu::LoadOp::Load;
+            }
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { color_attachments: &[color], ..Default::default() });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);
@@ -177,12 +215,15 @@ impl Finish {
         for i in 1..levels.len() {
             screen(&self.down, &levels[i], &[image(&levels[i - 1]), smooth.clone()]);
         }
+        for i in (1..levels.len()).rev() {
+            screen(&self.up, &levels[i - 1], &[image(&levels[i]), smooth.clone()]);
+        }
         screen(&self.measure, &self.meter[0], &[uniform.clone(), source.clone()]);
         for i in 1..self.meter.len() {
             screen(&self.down, &self.meter[i], &[image(&self.meter[i - 1]), smooth.clone()]);
         }
         let meter = entry(4, wgpu::BindingResource::TextureView(&self.meter[8]));
-        screen(&self.finish, &target.create_view(&Default::default()), &[uniform, source, image(&all), smooth, meter]);
+        screen(&self.finish, &target.create_view(&Default::default()), &[uniform, source, image(&levels[0]), smooth, meter]);
     }
 }
 
@@ -324,7 +365,7 @@ impl Renderer {
         let (a, r) = (spread(i, 0.6457513110645906) * std::f32::consts::TAU, spread(i, 0.3166247903553998).sqrt() * 0.05 * wobble);
         let toward = (target - eye).normalize_or(Vec3::NEG_Z);
         let ortho = matches!(camera.projection, Projection::Orthographic { .. });
-        Uniform {
+        let mut u = Uniform {
             view_proj: view_proj.to_cols_array_2d(),
             inverse: view_proj.inverse().to_cols_array_2d(),
             sun_proj: sun_proj.to_cols_array_2d(),
@@ -339,7 +380,11 @@ impl Renderer {
             base: base.extend(0).to_array(),
             extra: [PAGE as f32, a.cos() * r, a.sin() * r, eye.distance(center).max(radius * 1.5)],
             ground: [0.0; 4],
-        }
+            style: [0.0; 4],
+            tone: [0.0; 4],
+        };
+        u.set_style(look);
+        u
     }
 
     /// Adds samples to a canvas. Start a new canvas, or call [`Canvas::reset`], when anything changes.
@@ -409,11 +454,12 @@ impl Renderer {
     }
 
     /// Turns the samples so far into a finished picture.
-    pub fn develop(&self, canvas: &Canvas, target: &Target) -> Result<()> {
+    pub fn develop(&self, canvas: &Canvas, look: &Look, target: &Target) -> Result<()> {
         let s = self.shader.as_ref().context("shader mode has no scene")?;
         let d = &self.device;
         let mut u = Uniform::zeroed();
         u.size = [canvas.width as f32, canvas.height as f32, canvas.samples as f32, 0.0];
+        u.set_style(look);
         self.queue.write_buffer(&s.uniform, 0, bytemuck::bytes_of(&u));
         let mut enc = d.create_command_encoder(&Default::default());
         s.finish.run(d, &mut enc, &s.uniform, canvas.total.as_entire_binding(), &canvas.bloom, &target.color);
@@ -425,7 +471,7 @@ impl Renderer {
         let mut canvas = self.canvas(width, height);
         self.trace(&mut canvas, camera, look, samples)?;
         let target = self.target(width, height);
-        self.develop(&canvas, &target)?;
+        self.develop(&canvas, look, &target)?;
         self.picture(&target)
     }
 

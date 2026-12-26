@@ -6,6 +6,8 @@ use rustc_hash::FxHashMap;
 
 /// How far a light source reaches, in blocks. One section, so neighbouring cells cover it.
 const REACH: i32 = 16;
+/// Numbers kept for each section.
+const BRICK: usize = 2050;
 /// Most lights a section considers. Crowded areas use an even share, scaled up to match.
 const MOST: usize = 128;
 
@@ -17,7 +19,8 @@ pub struct Voxels {
     pub bounds: (IVec3, IVec3),
     /// Per section: 0 when empty, otherwise the brick number plus one.
     pub grid: Vec<u32>,
-    /// Two entries of `materials` per number, 0 for air.
+    /// Per section, two entries of `materials` per number, 0 for air, then a bit for each
+    /// 4x4x4 part that has anything in it.
     pub bricks: Vec<u32>,
     /// Every kind of block used, then the flat faces they are made of. See `Material` in the shader.
     pub materials: Vec<[f32; 16]>,
@@ -62,7 +65,8 @@ impl Voxels {
             if sec.uniform() == Some(StateId::AIR) {
                 continue;
             }
-            v.grid[cell(k)] = (v.bricks.len() / 2048 + 1) as u32;
+            v.grid[cell(k)] = (v.bricks.len() / BRICK + 1) as u32;
+            let mut parts = 0u64;
             for i in 0..4096 {
                 let s = sec.get(i);
                 let id = if s == StateId::AIR { 0 } else {
@@ -79,6 +83,8 @@ impl Voxels {
                 if id == 0 {
                     continue;
                 }
+                let l = aib_core::world::local_pos(i) / 4;
+                parts |= 1 << (l.y * 16 + l.z * 4 + l.x);
                 let mat = v.materials[id as usize];
                 let p = k * 16 + aib_core::world::local_pos(i);
                 if mat[4] + mat[5] + mat[6] <= 0.0 || Dir::ALL.iter().all(|d| {
@@ -94,6 +100,7 @@ impl Voxels {
                     near[cell(n)].push(id);
                 }
             }
+            v.bricks.extend([parts as u32, (parts >> 32) as u32]);
         }
         let blocks = v.materials.len() as f32;
         v.materials.iter_mut().for_each(|mat| mat[8] += blocks);

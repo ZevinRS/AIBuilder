@@ -29,12 +29,13 @@ fn glimpse(start_at: vec3<f32>, d_in: vec3<f32>, reach: f32, away: f32, rough: f
     for (var i = 0; i < 260; i++) {
         let c = vec3<i32>(floor(start_at + d * (t + 2e-4)));
         if (t >= far || any(c < vec3<i32>(0)) || any(c >= look.dim.xyz * 16)) { return h; }
-        let id = voxel(c);
+        let at = step_at(c);
+        let id = at.id;
         var lo = vec3<f32>(c);
         var size = 1.0;
-        if (id == 0xffffffffu) {
-            lo = vec3<f32>((c >> vec3<u32>(4u)) * 16);
-            size = 16.0;
+        if (at.size > 1) {
+            lo = vec3<f32>(c & vec3<i32>(-at.size));
+            size = f32(at.size);
         } else if (id != 0u) {
             let m = materials[id];
             let first = u32(m.more.x);

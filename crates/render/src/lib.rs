@@ -15,5 +15,5 @@ pub mod voxels;
 pub use camera::Camera;
 pub use gpu::Renderer;
 pub use light::Light;
-pub use shade::Look;
+pub use shade::{Look, Water};
 pub use voxels::Voxels;

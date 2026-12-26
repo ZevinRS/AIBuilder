@@ -23,6 +23,10 @@ struct Look {
     extra: vec4<f32>,
     /// Points of light on the studio floor: first x and z, distance apart, how many along each side.
     ground: vec4<f32>,
+    /// Kind of water (0 reflects, 1 plain, 2 smooth), clouds, haze, bloom.
+    style: vec4<f32>,
+    /// Brightness, strength of colour.
+    tone: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> look: Look;
 

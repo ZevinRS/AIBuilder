@@ -56,12 +56,15 @@ pub(crate) struct Live {
     shadow: [wgpu::TextureView; 2],
     baked: Option<Baked>,
     screen: Option<Screen>,
+    /// The view last drawn, and how settled its light was.
+    shown: Option<(glam::Mat4, (u32, u32), Look, u32)>,
 }
 
 impl Live {
     /// Drops the light of a build that has changed.
     pub(crate) fn forget(mut self) -> Live {
         self.baked = None;
+        self.shown = None;
         self
     }
 
@@ -121,6 +124,7 @@ impl Live {
             layout,
             baked: None,
             screen: None,
+            shown: None,
         }
     }
 }
@@ -181,7 +185,10 @@ impl Renderer {
         let build = |pass: &mut wgpu::RenderPass, pipelines: &[wgpu::RenderPipeline; 2], blend: bool| {
             pass.set_pipeline(&pipelines[blend as usize]);
             pass.set_index_buffer(self.indices.0.slice(..), wgpu::IndexFormat::Uint32);
-            for (i, (b, sorted)) in order.iter().enumerate() {
+            // Solid faces go nearest first, so what they hide is never shaded.
+            for k in 0..order.len() {
+                let i = if blend { k } else { order.len() - 1 - k };
+                let (b, sorted) = &order[i];
                 if let Some((buf, count)) = if blend { &b.translucent } else { &b.opaque } {
                     let place = i as u32 + if blend { n } else { 0 };
                     if let (true, Some(s)) = (blend, sorted) {
@@ -193,8 +200,8 @@ impl Renderer {
             }
         };
 
-        // How bright lamps look changes nothing that is kept.
-        let kept = Look { glow: 1.0, ..*look };
+        // Most settings change nothing that is kept.
+        let kept = look.lighting();
         if baked.look != Some(kept) {
             (baked.look, baked.samples, baked.done) = (Some(kept), 0, 0);
             self.queue.write_buffer(&live.uniform, 0, bytemuck::bytes_of(&u));
@@ -250,6 +257,14 @@ impl Renderer {
             }
         }
 
+        // While light settles over a still view, draw again only once it holds twice the samples.
+        let settling = baked.samples < SAMPLES;
+        let now = camera.matrix(size.0 as f32 / size.1 as f32);
+        if settling && live.shown.is_some_and(|(m, s, l, n)| (m, s, l) == (now, size, *look) && baked.samples < (n * 2).max(1)) {
+            return Ok(true);
+        }
+        live.shown = Some((now, size, *look, baked.samples));
+
         self.queue.write_buffer(&live.uniform, 0, bytemuck::bytes_of(&u));
         let mut entries = vec![
             entry(0, live.uniform.as_entire_binding()),
@@ -291,7 +306,7 @@ impl Renderer {
         }
         live.finish.run(d, &mut enc, &live.uniform, view(&screen.flat), &screen.bloom, &target.color);
         self.queue.submit([enc.finish()]);
-        Ok(baked.samples < SAMPLES)
+        Ok(settling)
     }
 
     /// Corners that share a place and direction share their light, which saves most of the work.

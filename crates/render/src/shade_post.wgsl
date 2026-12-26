@@ -62,14 +62,20 @@ fn fs_down(v: Full) -> @location(0) vec4<f32> {
     return vec4<f32>(c / 16.0, 1.0);
 }
 
-fn soft(uv: vec2<f32>, level: f32) -> vec3<f32> {
-    let px = 1.0 / vec2<f32>(textureDimensions(source, i32(level)));
+fn soft(uv: vec2<f32>) -> vec3<f32> {
+    let px = 1.0 / vec2<f32>(textureDimensions(source));
     var c = vec3<f32>(0.0);
     for (var i = 0; i < 9; i++) {
         let o = vec2<f32>(f32(i % 3) - 1.0, f32(i / 3) - 1.0);
-        c += textureSampleLevel(source, smooth_samp, uv + o * px * 0.7, level).rgb * (2.0 - abs(o.x)) * (2.0 - abs(o.y));
+        c += textureSampleLevel(source, smooth_samp, uv + o * px * 0.7, 0.0).rgb * (2.0 - abs(o.x)) * (2.0 - abs(o.y));
     }
     return c / 16.0;
+}
+
+/// Adds a smaller, softer level of glow to the one above it.
+@fragment
+fn fs_up(v: Full) -> @location(0) vec4<f32> {
+    return vec4<f32>(soft(v.clip.xy * 0.5 / vec2<f32>(textureDimensions(source))), 0.0);
 }
 
 // Keeps colours rich and only pales the very brightest.
@@ -90,10 +96,10 @@ fn fs_final(v: Full) -> @location(0) vec4<f32> {
     let here = mean(vec2<i32>(v.clip.xy));
     var c = here.rgb;
     let uv = v.clip.xy / look.size.xy;
-    c += (soft(uv, 0.0) + soft(uv, 1.0) + soft(uv, 2.0) + soft(uv, 3.0) + soft(uv, 4.0)) * 0.05;
-    c *= v.exposure;
+    c += soft(uv) * 0.05 * look.style.w;
+    c *= v.exposure * look.tone.x;
     let grey = dot(c, vec3<f32>(0.21, 0.72, 0.07));
-    c = max(mix(vec3<f32>(grey), c, 0.97), vec3<f32>(0.0));
+    c = max(mix(vec3<f32>(grey), c, 0.97 * look.tone.y), vec3<f32>(0.0));
     // Pale blocks keep their shading; the sky stays vivid.
     c = film(c, mix(0.76, 0.42, here.a));
     c = pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));

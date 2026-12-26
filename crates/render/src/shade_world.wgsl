@@ -37,9 +37,9 @@ fn billow(p: vec2<f32>) -> f32 {
 }
 
 fn clouds(d: vec3<f32>, behind: vec3<f32>) -> vec3<f32> {
-    if (d.y < 0.01) { return behind; }
+    if (d.y < 0.01 || look.style.y <= 0.0) { return behind; }
     let p = d.xz / (d.y + 0.12) * 1.5 + 11.0;
-    let thick = smoothstep(0.5, 0.68, billow(p));
+    let thick = smoothstep(0.5, 0.68, billow(p) + (look.style.y - 1.0) * 0.14) * min(look.style.y * 4.0, 1.0);
     // Thinner towards the sun means brighter on that side.
     let toward = smoothstep(0.42, 0.8, billow(p + look.sun.xz * 0.16));
     let lit = look.sun_color.rgb * mix(0.62, 0.2, toward) + look.horizon.rgb * 0.35;
@@ -64,7 +64,23 @@ fn voxel(c: vec3<i32>) -> u32 {
     if (b == 0u) { return 0xffffffffu; }
     let l = c & vec3<i32>(15);
     let i = u32((l.y * 16 + l.z) * 16 + l.x);
-    return (bricks[(b - 1u) * 2048u + i / 2u] >> ((i & 1u) * 16u)) & 0xffffu;
+    return (bricks[(b - 1u) * 2050u + i / 2u] >> ((i & 1u) * 16u)) & 0xffffu;
+}
+
+/// How much empty space surrounds a cell: 16 for its whole section, 4 for its part of it, or 1.
+struct Step { id: u32, size: i32 }
+
+fn step_at(c: vec3<i32>) -> Step {
+    let s = c >> vec3<u32>(4u);
+    let b = grid[u32((s.y * look.dim.z + s.z) * look.dim.x + s.x)];
+    if (b == 0u) { return Step(0u, 16); }
+    let first = (b - 1u) * 2050u;
+    let l = c & vec3<i32>(15);
+    let q = l >> vec3<u32>(2u);
+    let part = u32(q.y * 16 + q.z * 4 + q.x);
+    if (((bricks[first + 2048u + (part >> 5u)] >> (part & 31u)) & 1u) == 0u) { return Step(0u, 4); }
+    let i = u32((l.y * 16 + l.z) * 16 + l.x);
+    return Step((bricks[first + i / 2u] >> ((i & 1u) * 16u)) & 0xffffu, 1);
 }
 
 struct Hit { pos: vec3<f32>, normal: vec3<f32>, id: u32, found: bool }
@@ -89,12 +105,13 @@ fn walk(start_at: vec3<f32>, d_in: vec3<f32>, reach: f32, goal: vec3<i32>) -> Hi
     for (var i = 0; i < 260; i++) {
         let c = vec3<i32>(floor(start_at + d * (t + 2e-4)));
         if (t >= far || any(c < vec3<i32>(0)) || any(c >= look.dim.xyz * 16) || all(c == goal)) { return h; }
-        let id = voxel(c);
+        let at = step_at(c);
+        let id = at.id;
         var lo = vec3<f32>(c);
         var size = 1.0;
-        if (id == 0xffffffffu) {
-            lo = vec3<f32>((c >> vec3<u32>(4u)) * 16);
-            size = 16.0;
+        if (at.size > 1) {
+            lo = vec3<f32>(c & vec3<i32>(-at.size));
+            size = f32(at.size);
         } else if (id != 0u && any(c != start)) {
             let density = materials[id].color.a;
             if (density > 0.0 && (density >= 1.0 || rnd() < density)) {

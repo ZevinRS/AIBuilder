@@ -8,7 +8,7 @@ use aib_build::export::Format;
 use aib_build::level::Options;
 use aib_core::{IVec3, StateId, World};
 use aib_render::gpu::Target;
-use aib_render::{Camera, Look, Renderer, camera::Projection};
+use aib_render::{Camera, Look, Water, Renderer, camera::Projection};
 use anyhow::{Context as _, Result, anyhow};
 use eframe::egui::{self, Color32, Key, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::{Mat4, Vec3};
@@ -79,6 +79,31 @@ fn projects(dir: &Path) -> Vec<(String, SystemTime)> {
         .collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     v
+}
+
+/// Shader settings as text, one per line. The sun is left out, since it depends on the build.
+fn tuning(l: &Look) -> String {
+    let water = match l.water { Water::Reflections => "reflections", Water::Plain => "plain", Water::Smooth => "smooth" };
+    format!("water {water}\nglow {}\nlamps {}\nbloom {}\nbrightness {}\ncolor {}\nhaze {}\nclouds {}\n", l.glow, l.lamps, l.bloom, l.brightness, l.color, l.haze, l.clouds)
+}
+
+/// Puts saved settings on a look. Anything missing or unreadable stays as it was.
+fn tuned(text: &str, mut l: Look) -> Look {
+    for (name, value) in text.lines().filter_map(|t| t.split_once(' ')) {
+        let slot = match name {
+            "water" => {
+                l.water = match value { "plain" => Water::Plain, "smooth" => Water::Smooth, _ => Water::Reflections };
+                continue;
+            }
+            "glow" => &mut l.glow, "lamps" => &mut l.lamps, "bloom" => &mut l.bloom, "brightness" => &mut l.brightness,
+            "color" => &mut l.color, "haze" => &mut l.haze, "clouds" => &mut l.clouds,
+            _ => continue,
+        };
+        if let Ok(v) = value.trim().parse::<f32>() && v.is_finite() {
+            *slot = v.clamp(0.0, 2.0);
+        }
+    }
+    l
 }
 
 /// Loads projects and prepares scenes away from the window, so it never stutters.
@@ -220,6 +245,8 @@ struct Viewer {
     look: Option<Look>,
     /// Its settings from before it was switched off.
     last_look: Option<Look>,
+    /// The shader settings as saved.
+    tuned: String,
     /// Shader mode is still working out its light.
     settling: bool,
     selected: Option<(IVec3, StateId)>,
@@ -460,11 +487,37 @@ impl Viewer {
                 ui.label("Height").on_hover_text("Below 0 is night");
                 ui.add(egui::Slider::new(&mut look.sun[1], -40.0..=85.0).fixed_decimals(0).suffix("°"));
             });
-            for (name, value, about) in [("Glow", &mut look.glow, "How bright light sources look"), ("Lamps", &mut look.lamps, "How much light sources light up their surroundings")] {
+            ui.horizontal(|ui| {
+                ui.label("Water");
+                for (name, value, about) in [("Mirror", Water::Reflections, "Reflects what is around it. Uses the most graphics power"), ("Plain", Water::Plain, "No reflections"), ("Smooth", Water::Smooth, "Pale shallows, deep blue further out, soft waves")] {
+                    ui.selectable_value(&mut look.water, value, name).on_hover_text(about);
+                }
+            });
+            for (name, value, about) in [
+                ("Glow", &mut look.glow, "How bright light sources look"),
+                ("Lamps", &mut look.lamps, "How much light sources light up their surroundings"),
+                ("Bloom", &mut look.bloom, "The soft halo around bright things"),
+                ("Bright", &mut look.brightness, "Brightness of the whole picture"),
+                ("Color", &mut look.color, "How strong colors are"),
+                ("Haze", &mut look.haze, "How much the distance fades into the sky"),
+                ("Clouds", &mut look.clouds, "How cloudy the sky is"),
+            ] {
                 ui.horizontal(|ui| {
                     ui.label(name).on_hover_text(about);
                     ui.add(egui::Slider::new(value, 0.0..=2.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|t| t.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0)));
                 });
+            }
+            let usual = Look::new(look.studio, look.sun);
+            if ui.add_enabled(*look != usual, egui::Button::new("Reset")).on_hover_text("Back to the usual look. Keeps the sun where it is").clicked() {
+                *look = usual;
+            }
+            // Kept for next time, once a slider is let go.
+            let now = tuning(look);
+            if now != self.tuned && self.screenshot.is_none() && !ui.input(|i| i.pointer.any_down()) {
+                if let Ok(d) = data_dir() {
+                    _ = std::fs::write(d.join("look.txt"), &now);
+                }
+                self.tuned = now;
             }
         }
 
@@ -652,7 +705,7 @@ impl Viewer {
             return;
         }
         let sun = self.look.or(self.last_look).map_or([(self.yaw - 50.0 + 180.0).rem_euclid(360.0) - 180.0, 36.0], |l| l.sun);
-        let kept = self.look.or(self.last_look).unwrap_or(Look::new(false, sun));
+        let kept = self.look.or(self.last_look).unwrap_or(tuned(&self.tuned, Look::new(false, sun)));
         self.last_look = Some(kept);
         self.look = style.map(|studio| Look { studio, sun, ..kept });
         if self.look.is_some() && !self.asked.lit {
@@ -1194,6 +1247,7 @@ pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
                 drawn: None,
                 look: None,
                 last_look: None,
+                tuned: if screenshot.is_some() { String::new() } else { data_dir().ok().and_then(|d| std::fs::read_to_string(d.join("look.txt")).ok()).unwrap_or_default() },
                 settling: false,
                 selected: None,
             origin: None,
@@ -1267,6 +1321,76 @@ mod tests {
                 }
                 println!("sun {sun} {label}: {flashes} flashes, worst {:.1} at frame {} ({}, {})", worst.0, worst.1, worst.2 % (w / cell) * cell, worst.2 / (w / cell) * cell);
             }
+        }
+    }
+
+    #[test]
+    fn shader_settings_are_kept() {
+        let l = Look { water: Water::Smooth, haze: 0.4, color: 1.3, ..Look::new(true, [1.0, 2.0]) };
+        assert_eq!(tuned(&tuning(&l), Look::new(true, [1.0, 2.0])), l);
+        assert_eq!(tuned("haze nonsense\nold 3\nglow 99", Look::new(false, [0.0, 0.0])), Look { glow: 2.0, ..Look::new(false, [0.0, 0.0]) });
+    }
+
+    /// What shader mode asks of the graphics card: time for each frame, power at 60 frames a second,
+    /// and the work of settling light. Run with AIB_BENCH set to "folder|project|label"; it saves
+    /// a picture of every view to compare.
+    #[test]
+    #[ignore]
+    fn shader_cost() {
+        let place = std::env::var("AIB_BENCH").unwrap();
+        let [dir, name, label] = place.split('|').collect::<Vec<_>>()[..] else { panic!("folder|project|label") };
+        let smi = |what: &str| {
+            let o = std::process::Command::new("nvidia-smi").args([&format!("--query-gpu={what}"), "--format=csv,noheader,nounits"]).output();
+            o.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f32>().ok()).unwrap_or(f32::NAN)
+        };
+        let mut app = App::load().unwrap();
+        let world = aib_build::Project::open(&app.assets.registry, Path::new(dir), name).unwrap().world;
+        app.show_lit(&world).unwrap();
+        let (lo, hi) = world.bounds().unwrap();
+        let (mid, size) = ((lo + hi).as_vec3() / 2.0, (hi - lo).as_vec3());
+        let mut gpu = app.gpu.as_ref().unwrap().lock().unwrap();
+        let wait = |g: &Renderer| _ = g.device.poll(eframe::wgpu::PollType::wait_indefinitely()).unwrap();
+        let t = gpu.target(1920, 1080);
+        // The label can end in a kind of water, such as after-smooth.
+        let look = tuned(&format!("water {}", label.rsplit('-').next().unwrap()), Look::new(false, [-110.0, 36.0]));
+        let view = |yaw: f32, pitch: f32, away: f32| Camera { eye: mid + Camera::back(yaw, pitch) * size.length() * away, target: mid, up: Camera::up(yaw, pitch), projection: Projection::Perspective { fov: FOV } };
+        let (start, mut frames) = (std::time::Instant::now(), 1);
+        while gpu.draw_live(&view(20.0, 22.0, 0.9), &look, &t).unwrap() {
+            wait(&gpu);
+            frames += 1;
+        }
+        wait(&gpu);
+        println!("{label} {name}: light settles in {frames} frames, {:.0} ms of work", start.elapsed().as_secs_f32() * 1000.0);
+        println!("  idle {:.0} W", smi("power.draw"));
+        for (at, pitch, away) in [("far", 22.0, 0.9), ("near", 14.0, 0.35), ("low", 4.0, 0.2)] {
+            let c = view(20.0, pitch, away);
+            gpu.draw_live(&c, &look, &t).unwrap();
+            gpu.picture(&t).unwrap().save(Path::new(dir).join(format!("{name}_{at}_{label}.png"))).unwrap();
+            let (start, mut cpu) = (std::time::Instant::now(), 0.0);
+            for i in 0..150 {
+                let one = std::time::Instant::now();
+                gpu.draw_live(&view(20.0 + i as f32 * 0.2, pitch, away), &look, &t).unwrap();
+                cpu += one.elapsed().as_secs_f32();
+                wait(&gpu);
+            }
+            let ms = start.elapsed().as_secs_f32() * 1000.0 / 150.0;
+            let (start, mut watts) = (std::time::Instant::now(), vec![]);
+            for i in 0..240 {
+                gpu.draw_live(&view(20.0 + i as f32 * 0.2, pitch, away), &look, &t).unwrap();
+                if i % 40 == 39 && i > 90 {
+                    watts.push(smi("power.draw"));
+                }
+                std::thread::sleep(std::time::Duration::from_secs_f32((i as f32 + 1.0) / 60.0).saturating_sub(start.elapsed()));
+            }
+            // At a tiny size only the geometry is left.
+            let small = gpu.target(64, 36);
+            let start = std::time::Instant::now();
+            for i in 0..100 {
+                gpu.draw_live(&view(20.0 + i as f32 * 0.2, pitch, away), &look, &small).unwrap();
+                wait(&gpu);
+            }
+            println!("  geometry alone: {:.2} ms", start.elapsed().as_secs_f32() * 10.0);
+            println!("  {at}: {ms:.2} ms a frame, of which {:.2} preparing; {:.0} W at 60 a second, {:.0} MHz", cpu * 1000.0 / 150.0, watts.iter().sum::<f32>() / watts.len() as f32, smi("clocks.gr"));
         }
     }
 

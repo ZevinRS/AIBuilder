@@ -462,7 +462,8 @@ fn dead_ends(reg: &Registry, models: &aib_assets::BlockModels, world: &World, be
 fn short_support(reg: &Registry, world: &World, p: IVec3) -> Option<String> {
     let s = world.get(p);
     let same = |q: IVec3| reg.block(world.get(q)).id == reg.block(s).id;
-    if !reg.info(s).full_cube || !reg.info(world.get(p + IVec3::Y)).air || !(1..4).all(|k| same(p - IVec3::Y * k)) {
+    // Cloth hangs and holds nothing up.
+    if reg.block(s).short().ends_with("_wool") || !reg.info(s).full_cube || !reg.info(world.get(p + IVec3::Y)).air || !(1..4).all(|k| same(p - IVec3::Y * k)) {
         return None;
     }
     let sides = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z];
@@ -489,7 +490,7 @@ fn short_foot(reg: &Registry, world: &World, p: IVec3) -> Option<String> {
     let s = world.get(p);
     let b = reg.block(s);
     let open = |q: IVec3| !reg.info(world.get(q)).blocks_motion;
-    let post = b.is("FenceBlock") || b.is("WallBlock") || reg.info(s).full_cube && reg.get(s, "axis").is_none_or(|a| a == "y") && !b.is("LeavesBlock");
+    let post = !b.short().ends_with("_wool") && (b.is("FenceBlock") || b.is("WallBlock") || reg.info(s).full_cube && reg.get(s, "axis").is_none_or(|a| a == "y") && !b.is("LeavesBlock"));
     if !post || !open(p - IVec3::Y) || !(1..3).all(|k| reg.block(world.get(p + IVec3::Y * k)).id == b.id) {
         return None;
     }
