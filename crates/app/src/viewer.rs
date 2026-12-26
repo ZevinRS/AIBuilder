@@ -562,7 +562,7 @@ impl Viewer {
         ui.separator();
         egui::CollapsingHeader::new("Controls").show(ui, |ui| {
         egui::Grid::new("help").num_columns(2).show(ui, |ui| {
-            for (a, b) in [("Drag", "Orbit"), ("Right-drag", "Look around"), ("Middle-drag", "Slide"), ("Scroll", "Zoom"), ("W A S D", "Fly"), ("Space / Shift", "Up / down"), ("Ctrl", "Faster"), ("Double-click", "Orbit that block"), ("Page Up / Down", "Top layer"), ("H", "Fullbright"), ("G", "Next style"), ("F2", "Save picture"), ("V", "Spectator"), ("F", "Walk"), ("N", "Walk through walls"), ("B", "Blueprint")] {
+            for (a, b) in [("Drag", "Orbit"), ("Right-drag", "Look around"), ("Middle-drag", "Slide"), ("Scroll", "Zoom"), ("W A S D", "Fly"), ("Space / Shift", "Up / down"), ("Ctrl", "Faster"), ("Double-click", "Orbit that block"), ("Page Up / Down", "Top layer"), ("H", "Fullbright"), ("G", "Next style"), ("F2", "Copy picture"), ("V", "Spectator"), ("F", "Walk"), ("N", "Walk through walls"), ("B", "Blueprint")] {
                 ui.weak(a);
                 ui.weak(b);
                 ui.end_row();
@@ -575,9 +575,9 @@ impl Viewer {
         ui.separator();
         ui.strong("Picture");
         ui.horizontal_wrapped(|ui| {
-            let (label, about) = if self.planning { ("Save blueprint", "The whole drawing") } else { ("Save 1920x1080 picture", "From where you are now, in the style you are using") };
+            let (label, about) = if self.planning { ("Take blueprint picture", "The whole drawing. Copies it to the clipboard and saves it") } else { ("Take 1920x1080 picture", "From where you are now, in the style you are using. Copies it to the clipboard and saves it") };
             if ui.add_enabled(self.scene.is_some(), egui::Button::new(label)).on_hover_text(about).clicked() {
-                self.take_photo();
+                self.take_photo(Some(ui.ctx()));
             }
             if ui.button("Open folder").clicked()
                 && let Err(e) = files::pictures().and_then(|d| files::open_folder(&d))
@@ -805,19 +805,24 @@ impl Viewer {
         }
     }
 
-    /// Saves what the window shows, without the panel or markers.
-    fn take_photo(&mut self) {
+    /// Saves what the window shows, without the panel or markers, and copies it when there is a clipboard to use.
+    fn take_photo(&mut self, copy: Option<&egui::Context>) {
         self.photo = match self.photo_file() {
-            Ok(p) => format!("Saved {}", p.file_name().unwrap_or_default().to_string_lossy()),
+            Ok((p, img)) => {
+                if let Some(ctx) = copy {
+                    ctx.copy_image(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()));
+                }
+                format!("{} {}", if copy.is_some() { "Copied, and saved as" } else { "Saved" }, p.file_name().unwrap_or_default().to_string_lossy())
+            }
             Err(e) => format!("Not saved: {e:#}"),
         };
     }
 
-    fn photo_file(&mut self) -> Result<PathBuf> {
+    fn photo_file(&mut self) -> Result<(PathBuf, image::RgbaImage)> {
         const SIZE: (u32, u32) = (1920, 1080);
         let scene = self.scene.as_ref().context("no project is open")?;
         if let (true, Some(plan)) = (self.planning, &scene.plan) {
-            return files::save_picture(plan, &format!("{} blueprint", scene.name));
+            return Ok((files::save_picture(plan, &format!("{} blueprint", scene.name))?, (**plan).clone()));
         }
         let mut camera = self.camera();
         // A window wider than the picture would lose its sides, so widen the view to keep them.
@@ -834,12 +839,12 @@ impl Viewer {
             }
             None => gpu.render_lit(&camera, SIZE.0, SIZE.1, SKY, self.fullbright)?,
         };
-        files::save_picture(&img, &scene.name)
+        Ok((files::save_picture(&img, &scene.name)?, img))
     }
 
     fn switches(&mut self, ui: &egui::Ui) {
         if ui.input(|i| i.key_pressed(Key::F2)) {
-            self.take_photo();
+            self.take_photo(Some(ui.ctx()));
         }
         self.fullbright ^= ui.input(|i| i.key_pressed(Key::H));
         if ui.input(|i| i.key_pressed(Key::G)) {
@@ -1027,7 +1032,7 @@ impl eframe::App for Viewer {
             }
             if self.planning {
                 if ui.input(|i| i.key_pressed(Key::F2)) {
-                    self.take_photo();
+                    self.take_photo(Some(ui.ctx()));
                 }
                 self.hold_mouse(ui.ctx(), Pos2::ZERO);
                 self.draw_plan(ui);
@@ -1077,7 +1082,7 @@ impl Viewer {
             301..=330 => self.yaw += 12.0,
             // Pictures in both styles, only when checking away from the user's own folder.
             214 | 342 if std::env::var_os("AIBUILDER_DATA").is_some() => {
-                self.take_photo();
+                self.take_photo(None);
                 eprintln!("photo: {}", self.photo);
             }
             340 => save(path.with_extension("sunny.png")),
