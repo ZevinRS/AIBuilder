@@ -81,7 +81,7 @@ Where a step works: `x,z,r` with `rz` and `turn` for an oval, `x1,z1,x2,z2` for 
 - `island{x,z,r,depth}` cuts out a floating island and tapers it underneath. Do rivers after it
 - `paint{block, above, below, steeper, flatter}` chooses the surface. `each(function(x,z,y) return y end)` sets any height; ease between areas over 10 blocks or more, since an `if x > 100` in it leaves a sheer cut
 - `height(x,z)` and `slope(x,z)` read it
-- `build{top="grass_block", soil="dirt", rock="stone", shore="sand", depth=3, above={{90,"snow_block"}}, plants, density=0.25, overhang=0, beach=3, steep=1.4, snow, bottom}` `snow=true`, or a height to start from, lays snow in thin layers that smooth out the slopes. `overhang` makes cliffs bulge and undercut by that many blocks; 2 to 3 looks natural. `steep` is the slope where rock shows
+- `build{top="grass_block", soil="dirt", rock="stone", shore="sand", depth=3, above={{90,"snow_block"}}, plants, density=0.25, overhang=0, beach=3, steep=1.4, snow, bottom}` `snow=true`, or a height to start from, lays snow in thin layers that smooth out the slopes. `overhang` makes cliffs bulge and undercut by that many blocks; 2 to 3 looks natural. `steep` is the slope where rock shows. Where shallow water meets deeper water, such as a moat joining a river, the bed is sloped to join them; `bed_steps=true` keeps the steps
 
 Scenery, all of which stops at anything built:
 - `rock{x,y,z,r | height, block, cap="grass_block", lean, toward, rough, layers, seed}` a boulder, or a standing stone when `height` is over twice `r`. Give neighbours the same `toward`.
@@ -127,6 +127,8 @@ Once a plan is drawn with the blueprint tool, scripts can use it, so nothing has
 Several buildings can share a project: draw the plan for one and raise it, then take its floors out with `remove` and draw the next.
 
 Without a plan, take the sizes of inner walls and floors from the outer walls instead of typing them again. Inner walls run until they touch a wall, a post or a planned opening, and go up to the ceiling. Where a wall walk, landing or tower meets a door, set the door's height from the floor it opens onto, and add a step when the two differ by a block.
+
+Things that share a middle need widths that are all odd or all even: a door 2 wide cannot be centred in a recess 3 wide, or under a gable with a single block at its peak. Decide on odd or even for each front first, then give the door, recess, porch, steps, path, windows and roof peak the same. On an odd front use one door, or an opening 3 wide.
 
 ## Pictures from the web
 Search for each main subject before designing it, and again when a part looks plain. Useful searches name the thing with a trait, place or era, such as "striped victorian lighthouse gallery" or "fishing pier bait shack", as well as "minecraft lighthouse build". A page's text is not enough: download two or three pictures to a temporary folder and open them to look at them. For each, note one thing you would not have thought of, such as an unusual shape, a worn or repaired part, a clever material or what stands around it, and work those into the design. Combine ideas from several rather than copying one. Keep only outstanding pictures with the references tool, with a note on what makes them good. If the web is out of reach, carry on with the library.
@@ -241,7 +243,7 @@ Aim for the quality of a popular showcase build, even for a short request. "Smal
 
 **Surroundings.** Curved paths with worn edges, hedges, fences, a tree or two taller than the eaves, and tufts of grass and flowers. Avoid even scatter; cluster things and leave gaps.
 
-**Inside.** Doors are 2 high, and rooms feel right at 3 to 5. Light and furnish every room that can be entered. Cushions make seats and beds softer, paintings and item frames fill bare walls, and armor stands suit halls, forges and shops.
+**Inside.** Doors are 2 high, and rooms feel right at 3 to 5. A player's eyes are 1.6 above the floor, so the second block up is the one they look out of: arrow slits, lookouts, counters and windows with a view need their opening there, and a sill or rail is one block high at most. The red marks on the standing pictures show that height. Openings higher up only bring in light. Light and furnish every room that can be entered. Cushions make seats and beds softer, paintings and item frames fill bare walls, and armor stands suit halls, forges and shops.
 
 **Even quality.** A build is judged by its weakest large part, and one plain roof between fine towers makes the whole look amateur. Before starting a landmark, list its parts: each roof, gable, wall, tower, entrance, emblem, back and side. Build a big landmark in several scripts, form first, then a detailing pass for each part, rather than all in one. After each stage rank the parts, and spend the next pass on the weakest one, even when nothing about it is broken. The effort a part needs follows its size and how central it is, not how easy it was to picture. The build tool names the plainest walls and roofs; calm surfaces are fine where you chose them, never where you stopped.
 

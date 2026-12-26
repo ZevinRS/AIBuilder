@@ -523,3 +523,17 @@ fn supports_reach_the_bed_of_a_river() {
         assert_eq!((at(bed), at(bed + 1), at(0), at(3), at(4)), ("sand".into(), "dark_oak_log".into(), "dark_oak_log".into(), "dark_oak_log".into(), "spruce_planks".into()));
     }
 }
+
+/// A shallow moat that runs into a deep river slopes down to its bed, and a pit where they meet is filled.
+#[test]
+fn beds_of_different_depth_are_joined() {
+    let run = |o: &str| exec(&format!("local l=terrain{{x1=0,z1=0,x2=60,z2=40,y=20}} l:each(function(x,z) if z>=20 and x>=30 and x<=31 and z==28 then return 5 elseif z>=20 then return 10 elseif x>20 and x<40 then return 14 else return 20 end end) l:water{{y=18}} l:build{{{o}}}")).unwrap().world;
+    let tops = |w: &World, x: i32| -> Vec<i32> { (2..36).map(|z| (0..20).rev().find(|y| !["air", "water"].contains(&REG.as_ref().unwrap().block(w.get(IVec3::new(x, *y, z))).short())).unwrap()).collect() };
+    let w = run("");
+    let t = tops(&w, 30);
+    assert_eq!((t[0], t[33]), (14, 10));
+    assert!(t.windows(2).all(|p| (0..=1).contains(&(p[0] - p[1]))), "{t:?}");
+    // The land beside the moat keeps its height.
+    assert_eq!(tops(&w, 5)[..18], [20; 18].map(|_| 19));
+    assert!(tops(&run("bed_steps=true"), 30).windows(2).any(|p| p[0] - p[1] == 4));
+}

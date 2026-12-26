@@ -1,5 +1,5 @@
 //! Follows the ways through a build like a player: doorways that lead nowhere, rooms nobody can
-//! walk into, inner walls that stop short, and gaps between steps and paving.
+//! walk into, inner walls that stop short, doors off the middle of their recess, and gaps between steps and paving.
 use crate::inside::{self, Floor};
 use aib_core::world::local_pos;
 use aib_core::{Dir, IVec3, Registry, StateId, World};
@@ -232,6 +232,50 @@ fn short_walls(reg: &Registry, world: &World, rooms: &[Floor], changed: &dyn Fn(
     }
 }
 
+/// Doors that sit to one side of the recess or porch they are in.
+fn off_centre(reg: &Registry, world: &World, keys: &[IVec3], changed: &dyn Fn(IVec3) -> bool, out: &mut Vec<(String, IVec3)>) {
+    const FAR: i32 = 3;
+    let doors: Vec<bool> = (0..reg.states.len() as u16).map(StateId).map(|s| reg.block(s).is("DoorBlock") && reg.get(s, "half") == Some("lower")).collect();
+    let door = |p: IVec3| doors[world.get(p).0 as usize];
+    let wall = |p: IVec3| (0..2).all(|y| reg.info(world.get(p + IVec3::Y * y)).full_cube);
+    for k in keys {
+        let Some(sec) = world.section(*k) else { continue };
+        for p in (0..4096).filter(|i| doors[sec.get(*i).0 as usize]).map(|i| *k * 16 + local_pos(i)) {
+            let Some(f) = Dir::HORIZONTAL.into_iter().find(|d| reg.get(world.get(p), "facing") == Some(d.name())) else { continue };
+            let (ahead, side) = (f.offset(), f.clockwise().offset().abs());
+            if door(p - side) {
+                continue;
+            }
+            let wide = (1..5).take_while(|n| door(p + side * *n)).count() as i32 + 1;
+            let last = p + side * (wide - 1);
+            let skew = [ahead, -ahead].iter().find_map(|d| {
+                let mut skew = None;
+                for n in 1..=8 {
+                    let row = *d * n;
+                    if (0..wide).any(|i| wall(p + side * i + row)) {
+                        return None;
+                    }
+                    let room = |from: IVec3, to: IVec3| (0..=FAR).take_while(|i| !wall(from + row + to * (*i + 1))).count() as i32;
+                    let (a, b) = (room(p, -side), room(last, side));
+                    // Out in the open, so what came before was a recess and not a room.
+                    if a > FAR || b > FAR {
+                        return skew;
+                    }
+                    if a != b {
+                        skew = Some(wide + a + b);
+                    }
+                }
+                None
+            });
+            let Some(recess) = skew else { continue };
+            let news = |q: IVec3| changed(q) || changed(q + IVec3::Y);
+            if (-8..=8).any(|n| (-FAR - 1..wide + FAR + 1).any(|i| news(p + ahead * n + side * i))) {
+                out.push((format!("door {wide} wide sitting to one side of a recess {recess} wide"), p));
+            }
+        }
+    }
+}
+
 fn soil(n: &str) -> bool {
     matches!(n, "grass_block" | "dirt" | "coarse_dirt" | "rooted_dirt" | "podzol" | "mycelium" | "moss_block" | "sand" | "red_sand" | "snow_block")
 }
@@ -269,6 +313,7 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
     let mut out = vec![];
     let changed = |p: IVec3| before.is_none_or(|b| b.get(p) != world.get(p));
     unpaved(reg, world, keys, &changed, &mut out);
+    off_centre(reg, world, keys, &changed, &mut out);
     let area = keys.iter().fold(None, |a: Option<(IVec3, IVec3)>, k| Some(a.map_or((*k, *k), |(l, h)| (l.min(*k), h.max(*k))))).map(|(l, h)| (l * 16, h * 16 + 15));
     let mut rooms = inside::find(reg, world, area).0;
     if before.is_some() {
@@ -399,6 +444,27 @@ mod tests {
         assert!(l.len() == 1 && l[0].0.contains("with no step"), "{l:?}");
         w.set(v(1, 1, 0), s("oak_stairs[facing=east]"));
         assert_eq!(all(&a, &w), []);
+    }
+
+    #[test]
+    fn doors_sit_in_the_middle_of_their_recess() {
+        let a = load();
+        let s = |n: &str| a.registry.parse_state(n).unwrap();
+        // A wall three thick with a recess two deep, and doors at the back of it.
+        let found = |recess: i32, from: i32, wide: i32| {
+            let mut w = World::default();
+            w.fill(v(-15, 0, -15), v(15, 0, 15), s("stone"));
+            w.fill(v(-10, 1, 0), v(10, 6, 2), s("stone_bricks"));
+            w.fill(v(0, 1, 1), v(recess - 1, 4, 2), StateId::AIR);
+            for x in from..from + wide {
+                let hinge = if x == from { "right" } else { "left" };
+                w.set(v(x, 1, 0), s(&format!("dark_oak_door[facing=north,half=lower,hinge={hinge}]")));
+                w.set(v(x, 2, 0), s(&format!("dark_oak_door[facing=north,half=upper,hinge={hinge}]")));
+            }
+            all(&a, &w).into_iter().map(|f| f.0).filter(|f| f.contains("recess")).collect::<Vec<_>>()
+        };
+        assert_eq!(found(3, 0, 2), ["door 2 wide sitting to one side of a recess 3 wide"]);
+        assert_eq!([found(4, 1, 2), found(2, 0, 2), found(3, 1, 1), found(1, 0, 1)].concat(), Vec::<String>::new());
     }
 
     #[test]

@@ -210,6 +210,11 @@ pub fn interior(app: &mut App, floors: &[crate::inside::Floor]) -> Result<RgbaIm
             shots.extend(app.shots.drain(..).map(|s| Shot { x: s.x + x, y: s.y + y, ..s }));
         }
         Font::new(app)?.draw(&mut out, w as i32 * 3 + 6, y as i32 + 28, "ceiling, fully lit", 2);
+        Font::new(app)?.draw(&mut out, w as i32 * 2 + 6, y as i32 + 28, "standing, looking straight ahead", 2);
+        // Short marks at the edges, at the height of the eyes.
+        for x in (w * 2..w * 2 + 14).chain(w * 3 - 14..w * 3) {
+            (0..2).for_each(|d| out.put_pixel(x, y + h / 2 - 1 + d, image::Rgba([255, 60, 60, 255])));
+        }
         Font::new(app)?.draw(&mut out, 6, y as i32 + 28, &format!("floor y={}", f.y - 1), 2);
     }
     app.shots = shots;

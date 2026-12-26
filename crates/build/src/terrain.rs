@@ -571,6 +571,55 @@ impl Land {
         n
     }
 
+    /// Slopes the bed where shallow water meets deeper water, and fills small pits in it.
+    pub fn ease_bed(&mut self) {
+        // Steeper than this, two depths were put side by side without joining them.
+        const STEP: f32 = 2.0;
+        const SLOPE: f32 = 0.4;
+        let (w, d) = (self.w as i32, self.d as i32);
+        let ring = |i: usize| {
+            let (x, z) = (i as i32 % w, i as i32 / w);
+            [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)].into_iter().filter(move |(a, b)| (0..w).contains(&(x + a)) && (0..d).contains(&(z + b))).map(move |(a, b)| (((z + b) * w + x + a) as usize, if a * b == 0 { 1.0 } else { std::f32::consts::SQRT_2 }))
+        };
+        let wet: Vec<bool> = (0..self.h.len()).map(|i| self.water[i].is_finite() && self.h[i].is_finite() && self.h[i].round() < self.water[i]).collect();
+        let mut seen = vec![false; self.h.len()];
+        for i in (0..self.h.len()).filter(|&i| wet[i]) {
+            if seen[i] || !ring(i).any(|(j, _)| self.h[j] - self.h[i] > STEP - 0.5) {
+                continue;
+            }
+            let (mut pit, mut k, mut rim) = (vec![i], 0, f32::MAX);
+            while k < pit.len() && pit.len() <= 8 {
+                for (j, _) in ring(pit[k]) {
+                    if !wet[j] {
+                        rim = f32::MIN;
+                    } else if self.h[j] < self.h[i] + STEP - 0.5 {
+                        if !pit.contains(&j) { pit.push(j) }
+                    } else {
+                        rim = rim.min(self.h[j]);
+                    }
+                }
+                k += 1;
+            }
+            if pit.len() <= 8 && rim > f32::MIN && rim < f32::MAX {
+                for j in pit {
+                    seen[j] = true;
+                    if !self.held[j] { self.h[j] = rim }
+                }
+            }
+        }
+        // From the foot of every step, the bed climbs no faster than the slope.
+        let mut next: Vec<usize> = (0..self.h.len()).filter(|&i| wet[i] && ring(i).any(|(j, _)| wet[j] && self.h[j] - self.h[i] >= STEP)).collect();
+        while let Some(i) = next.pop() {
+            for (j, far) in ring(i) {
+                let most = self.h[i] + SLOPE * far;
+                if wet[j] && !self.held[j] && self.h[j] > most + 0.01 {
+                    self.h[j] = most;
+                    next.push(j);
+                }
+            }
+        }
+    }
+
     /// Cuts the land out along the area's edge and tapers it underneath.
     pub fn island(&mut self, area: &Area, depth: f32, seed: u32) {
         let reach = area.reach().max(1.0);

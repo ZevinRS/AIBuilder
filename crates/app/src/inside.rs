@@ -89,8 +89,9 @@ impl Grid<'_> {
             }
         }
         let from = best.1.as_vec3() + glam::Vec3::new(0.5, 1.62, 0.5);
-        let to = from + best.2 * 6.0 - glam::Vec3::Y;
-        format!("eye:{:.1},{:.1},{:.1}>{:.1},{:.1},{:.1}", from.x, from.y, from.z, to.x, to.y, to.z)
+        // Level, so whatever is above the middle of the picture is above a player's eyes.
+        let to = from + best.2 * 6.0;
+        format!("eye:{:.1},{:.2},{:.1}>{:.1},{:.2},{:.1}", from.x, from.y, from.z, to.x, to.y, to.z)
     }
     fn climbable(&self, cells: &[IVec3]) -> bool {
         let mut steps = FxHashSet::default();

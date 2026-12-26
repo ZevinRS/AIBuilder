@@ -534,7 +534,12 @@ impl UserData for LuaLand {
                 }
                 skinned = Some(land);
             }
-            let land = skinned.as_ref().unwrap_or(&s.land);
+            let steps = opt(&t, "bed_steps", false)?;
+            let mut land = skinned.unwrap_or_else(|| s.land.clone());
+            if !steps {
+                land.ease_bed();
+            }
+            let land = &land;
             let block = |k: &str, or: &str| -> mlua::Result<Palette> {
                 match t.get::<Value>(k)? {
                     Value::Function(_) if k == "top" => Palette::parse(&s.ctx.borrow().reg, or).map_err(err),
