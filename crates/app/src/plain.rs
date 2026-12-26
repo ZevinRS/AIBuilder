@@ -237,6 +237,138 @@ pub fn landmarks(reg: &Registry, world: &World, before: Option<&World>) -> Vec<(
     out
 }
 
+/// One object standing somewhere, such as one of several boats or towers built in the same piece.
+pub struct Object {
+    pub name: String,
+    pub area: Area,
+    /// How many of its blocks an edit changed.
+    pub new: usize,
+}
+
+/// Every object, with the copies in one piece told apart. Ground, walls around a town and
+/// scattered plants are not objects.
+pub fn objects(reg: &Registry, world: &World, before: Option<&World>) -> Vec<Object> {
+    let names: Vec<String> = world.piece_names().map(String::from).collect();
+    let land: Vec<bool> = (0..reg.states.len() as u16).map(StateId).map(|s| aib_build::cuts::terrain(reg.block(s).short()) || reg.info(s).fluid.is_some()).collect();
+    // A small piece may be made of stone, such as a statue. In a wide one, stone and soil are the ground.
+    let mut spans: FxHashMap<u8, (IVec3, IVec3)> = FxHashMap::default();
+    for (k, sec) in world.sections().filter(|(_, s)| s.only_piece() != Some(0)) {
+        let ids: FxHashSet<u8> = sec.only_piece().map_or_else(|| (0..4096).filter(|i| sec.get(*i) != StateId::AIR).map(|i| sec.piece(i)).collect(), |p| std::iter::once(p).collect());
+        for id in ids {
+            let s = spans.entry(id).or_insert((k, k));
+            *s = (s.0.min(k), s.1.max(k));
+        }
+    }
+    let small = |id: u8| names[id as usize] != "island" && spans.get(&id).is_some_and(|(a, b)| (*b - *a).with_y(0).max_element() < 5);
+    // For each column of a piece: lowest, highest, blocks, new blocks.
+    let mut columns: FxHashMap<(u8, i32, i32), (i32, i32, usize, usize)> = FxHashMap::default();
+    for (k, sec) in world.sections() {
+        if sec.only_piece() == Some(0) {
+            continue;
+        }
+        for i in (0..4096).filter(|i| sec.piece(*i) != 0 && sec.get(*i) != StateId::AIR && (!land[sec.get(*i).0 as usize] || reg.info(sec.get(*i)).fluid.is_none() && small(sec.piece(*i)))) {
+            let p = k * 16 + local_pos(i);
+            let new = usize::from(before.is_some_and(|b| b.get(p) != sec.get(i)));
+            let c = columns.entry((sec.piece(i), p.x, p.z)).or_insert((p.y, p.y, 0, 0));
+            *c = (c.0.min(p.y), c.1.max(p.y), c.2 + 1, c.3 + new);
+        }
+    }
+    let mut keys: Vec<_> = columns.keys().copied().collect();
+    keys.sort_unstable();
+    let mut seen: FxHashSet<(u8, i32, i32)> = FxHashSet::default();
+    let mut out = vec![];
+    for start in keys {
+        if !seen.insert(start) {
+            continue;
+        }
+        let (mut all, mut i) = (vec![start], 0);
+        let (mut lo, mut hi, mut n, mut new) = (IVec3::MAX, IVec3::MIN, 0, 0);
+        while i < all.len() {
+            let (id, x, z) = all[i];
+            let c = columns[&all[i]];
+            (lo, hi) = (lo.min(IVec3::new(x, c.0, z)), hi.max(IVec3::new(x, c.1, z)));
+            (n, new, i) = (n + c.2, new + c.3, i + 1);
+            for (a, b) in (-2..=2).flat_map(|a| (-2..=2).map(move |b| (a, b))) {
+                let q = (id, x + a, z + b);
+                if columns.contains_key(&q) && seen.insert(q) {
+                    all.push(q);
+                }
+            }
+        }
+        let size = hi - lo + 1;
+        if n >= 150 && size.y >= 4 && size.x.max(size.z) <= 90 {
+            out.push(Object { name: names[start.0 as usize].clone(), area: (lo, hi), new });
+        }
+    }
+    out
+}
+
+/// What stands around an object, nearest first, with the way to it.
+pub fn around(o: &Object, all: &[Object], map: Option<&aib_build::map::Map>) -> String {
+    use aib_build::map::What;
+    let mid = |a: Area| (a.0 + a.1).as_vec3() / 2.0;
+    let way = |d: Vec3| ["east", "southeast", "south", "southwest", "west", "northwest", "north", "northeast"][((d.z.atan2(d.x).to_degrees() / 45.0).round() as i32).rem_euclid(8) as usize];
+    let m = mid(o.area);
+    let mut near: Vec<(f32, String, &str)> = vec![];
+    for p in all.iter().filter(|p| p.area != o.area) {
+        let gap = (p.area.0 - o.area.1).max(o.area.0 - p.area.1).max(IVec3::ZERO).as_vec3().with_y(0.0).length();
+        near.push((gap, p.name.clone(), way(mid(p.area) - m)));
+    }
+    for i in map.iter().flat_map(|m| &m.items).filter(|i| matches!(i.kind, What::Path | What::Water)) {
+        let half = (o.area.1 - o.area.0).as_vec3().with_y(0.0).max_element() / 2.0;
+        let flat = glam::Vec2::new(m.x, m.z);
+        near.push(((i.distance(flat) - half).max(0.0), i.name.clone(), ""));
+    }
+    near.retain(|n| n.0 <= 45.0);
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut named: Vec<String> = vec![];
+    let mut out = vec![];
+    for (gap, n, way) in near {
+        if out.len() < 5 && !named.contains(&n) {
+            out.push(if gap < 2.0 { format!("{n} right beside{}", if way.is_empty() { String::new() } else { format!(" to the {way}") }) } else { format!("{n} {} {}", gap.round(), if way.is_empty() { "away" } else { way }) });
+            named.push(n);
+        }
+    }
+    if out.is_empty() { "nothing within 45 blocks".into() } else { out.join(", ") }
+}
+
+/// A view of an object with the land around it, and whether something is in the way of it.
+pub fn setting(reg: &Registry, world: &World, area: Area, front: Option<aib_build::plan::Side>, aspect: f32) -> (Camera, bool) {
+    use aib_build::plan::Side;
+    let yaw = match front {
+        Some(Side::North) => 180.0,
+        Some(Side::East) => 90.0,
+        Some(Side::West) => 270.0,
+        _ => 0.0,
+    };
+    let (a, b) = (area.0.as_vec3(), area.1.as_vec3() + 1.0);
+    let wide = ((b - a).with_y(0.0).max_element() * 0.6).clamp(14.0, 30.0);
+    let grow = Vec3::new(wide, 0.0, wide);
+    let view = |turn: f32| Camera::orbit(a - grow, b + grow, yaw + turn, 32.0, false, aspect);
+    // Points on it that should be in sight, and one just above it.
+    let m = (a + b) / 2.0;
+    let q = (b - a) * Vec3::new(0.3, 0.2, 0.3);
+    let points = [m.with_y(b.y + 1.0), m, m + q * Vec3::new(1.0, 1.0, 1.0), m + q * Vec3::new(-1.0, 1.0, 1.0), m + q * Vec3::new(1.0, 1.0, -1.0), m + q * Vec3::new(-1.0, 1.0, -1.0)];
+    let seen = |c: &Camera| {
+        points
+            .iter()
+            .filter(|p| {
+                let d = c.eye - **p;
+                (0..d.length() as i32).map(|n| **p + d.normalize() * n as f32).all(|p| p.cmpge(a - 0.5).all() && p.cmple(b + 0.5).all() || !reg.info(world.get(p.floor().as_ivec3())).full_cube)
+            })
+            .count()
+    };
+    let mut best = (0, view(25.0));
+    for turn in [25.0, -25.0, 65.0, -65.0, 115.0, -115.0, 155.0] {
+        let c = view(turn);
+        let n = seen(&c);
+        if n > best.0 {
+            best = (n, c);
+        }
+    }
+    (best.1, best.0 >= 3)
+}
+
 /// A close view of a landmark's front, a little to one side and above.
 pub fn portrait(area: Area, front: Option<aib_build::plan::Side>, aspect: f32) -> Camera {
     use aib_build::plan::Side;
@@ -303,6 +435,25 @@ pub fn seen_from(reg: &Registry, world: &World, map: Option<&aib_build::map::Map
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Copies built in one piece are looked at one by one, each with its own neighbours.
+    #[test]
+    fn copies_are_separate_objects() {
+        let a = aib_assets::Assets::load(aib_assets::setup::DEFAULT_VERSION).unwrap();
+        let s = |n: &str| a.registry.parse_state(n).unwrap();
+        let mut w = World::default();
+        w.fill(IVec3::new(-40, 0, -40), IVec3::new(40, 0, 40), s("grass_block"));
+        w.piece = w.add_piece("huts").unwrap();
+        for x in [-30, 0] {
+            w.fill(IVec3::new(x, 1, 0), IVec3::new(x + 6, 6, 6), s("oak_planks"));
+        }
+        w.piece = w.add_piece("well").unwrap();
+        w.fill(IVec3::new(14, 1, 0), IVec3::new(19, 6, 6), s("cobblestone"));
+        let l = objects(&a.registry, &w, None);
+        assert_eq!(l.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["huts", "huts", "well"]);
+        assert_eq!(around(&l[1], &l, None), "well 8 east, huts 24 west");
+        assert!(setting(&a.registry, &w, l[0].area, None, 1.3).1);
+    }
 
     #[test]
     fn plain_parts_are_found_and_worked_ones_are_not() {

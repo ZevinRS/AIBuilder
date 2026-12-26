@@ -18,6 +18,7 @@ mod tools;
 mod view;
 mod viewer;
 mod walk;
+mod ways;
 
 use anyhow::{Result, bail};
 

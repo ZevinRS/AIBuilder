@@ -103,6 +103,20 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
     dead_ends(reg, models, world, before, &mut more);
     tick("stairs");
     more.sort_by_key(|(_, p)| (p.y, p.z, p.x));
+    // What stops players comes before what only looks off.
+    let mut ways = crate::ways::find(reg, models, world, before, &keys);
+    tick("ways");
+    ways.sort_by(|a, b| a.0.cmp(&b.0));
+    let at = out.loose.iter().take_while(|l| l.breaks).count();
+    let mut first: Vec<Loose> = vec![];
+    let (stairs, more): (Vec<_>, Vec<_>) = more.into_iter().partition(|m| m.0.starts_with("stairs ") || m.0.contains(" ending "));
+    for (what, p) in ways.into_iter().chain(stairs) {
+        match first.iter_mut().find(|l| l.what == what) {
+            Some(l) => l.places.push(p),
+            None => first.push(Loose { what, breaks: false, places: vec![p] }),
+        }
+    }
+    out.loose.splice(at..at, first);
     for (what, p) in more {
         match out.loose.iter_mut().find(|l| !l.breaks && l.what == what) {
             Some(l) => l.places.push(p),
@@ -319,37 +333,14 @@ fn floating(parts: &mut Parts, world: &World, before: Option<&World>, out: &mut 
 
 /// Flights of steps with no way on at the top, or no way onto them at the foot.
 fn dead_ends(reg: &Registry, models: &aib_assets::BlockModels, world: &World, before: Option<&World>, out: &mut Vec<(String, IVec3)>) {
-    /// The most a player climbs by jumping.
-    const CLIMB: f32 = 1.25;
+    use crate::ways::CLIMB;
     // Only near steps, with room to follow a flight to its end.
     let steps: Vec<bool> = (0..reg.states.len() as u16).map(StateId).map(|s| reg.block(s).is("StairBlock") || reg.block(s).is("SlabBlock")).collect();
     let mut near: FxHashSet<IVec3> = world.sections().filter(|(_, sec)| (0..4096).any(|i| steps[sec.get(i).0 as usize])).map(|(k, _)| k).collect();
     near = near.iter().flat_map(|k| iter_box(*k - 1, *k + 1)).collect();
     // Where a player can stand, and how high.
     let near: Vec<IVec3> = near.into_iter().collect();
-    let ground: FxHashMap<IVec3, f32> = near
-        .par_iter()
-        .filter_map(|k| Some((*k, world.section(*k)?)))
-        .flat_map_iter(|(k, sec)| {
-            let mut solid: FxHashMap<StateId, Vec<Part>> = FxHashMap::default();
-            let mut out = vec![];
-            for i in 0..4096 {
-                let s = sec.get(i);
-                let p = k * 16 + aib_core::world::local_pos(i);
-                let b = reg.block(s);
-                if !reg.info(s).blocks_motion || reg.info(world.get(p + IVec3::Y)).full_cube || ["FenceBlock", "WallBlock", "IronBarsBlock", "LeavesBlock"].iter().any(|c| b.is(c)) {
-                    continue;
-                }
-                let mut of = |s: StateId| solid.entry(s).or_insert_with(|| crate::walk::solids(reg, models, s)).clone();
-                let Some(top) = of(s).iter().map(|b| b.1.y).reduce(f32::max) else { continue };
-                let blocked = (1..=2).any(|up| of(world.get(p + IVec3::Y * up)).iter().any(|b| b.0.y + (up as f32) < top + 1.8));
-                if !blocked {
-                    out.push((p, p.y as f32 + top));
-                }
-            }
-            out
-        })
-        .collect();
+    let ground = crate::ways::ground(reg, models, world, &near);
     let step = |p: IVec3| reg.block(world.get(p)).is("StairBlock") || reg.block(world.get(p)).is("SlabBlock");
     let around = |p: IVec3| {
         let ground = &ground;

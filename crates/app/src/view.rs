@@ -188,26 +188,40 @@ pub fn render(app: &mut App, o: &Options) -> Result<RgbaImage> {
 }
 
 /// A row for each floor: its plan from straight above, cut at head height; the same at an angle; then
-/// standing in its largest room.
+/// standing in its largest room, and looking up from there.
 pub fn interior(app: &mut App, floors: &[crate::inside::Floor]) -> Result<RgbaImage> {
-    let (w, h) = (640, 480);
-    let mut out = RgbaImage::new(w * 3, h * floors.len() as u32);
+    let (w, h) = (500, 400);
+    let mut out = RgbaImage::new(w * 4, h * floors.len() as u32);
+    let bright = app.fullbright;
     let mut shots = vec![];
     for (row, f) in floors.iter().enumerate() {
         let y = row as u32 * h;
         let around = (f.lo - IVec3::ONE, f.hi + IVec3::new(1, 2, 1));
         // Nothing below is drawn in the plan, so a hole shows as sky.
         let plan = (f.lo - IVec3::new(2, 1, 2), f.hi + IVec3::new(2, 1, 2));
-        for (x, view, region) in [(0, "top".to_string(), Some(plan)), (w, "orbit:20,62".to_string(), Some(around)), (w * 2, f.eye.clone(), None)] {
+        for (x, view, region) in [(0, "top".to_string(), Some(plan)), (w, "orbit:20,62".to_string(), Some(around)), (w * 2, f.eye.clone(), None), (w * 3, look_up(&f.eye), None)] {
             let labels = Some(region.is_some());
-            let img = render(app, &Options { views: vec![view], hidden: vec![], region, cut: None, width: w, height: h, labels, look: None })?;
+            // Ceilings are the darkest part of a room, so they are always shown fully lit.
+            app.fullbright = bright || x == w * 3;
+            let img = render(app, &Options { views: vec![view], hidden: vec![], region, cut: None, width: w, height: h, labels, look: None });
+            app.fullbright = bright;
+            let img = img?;
             image::imageops::replace(&mut out, &img, x as i64, y as i64);
             shots.extend(app.shots.drain(..).map(|s| Shot { x: s.x + x, y: s.y + y, ..s }));
         }
+        Font::new(app)?.draw(&mut out, w as i32 * 3 + 6, y as i32 + 28, "ceiling, fully lit", 2);
         Font::new(app)?.draw(&mut out, 6, y as i32 + 28, &format!("floor y={}", f.y - 1), 2);
     }
     app.shots = shots;
     Ok(out)
+}
+
+/// The same standing view, turned up to the ceiling.
+fn look_up(eye: &str) -> String {
+    let n: Vec<f32> = eye.trim_start_matches("eye:").split(['>', ',']).filter_map(|n| n.trim().parse().ok()).collect();
+    let [x, y, z, a, _, c] = n[..] else { return eye.into() };
+    let d = Vec3::new(a - x, 0.0, c - z).normalize_or(Vec3::X) * 5.0;
+    format!("eye:{x},{y},{z}>{},{},{}", x + d.x, y + 6.0, z + d.z)
 }
 
 /// A picture, taken again with full light when it comes out too dark to judge, and a note on that.
@@ -261,6 +275,45 @@ pub fn portraits(app: &mut App, world: &World, l: &[Portrait]) -> Result<RgbaIma
         let (x, y) = (0, i as u32 * h);
         image::imageops::replace(&mut out, &img, x as i64, y as i64);
         shots.push(Shot { x, y, w, h, matrix: cam.matrix(w as f32 / h as f32), world: shown, bounds });
+    }
+    app.shots = shots;
+    Ok(out)
+}
+
+/// Objects in their surroundings, two to a row, each marked with a box.
+pub fn together(app: &mut App, world: &World, l: &[&crate::plain::Object]) -> Result<RgbaImage> {
+    let (w, h) = (720, 540);
+    let mut out = RgbaImage::new(w * (l.len() as u32).min(2), h * (l.len() as u32).div_ceil(2));
+    let font = Font::new(app)?;
+    let reg = app.assets.registry.clone();
+    let map = app.project()?.map.clone();
+    let mut shots = vec![];
+    let mut whole = false;
+    for (i, o) in l.iter().enumerate() {
+        let front = map.as_ref().and_then(|m| m.items.iter().find(|i| i.name.eq_ignore_ascii_case(&o.name))).and_then(|i| i.facing);
+        let (cam, clear) = crate::plain::setting(&reg, world, o.area, front, w as f32 / h as f32);
+        let shown = if clear {
+            world.clone()
+        } else {
+            // In a cave or under a roof: without what hangs over it.
+            clip(world, o.area.0 - IVec3::new(48, 12, 48), o.area.1 + IVec3::new(48, 3, 48))
+        };
+        if !clear || !whole {
+            app.show(&shown)?;
+            whole = clear;
+        }
+        let bounds = shown.bounds().context("there is nothing to show")?;
+        let (mut img, dark) = lit(app, &cam, w, h)?;
+        let matrix = cam.matrix(w as f32 / h as f32);
+        for (p, q) in edges(&[(o.area.0, o.area.1)]) {
+            if let (Some(p), Some(q)) = (project(matrix, p.as_vec3(), w, h), project(matrix, q.as_vec3(), w, h)) {
+                line(&mut img, p, q, [255, 210, 40]);
+            }
+        }
+        font.draw(&mut img, 6, 6, &format!("{}. {}{dark}", i + 1, o.name), 2);
+        let (x, y) = (i as u32 % 2 * w, i as u32 / 2 * h);
+        image::imageops::replace(&mut out, &img, x as i64, y as i64);
+        shots.push(Shot { x, y, w, h, matrix, world: shown, bounds });
     }
     app.shots = shots;
     Ok(out)

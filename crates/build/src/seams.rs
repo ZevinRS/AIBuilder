@@ -13,9 +13,8 @@ pub struct Bank {
 }
 
 const TALL: i32 = 3;
-const LONG: usize = 6;
 
-pub fn find(reg: &Registry, was: &World, now: &World) -> Vec<Bank> {
+pub fn find(reg: &Registry, was: &World, now: &World, least: usize) -> Vec<Bank> {
     let may = crate::terrain::natural(reg);
     let ground = |s: StateId| s != StateId::AIR && firm(reg, s) && may.has(s);
     let soil = |s: StateId| matches!(reg.block(s).short(), "sand" | "red_sand" | "gravel" | "dirt" | "coarse_dirt" | "rooted_dirt" | "grass_block" | "podzol" | "mycelium" | "mud" | "moss_block" | "pale_moss_block" | "snow_block" | "clay" | "dirt_path");
@@ -44,6 +43,10 @@ pub fn find(reg: &Registry, was: &World, now: &World) -> Vec<Bank> {
             top.y += 1;
         }
         let side = *c + dirs[*i];
+        // The edge of the whole build is not a cut.
+        if (*lo - 40..*lo).all(|y| now.get(side.with_y(y)) == StateId::AIR) {
+            return false;
+        }
         *n >= TALL && *n * 2 > *hi - *lo && soil(now.get(top)) && open(now.get(top + IVec3::Y)) && (*lo..*hi + 30).all(|y| open(now.get(side.with_y(y))))
     });
     let mut out = vec![];
@@ -53,7 +56,7 @@ pub fn find(reg: &Registry, was: &World, now: &World) -> Vec<Bank> {
             continue;
         }
         let row: Vec<i32> = (0..).map_while(|n| faces.get(&(c + along * n, i))).map(|f| f.2).collect();
-        if row.len() >= LONG {
+        if row.len() >= least {
             out.push(Bank { at: c.with_y(lo), long: row.len(), tall: row.into_iter().max().unwrap_or(tall) });
         }
     }

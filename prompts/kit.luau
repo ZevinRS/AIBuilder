@@ -389,6 +389,15 @@ function awning(t)
 	end
 	skin(o.x1, o.z1, o.x2, o.z2, height, pick, 0.5)
 	local edge = ceil(half(o.y - drop)) - 1
+	-- A customer stands on the ground in front and must see in under the hem.
+	local front = o.facing == "south" and { (o.x1 + o.x2) // 2, o.z2 + 1 } or o.facing == "north" and { (o.x1 + o.x2) // 2, o.z1 - 1 } or o.facing == "east" and { o.x2 + 1, (o.z1 + o.z2) // 2 } or { o.x1 - 1, (o.z1 + o.z2) // 2 }
+	local seen, stand = pcall(ground, front[1], front[2], { from = edge - 1 })
+	if seen and stand then
+		local clear = edge - (o.hem and 1 or 0) - stand
+		if clear >= 0 and clear < 3 then
+			print("awning at (" .. front[1] .. ", " .. edge .. ", " .. front[2] .. ") leaves " .. clear .. " blocks open under its front edge, which hides what is inside from someone standing there; 3 or more shows it")
+		end
+	end
 	for x = o.x1, o.x2 do
 		for z = o.z1, o.z2 do
 			if out(x, z) == 1 then
@@ -1374,6 +1383,165 @@ function scatter(t)
 		end
 	end
 	return found
+end
+
+-- Breaks up the straight edges of a moat, canal or river that is already there.
+function banks(t)
+	local o = options("banks", t, {
+		points = REQUIRED, width = REQUIRED, y = REQUIRED, wander = 2, walls = 0.45, block = { cobblestone = 3, mossy_cobblestone = 2, stone_bricks = 2, andesite = 1 },
+		earth = { grass_block = 4, coarse_dirt = 2, mud = 1, gravel = 1 }, stakes = "", reeds = 0.5, seed = 0,
+	})
+	local wall, earth = type(o.block) == "table" and mix(o.block) or o.block, type(o.earth) == "table" and mix(o.earth) or o.earth
+	local r = o.width / 2
+	local reach = r + o.wander + 6
+	local lx, lz, hx, hz = math.huge, math.huge, -math.huge, -math.huge
+	for _, p in o.points do
+		lx, hx, lz, hz = min(lx, p[1]), max(hx, p[1]), min(lz, p[2]), max(hz, p[2])
+	end
+	-- Distance from the middle line, which side of it, and how far along.
+	local function place(x, z)
+		local best, side, along, run = math.huge, 1, 0, 0
+		for i = 1, #o.points - 1 do
+			local a, b = o.points[i], o.points[i + 1]
+			local dx, dz = b[1] - a[1], b[2] - a[2]
+			local len = max(sqrt(dx * dx + dz * dz), 0.001)
+			local k = math.clamp(((x - a[1]) * dx + (z - a[2]) * dz) / (len * len), 0, 1)
+			local d = sqrt((x - a[1] - k * dx) ^ 2 + (z - a[2] - k * dz) ^ 2)
+			if d < best then
+				best, along = d, run + k * len
+				side = (x - a[1]) * dz - (z - a[2]) * dx >= 0 and 1 or -1
+			end
+			run += len
+		end
+		return best, side, along
+	end
+	local plain = { grass = true, fern = true, bush = true, flower = true, dandelion = true, poppy = true, daisy = true, lily = true, cane = true, tulip = true, bluet = true, cornflower = true, leaf = true, leaves = true, petals = true, azalea = true, rose = true, peony = true, lilac = true, orchid = true, allium = true, snow = true, vine = true, litter = true }
+	local solid = { "grass_block", "dirt", "podzol", "mud", "gravel", "sand", "clay", "moss_block", "stone", "andesite", "diorite", "granite", "tuff", "deepslate", "brick", "calcite", "mycelium" }
+	-- Nothing but water, air and small plants above, so bridges, walls and docks are left alone.
+	local function open(x, y, z, name)
+		local land = false
+		for _, word in solid do
+			land = land or string.find(name, word) ~= nil
+		end
+		if not land or y > o.y + 6 or string.find(name, "_stairs") or string.find(name, "_wall") then
+			return false
+		end
+		for h = y + 1, max(y, o.y) + 12 do
+			local n = get(x, h, z)
+			if n ~= "air" and not string.find(n, "water") then
+				local small = false
+				for word in plain do
+					small = small or string.find(n, word) ~= nil
+				end
+				if not small then
+					return false
+				end
+			end
+		end
+		return true
+	end
+	local cells, built = {}, {}
+	for x = floor(lx - reach), ceil(hx + reach) do
+		for z = floor(lz - reach), ceil(hz + reach) do
+			local d, side, along = place(x, z)
+			if d <= reach and d >= r - o.wander - 3 then
+				local g, name = ground(x, z)
+				if g and open(x, g, z, name) then
+					table.insert(cells, { x = x, z = z, d = d, side = side, along = along, g = g })
+				else
+					built[x .. "," .. z] = true
+				end
+			end
+		end
+	end
+	local rim = {}
+	for _, c in cells do
+		-- Leave what a wall or bridge stands on.
+		local near = false
+		for i = -1, 1 do
+			for j = -1, 1 do
+				near = near or built[(c.x + i) .. "," .. (c.z + j)] ~= nil
+			end
+		end
+		if near then
+			continue
+		end
+		local s = o.seed + (c.side > 0 and 17 or 53)
+		-- Each side alternates between stretches of old wall and stretches where the bank has slid in.
+		local walled = perlin(c.along / 13, s, 0, s, 2) < o.walls
+		local e = r + (perlin(c.along / 9, s + 40, 0, s + 3, 2) * 2 - 1) * o.wander * (walled and 0.4 or 1.3)
+		local off = c.d - e
+		if off <= 0 then
+			local floor_y = min(c.g, o.y - (off > -1.5 and 1 or off > -3 and 2 or 3))
+			if c.g >= o.y then
+				fill(c.x, floor_y + 1, c.z, c.x, max(c.g, o.y) + 1, c.z, "air")
+			end
+			if off > -3 and floor_y >= c.g then
+				floor_y = o.y - (off > -1.5 and 1 or 2)
+				fill(c.x, c.g, c.z, c.x, floor_y, c.z, rand(c.x, c.z, 2, s) < 0.5 and "gravel" or "mud")
+			end
+			fill(c.x, floor_y + 1, c.z, c.x, o.y, c.z, "water")
+			-- Blocks that fell out of the wall.
+			if walled and off > -2.5 and rand(c.x, c.z, 3, s) < 0.12 then
+				set(c.x, floor_y + 1, c.z, wall)
+			elseif off > -4 and rand(c.x, c.z, 4, s) < o.reeds * 0.25 then
+				set(c.x, o.y + 1, c.z, "lily_pad")
+			end
+		else
+			local top
+			local land = max(c.g, o.y)
+			if walled then
+				if off <= 1.6 then
+					-- The wall has lost its top here and there.
+					top = min(max(land, o.y + 1), o.y + 1 + floor(perlin(c.along / 4, s + 9, 0, s, 1) * 3))
+					fill(c.x, min(c.g, o.y - 3), c.z, c.x, top, c.z, wall)
+					if rand(c.x, c.z, 5, s) < 0.2 then
+						set(c.x, top + 1, c.z, rand(c.x, c.z, 6, s) < 0.6 and "mossy_cobblestone_slab" or "cobblestone_slab")
+					end
+				elseif c.d < r + 4 and land > o.y then
+					top = land
+					set(c.x, top, c.z, earth)
+				end
+			else
+				top = min(land, floor(o.y + off * 0.65 + rand(c.x, c.z, 7, s) * 0.5))
+				if off < 1 then
+					top = o.y
+				end
+				if top < land or c.d < r + 1.5 then
+					fill(c.x, min(c.g, o.y - 3), c.z, c.x, top, c.z, "dirt")
+					set(c.x, top, c.z, off < 1.2 and (rand(c.x, c.z, 8, s) < 0.6 and "mud" or "gravel") or earth)
+				else
+					top = nil
+				end
+				if off < 1.2 then
+					table.insert(rim, { x = c.x, z = c.z, s = s })
+				end
+			end
+			if top and top < c.g then
+				fill(c.x, top + 1, c.z, c.x, c.g + 2, c.z, "air")
+			end
+			if top and top >= land and not walled and off > 1.5 and rand(c.x, c.z, 9, s) < 0.35 then
+				set(c.x, top + 1, c.z, "short_grass")
+			end
+			-- Sharpened stakes along the top of the bank.
+			if o.stakes and off > 3 and off <= 4 and floor(c.along) % 2 == 0 then
+				local h = 1 + floor(rand(c.x, c.z, 10, s) * 2.6)
+				local base = top or land
+				fill(c.x, base + 1, c.z, c.x, base + h, c.z, o.stakes)
+			end
+		end
+	end
+	for _, c in rim do
+		if rand(c.x, c.z, 11, c.s) < o.reeds and perlin(c.x / 6, c.z / 6, 0, c.s, 1) > 0.45 then
+			for _, a in { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } } do
+				if string.find(get(c.x + a[1], o.y, c.z + a[2]), "water") then
+					set(c.x, o.y, c.z, "mud")
+					fill(c.x, o.y + 1, c.z, c.x, o.y + 1 + floor(rand(c.x, c.z, 12, c.s) * 3), c.z, "sugar_cane")
+					break
+				end
+			end
+		end
+	end
 end
 
 -- Copies something saved in an asset pack. It is placed by its anchor, usually the middle of its base.

@@ -111,7 +111,10 @@ fn slip(reg: &Registry, world: &World, p: IVec3) -> Option<String> {
         for q in &around {
             let m = material(name(*q));
             let same: Vec<&IVec3> = around.iter().filter(|r| get(**r) != StateId::AIR && material(name(**r)) == m).collect();
-            if m != own && !reg.info(get(*q)).air && same.len() >= 3 && same.iter().any(|r| sloped(**r)) {
+            // Roofs often mix planks of several woods for weathering, and walkways are laid around posts.
+            let wood = |r: &IVec3| reg.find(&format!("minecraft:{m}_planks")).is_some() && !reg.info(get(*r)).air;
+            let meant = wood(q) && (b.short().ends_with("_planks") || !same.iter().any(|r| reg.block(get(**r)).is("StairBlock")));
+            if m != own && !meant && !reg.info(get(*q)).air && same.len() >= 3 && same.iter().any(|r| sloped(**r)) {
                 return Some(format!("{} showing through {}", b.short(), name(**same.iter().find(|r| sloped(***r)).unwrap())));
             }
         }

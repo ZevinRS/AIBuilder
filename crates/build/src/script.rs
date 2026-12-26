@@ -694,11 +694,13 @@ pub fn run(reg: &Arc<Registry>, world: &World, setup: &Setup, code: &str, auto_c
     after.piece = 0;
     let mut notes: Vec<String> = c.guards.iter().filter_map(|g| g.enforce(&mut after)).collect();
     notes.extend(leftovers(reg, &after, &c.swapped));
-    if c.grown.is_none() {
-        let banks = crate::seams::find(reg, world, &after);
+    {
+        // Sculpted land has steps of its own, so only long ones count there.
+        let banks = crate::seams::find(reg, world, &after, if c.grown.is_some() { 20 } else { 6 });
+        let sculpted = c.grown.is_some();
         if let Some(b) = banks.first() {
             let more = if banks.len() > 1 { format!(", and {} more like it", banks.len() - 1) } else { String::new() };
-            notes.push(format!("The ground ends in a straight bank {} long and {} tall at {}{more}, so it looks cut out or pasted in. Ease it into its surroundings with blend{{...}}, or cover it with a wall or rocks if it is meant.", b.long, b.tall, b.at));
+            notes.push(format!("The ground ends in a straight bank {} long and {} tall at {}{more}, so it looks cut out or pasted in. Ease it into its surroundings with blend{{...}}, or cover it with a wall or rocks if it is meant.{}", b.long, b.tall, b.at, if sculpted { " In land:each, a hard condition such as `if x>10 then h=34 end` cuts like this; fade the change over 10 or more blocks instead. A moat or canal needs a bent course and uneven banks: see banks{}." } else { "" }));
         }
     }
     let mut cuts = std::mem::take(&mut c.cuts);

@@ -219,6 +219,14 @@ call("project", action="open", name="closer")
 assert "Tour page 1 of" in call("render", tour=1, image="tour")
 call("render", tour=99, fails=True)
 assert "landmark" in call("render", fronts=1)
+call("project", action="create", name="neighbours")
+r = call("build", script='''piece("island") fill(-40,0,-40,40,0,40,"grass_block") piece("hut") for _,x in {-30,20} do fill(x,1,0,x+8,6,8,"oak_planks") fill(x+1,2,1,x+7,5,7,"air") end''')
+assert "hut 42 east" in r and "tell each one's story" in r, r
+assert "Together, page 1 of 1" in call("render", image="together", together=1) and call.pictures == 1
+assert "2 rooms or lofts that nobody can walk into" in call("inspect", loose=True)
+call("build", label="canal", render=[], script='''local l=terrain{x1=500,z1=0,x2=560,z2=60,y=8} l:river{points={{530,0},{530,60}},width=11} l:build{} local y for h=12,1,-1 do if string.find(get(530,h,30),"water") then y=h break end end assert(y,"no water") banks{points={{530,0},{530,60}},width=11,y=y,stakes="oak_fence"}''')
+call("build", label="no canal", render=[], script='fill(495,-30,-5,565,40,65,"air")')
+call("project", action="open", name="closer")
 before = call("project", action="status")
 assert "Preview only" in call("build", script="fill(0,300,0,3,303,3,'stone')", preview=True)
 assert call("project", action="status") == before

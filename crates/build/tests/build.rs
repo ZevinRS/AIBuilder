@@ -505,3 +505,11 @@ fn caves_parts_and_clear_errors() {
     let e = fail("local a = 1\nset(0,0,0,'stone','')");
     assert!(e.contains("That line: set(0,0,0") && !e.contains("hide the built-in"), "{e}");
 }
+
+/// A condition that flattens a rectangle of sculpted land is told about; the outer edge is not.
+#[test]
+fn sheer_cuts_in_land_are_reported() {
+    let run = |ease: &str| exec(&format!("local l=terrain{{x1=0,z1=0,x2=90,z2=60,y=10}} l:each(function(x,z,y) {ease} end) l:build{{}}")).unwrap().notes.join("\n");
+    assert!(run("return x>45 and y+9 or y").contains("straight bank"));
+    assert!(!run("return y+math.clamp((x-30)/30,0,1)*9").contains("straight bank"));
+}
