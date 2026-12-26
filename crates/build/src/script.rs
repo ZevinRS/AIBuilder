@@ -1283,6 +1283,41 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         c.touch(lo, hi, n);
         Ok(n)
     });
+    // Takes a piece away, or puts it somewhere else with everything in it.
+    let shift = |c: &mut Ctx, name: &str, by: Option<IVec3>| -> mlua::Result<usize> {
+        if c.free > 0 || c.frame().turn != Turn::default() || c.frame().origin != IVec3::ZERO {
+            return Err(mlua::Error::runtime("use this outside at()"));
+        }
+        let id = c.world.find_piece(name).ok_or_else(|| mlua::Error::runtime(format!("there is no piece \"{name}\"")))?;
+        let mut blocks = vec![];
+        for (k, s) in c.world.sections() {
+            blocks.extend((0..4096).filter(|&i| s.get(i) != StateId::AIR && s.piece(i) == id).map(|i| (k * SIZE + aib_core::world::local_pos(i), s.get(i), s.block_entities.get(&(i as u16)).cloned())));
+        }
+        let entities: Vec<_> = c.world.entities().filter(|e| e.piece == id).cloned().collect();
+        c.world = c.world.without(|p| p == id);
+        let cells = || blocks.iter().map(|b| b.0).chain(entities.iter().map(|e| e.cell()));
+        let Some((lo, hi)) = cells().fold(None, |a: Option<(IVec3, IVec3)>, p| Some(a.map_or((p, p), |(l, h)| (l.min(p), h.max(p))))) else { return Ok(0) };
+        c.touch(lo, hi, blocks.len() as _);
+        if let Some(by) = by {
+            c.touch(lo + by, hi + by, 0);
+            let was = std::mem::replace(&mut c.world.piece, id);
+            for (p, s, data) in &blocks {
+                c.world.set(*p + by, *s);
+                if let Some(d) = data {
+                    c.world.set_block_entity(*p + by, Some((**d).clone()));
+                }
+            }
+            for e in &entities {
+                let mut e = (**e).clone();
+                entities::shift(&mut e, by);
+                c.world.add_entity(e);
+            }
+            c.world.piece = was;
+        }
+        Ok(blocks.len())
+    };
+    def!(g, "clear_piece", c, move |_, name: String| shift(&mut c.borrow_mut(), &name, None));
+    def!(g, "move_piece", c, move |_, (name, x, y, z): (String, f64, f64, f64)| shift(&mut c.borrow_mut(), &name, Some(IVec3::new(whole(x), whole(y), whole(z)))));
     def!(g, "lock", c, move |_, (name, o): (String, Option<Table>)| {
         let above = o.map(|o| o.get::<Option<i32>>("above")).transpose()?.flatten().unwrap_or(0).clamp(0, 64);
         let mut c = c.borrow_mut();

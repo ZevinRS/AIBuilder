@@ -566,3 +566,26 @@ fn small_plants_are_replaceable_and_posts_take_a_top() {
     let e = exec("fill(0,0,0,9,0,0,'stone') fill(0,12,0,9,12,0,'stone') support{x=3,z=0,y=12}").err().unwrap();
     assert!(e.contains("already stone"), "{e}");
 }
+
+#[test]
+fn pieces_move_and_clear_with_everything_in_them() {
+    need_data!();
+    let base = "fill(0,0,0,20,0,9,'stone') piece('shop',function() fill(2,1,2,5,4,2,'oak_planks') set(3,1,3,'chest[facing=south]') painting(4,2,3,'south','kebab') end) ";
+    let o = exec(&format!("{base} print(move_piece('shop',8,1,0))")).unwrap();
+    assert_eq!(o.output.trim(), "17");
+    assert_eq!((at(&o, 2, 1, 2), at(&o, 10, 2, 2)), ("air".into(), "oak_planks".into()));
+    assert!(at(&o, 11, 2, 3).starts_with("chest"));
+    let e: Vec<_> = o.world.entities().collect();
+    assert_eq!((e.len(), e[0].cell(), o.world.piece_at(IVec3::new(10, 2, 2))), (1, IVec3::new(12, 3, 3), "shop"));
+    let o = exec(&format!("{base} clear_piece('shop')")).unwrap();
+    assert_eq!((o.world.count(), o.world.entities().count()), (210, 0));
+    assert!(exec("clear_piece('nothing')").err().unwrap().contains("no piece"));
+}
+
+#[test]
+fn scattered_things_keep_off_what_the_map_reserves() {
+    need_data!();
+    let kit = format!("{KIT}\nmap={{road={{kind='path',points={{{{0,20}},{{40,20}}}},width=7}},park={{kind='zone',area={{0,0,40,40}}}}}}");
+    let code = "fill(0,0,0,40,0,40,'grass_block') local n=0 for _,p in scatter{x1=0,x2=40,z1=0,z2=40,count=80,gap=2,clump=0} do n+=1 assert(math.abs(p.z-20)>3.5,'on the path') end assert(n>40,'only '..n) local y,b=highest(3,3) assert(y==0 and b=='grass_block',b)";
+    run(REG.as_ref().unwrap(), &World::default(), &Setup { kit, ..Setup::default() }, code, true, Duration::from_secs(5)).unwrap();
+}

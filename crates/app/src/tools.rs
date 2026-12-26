@@ -92,6 +92,11 @@ struct BuildArgs {
     /// Functions to keep in this project, by name, so later scripts can call them without sending them again: {"duck": "function(x, y, z, color) ... end"}. They stay even if the script fails. Send a name again to change it, or with an empty string to remove it.
     #[serde(default)]
     functions: std::collections::BTreeMap<String, String>,
+    /// Fix or change the last script, or a saved function, without sending it all again. With edits and no `script`, the last script runs again as changed, whether it failed, was a preview or was placed. Undo first if it was placed and should not be there twice.
+    #[serde(default)]
+    edits: Vec<Edit>,
+    /// Run the last script again as it is, such as after a preview that looked right or after fixing a function it calls.
+    again: Option<bool>,
     /// Short name for this step in the undo history.
     label: Option<String>,
     /// Join fences, walls, panes and stair corners automatically. On by default.
@@ -100,6 +105,23 @@ struct BuildArgs {
     preview: Option<bool>,
     /// Views to picture afterwards, as in the render tool. Defaults to iso and northwest, which show opposite corners. Floors changed inside the build are pictured as well. Aim them at the part being worked on. Pass an empty list to skip pictures.
     render: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct Edit {
+    /// Text to replace, exactly as written. It must occur only once, so include enough around it.
+    find: String,
+    replace: String,
+    /// Name of a saved function to change instead of the last script.
+    function: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct Intended {
+    /// Position of the finding.
+    at: [i32; 3],
+    /// What holds it up or what it is for, as a visitor would explain it.
+    why: String,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -114,6 +136,8 @@ struct RenderArgs {
     fronts: Option<usize>,
     /// Each object in its surroundings instead of the views, six to a page, with what is around it: every boat, tower, stall or house, also the copies of one. Give the page number, from 1. For judging whether things make sense beside each other.
     together: Option<usize>,
+    /// Put a reference beside the picture to compare them: its name in the references library, or the path of a picture file, such as one found on the web. For the final review.
+    compare: Option<String>,
     /// Light everything fully, so dark rooms, undersides and dark materials can be checked. Works with views, inside, tour and fronts in the game style. It hides how dark a place really is, so judge the lighting without it.
     fullbright: Option<bool>,
     /// Names of pieces to leave out, such as ["island"].
@@ -152,6 +176,10 @@ struct InspectArgs {
     area: Option<[i32; 6]>,
     /// List every block in the build that would break, fall or change when it updates, small floating pieces, posts showing through roofs, and panes with a stray side. Also walks through it: doorways onto a drop or into a fence, rooms nobody can reach or that open on the wrong side of a wall, and boats too tall for a bridge.
     loose: Option<bool>,
+    /// Walk like a player from the first position to each of the others, such as from the spawn to every door, and say which can be reached. Positions are where the feet are.
+    walk: Option<Vec<[i32; 3]>>,
+    /// Mark findings of `loose` as deliberate, so they are not listed again. Only for ones looked at in a picture. Blocks that would break stay listed.
+    intended: Option<Vec<Intended>>,
     /// Show the code of a function saved in this project.
     function: Option<String>,
     /// Map one horizontal layer as text. Combine with area to limit it.
@@ -611,9 +639,10 @@ impl Server {
     }
 
     #[tool(description = "Run a Luau script that places blocks, and see the result. The whole script is one undo step, and nothing changes if it fails. Read the guide tool before the first script.")]
-    async fn build(&self, Parameters(a): Parameters<BuildArgs>) -> CallToolResult {
+    async fn build(&self, Parameters(mut a): Parameters<BuildArgs>) -> CallToolResult {
         self.run(move |app| {
             let reg = app.assets.registry.clone();
+            revise(app, &mut a)?;
             let app_packs = app.packs.clone();
             let p = app.project()?;
             let t = Instant::now();
@@ -640,7 +669,7 @@ impl Server {
             }
             if a.preview == Some(true) {
                 setup.locks.clear();
-                let o = aib_build::run(&reg, &Default::default(), &setup, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60)).context("The script failed")?;
+                let o = aib_build::run(&reg, &Default::default(), &setup, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60)).context(format!("The script failed. {MEND}"))?;
                 let bad = p.limits.problems(&reg, &Default::default(), &o.world);
                 let Some((lo, hi)) = o.world.bounds() else { return text(format!("{saved}The script placed nothing.\n{}", o.output).trim_end()) };
                 let mut s = format!("{saved}Preview only, nothing was added to the project: {} blocks from {} to {} ({} ms).\n{}", o.placed, at(lo), at(hi), t.elapsed().as_millis(), o.output);
@@ -649,13 +678,13 @@ impl Server {
                 }
                 let views = a.render.filter(|v| !v.is_empty()).unwrap_or_else(|| ["orbit:0,8", "orbit:35,25", "orbit:90,8", "orbit:215,25"].map(String::from).to_vec());
                 let real = std::mem::replace(&mut p.world, o.world);
-                let shown = picture(app, RenderArgs { views: Some(views), inside: None, tour: None, fronts: None, together: None, fullbright: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None });
+                let shown = picture(app, RenderArgs { views: Some(views), inside: None, tour: None, fronts: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None });
                 app.project()?.world = real;
                 let mut out = vec![ContentBlock::text(s)];
                 out.extend(shown?);
                 return Ok(out);
             }
-            let o = aib_build::run(&reg, &p.world, &setup, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60)).with_context(|| if saved.is_empty() { "The script failed, and nothing was placed".into() } else { format!("{saved}The script failed, and nothing was placed") })?;
+            let o = aib_build::run(&reg, &p.world, &setup, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60)).with_context(|| if saved.is_empty() { format!("The script failed, and nothing was placed. {MEND}") } else { format!("{saved}The script failed, and nothing was placed. {MEND}") })?;
             let before = p.world.clone();
             let bad = p.limits.problems(&reg, &before, &o.world);
             if !bad.is_empty() {
@@ -663,6 +692,7 @@ impl Server {
             }
             let changed = !o.world.looks_like(&p.world);
             let mut found = checks::find(&reg, &app.assets.models, &o.world, Some(&before));
+            settle(app.project()?, &mut found.loose);
             let mut cuts: Vec<loose::Loose> = vec![];
             for c in &o.cuts {
                 let what = format!("{} cutting into {}", reg.block(c.new).short(), reg.block(c.old).short());
@@ -750,7 +780,7 @@ impl Server {
             let views = a.render.unwrap_or_else(|| if changed { vec!["iso".into(), "northwest".into()] } else { vec![] });
             if !views.is_empty() {
                 // The blocks are already placed, so a failed picture must not look like a failed build.
-                match picture(app, RenderArgs { views: Some(views), inside: None, tour: None, fronts: None, together: None, fullbright: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
+                match picture(app, RenderArgs { views: Some(views), inside: None, tour: None, fronts: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
                     Ok(p) => out.extend(p),
                     Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
                 }
@@ -788,16 +818,25 @@ impl Server {
                 let p = app.project()?;
                 return text(p.functions.get(&n).cloned().with_context(|| format!("no function named \"{n}\". Saved: {}", functions(p)))?);
             }
+            if let Some(l) = a.intended {
+                return text(intend(app, l)?);
+            }
             let world = app.project()?.world.clone();
             let reg = &app.assets.registry;
+            if let Some(stops) = a.walk {
+                let stops: Vec<IVec3> = stops.into_iter().map(IVec3::from).collect();
+                return text(ways::walk(reg, &app.assets.models, &world, &stops)?);
+            }
             if a.loose == Some(true) {
-                let found = checks::find(reg, &app.assets.models, &world, None);
+                let mut found = checks::find(reg, &app.assets.models, &world, None);
+                let kept = settle(app.project.as_ref().unwrap(), &mut found.loose);
                 let differs = strays(app.project.as_ref().unwrap(), reg, &world);
                 let differs = if differs.is_empty() { String::new() } else { format!("\n\nWhere the build differs from its plan:\n- {}", differs.join("\n- ")) };
                 let access = ways::access(reg, &app.assets.models, &world);
                 let differs = if access.is_empty() { differs } else { format!("\n\nGetting around:\n- {}{differs}", access.join("\n- ")) };
                 let dull = plain::find(reg, &world, None);
-                let differs = if dull.is_empty() { differs } else { format!("{differs}\n\nThe plainest parts of the build:\n{}", plain::lines(&dull, 12).join("\n")) };
+                let differs = kept + &differs;
+                let differs = if dull.is_empty() { differs } else { format!("{differs}\n\nThe plainest parts of the build:\n{}", plain::lines(&dull, 12).join("\n")) } + &uncompared(app);
                 if found.loose.is_empty() {
                     return text(format!("Nothing would break, fall or change when it updates, and nothing looks like a slip.{differs}"));
                 }
@@ -977,7 +1016,7 @@ impl Server {
                 out.push(ContentBlock::text(format!("Outside this project's settings: {}", bad.join("; "))));
             }
             out.extend(status(app)?);
-            match picture(app, RenderArgs { views: None, inside: None, tour: None, fronts: None, together: None, fullbright: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
+            match picture(app, RenderArgs { views: None, inside: None, tour: None, fronts: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
                 Ok(p) => out.extend(p),
                 Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
             }
@@ -1079,7 +1118,8 @@ fn status(app: &mut App) -> Reply {
     let p = app.project()?;
     let mode = p.limits.describe();
     let world = p.world.clone();
-    let found = checks::find(&reg, &app.assets.models, &world, None).loose;
+    let mut found = checks::find(&reg, &app.assets.models, &world, None).loose;
+    settle(app.project()?, &mut found);
     let count = |breaks: bool| found.iter().filter(|l| l.breaks == breaks).map(|l| l.places.len()).sum::<usize>();
     let said: Vec<String> = [(count(true), "would break when blocks update"), (count(false), "may be slips, unless you meant them")].iter().filter(|(n, _)| *n > 0).map(|(n, w)| format!("{n} {w}")).collect();
     let loose = if said.is_empty() { String::new() } else { format!("\nWorth checking: {}. inspect with loose=true lists them.", said.join("; ")) };
@@ -1107,12 +1147,17 @@ fn interior(app: &mut App, area: Option<(IVec3, IVec3)>, before: Option<&aib_cor
     let world = app.project()?.world.clone();
     let (floors, mut openings) = inside::find(&app.assets.registry, &world, area);
     let mut floors = inside::storeys(floors);
+    let rooms = !floors.is_empty();
+    if !rooms {
+        // Stalls and open halls have no rooms, but what is under their roof matters as much.
+        floors = inside::storeys(inside::sheltered(&app.assets.registry, &world, area));
+    }
     if let Some(b) = before {
         floors.retain(|f| inside::touched(f, b, &world));
         openings.retain(|o| floors.iter().any(|f| f.y == o.lo.y && (f.lo - 1).cmple(o.hi).all() && (f.hi + 1).cmpge(o.lo).all()));
     }
     let path = app.project()?.path.clone();
-    let unplanned = before.is_some() && !floors.is_empty() && app.project()?.plan.is_none() && app.unplanned.insert(path);
+    let unplanned = before.is_some() && rooms && !floors.is_empty() && app.project()?.plan.is_none() && app.unplanned.insert(path);
     let most = if before.is_some() { 3 } else { 4 };
     let mut left_out = vec![];
     if floors.len() > most {
@@ -1233,7 +1278,107 @@ fn png(img: image::RgbaImage) -> Result<ContentBlock> {
     Ok(ContentBlock::image(base64::prelude::BASE64_STANDARD.encode(png), "image/png"))
 }
 
-fn picture(app: &mut App, a: RenderArgs) -> Reply {
+const MEND: &str = "Send only the fix, as edits=[{find, replace}] without a script, and it runs again";
+
+/// Works out which script to run and which functions to save from edits to earlier ones.
+fn revise(app: &mut App, a: &mut BuildArgs) -> Result<()> {
+    let path = app.project()?.path.clone();
+    let change = |code: &str, e: &Edit, what: &str| -> Result<String> {
+        match code.matches(&e.find).count() {
+            _ if e.find.is_empty() => bail!("find is empty"),
+            1 => Ok(code.replacen(&e.find, &e.replace, 1)),
+            0 => bail!("{what} does not contain \"{}\"", e.find),
+            n => bail!("{what} contains \"{}\" {n} times; include more of the text around it", e.find),
+        }
+    };
+    let (own, script): (Vec<&Edit>, Vec<&Edit>) = a.edits.iter().partition(|e| e.function.is_some());
+    for e in own {
+        let n = e.function.as_ref().unwrap();
+        let p = app.project.as_ref().unwrap();
+        let code = a.functions.get(n).or_else(|| p.functions.get(n)).with_context(|| format!("no function named \"{n}\". Saved: {}", functions(p)))?;
+        let code = change(code, e, n)?;
+        a.functions.insert(n.clone(), code);
+    }
+    if !script.is_empty() || a.again == Some(true) {
+        if !a.script.trim().is_empty() {
+            bail!("edits and again are for the last script; leave script out");
+        }
+        let mut code = app.draft.as_ref().filter(|d| d.0 == path).map(|d| d.1.clone()).context("no script has run in this project since AIBuilder started; send it whole")?;
+        for e in script {
+            code = change(&code, e, "the last script")?;
+        }
+        a.script = code;
+    }
+    if !a.script.trim().is_empty() {
+        app.draft = Some((path, a.script.clone()));
+    }
+    Ok(())
+}
+
+/// The kind of a finding, without its numbers, which move with every edit.
+fn kind(what: &str) -> String {
+    what.chars().filter(|c| !c.is_ascii_digit()).collect::<String>().trim().into()
+}
+
+/// Leaves out findings marked as deliberate, and lists those.
+fn settle(p: &Project, l: &mut Vec<loose::Loose>) -> String {
+    let mut said = vec![];
+    for x in l.iter_mut().filter(|x| !x.breaks) {
+        let k = kind(&x.what);
+        x.places.retain(|at| match p.intended.iter().find(|i| i.what == k && IVec3::from(i.at) == *at) {
+            Some(i) => {
+                said.push(format!("{} at ({}, {}, {}): {}", x.what, at.x, at.y, at.z, i.why));
+                false
+            }
+            None => true,
+        });
+    }
+    l.retain(|x| !x.places.is_empty());
+    if said.is_empty() { said.concat() } else { format!("\n\nMarked as deliberate:\n- {}", said.join("\n- ")) }
+}
+
+fn intend(app: &mut App, l: Vec<Intended>) -> Result<String> {
+    let reg = app.assets.registry.clone();
+    let world = app.project()?.world.clone();
+    let found = checks::find(&reg, &app.assets.models, &world, None).loose;
+    let mut said = vec![];
+    for i in l {
+        if i.why.trim().len() < 8 {
+            bail!("say why the one at {:?} is deliberate", i.at);
+        }
+        let near = |p: &IVec3| p.distance_squared(i.at.into()) <= 4;
+        let Some(x) = found.iter().filter(|x| !x.breaks).find(|x| x.places.iter().any(near)) else {
+            bail!("nothing is listed at {:?} that can be marked. Use a position from inspect with loose=true", i.at);
+        };
+        let p = app.project()?;
+        for at in x.places.iter().filter(|p| near(p)) {
+            p.intended.retain(|o| IVec3::from(o.at) != *at || o.what != kind(&x.what));
+            p.intended.push(aib_build::project::Intended { what: kind(&x.what), at: at.to_array(), why: i.why.trim().into() });
+        }
+        said.push(x.what.clone());
+    }
+    app.project()?.save(&reg)?;
+    Ok(format!("Marked as deliberate: {}", said.join(", ")))
+}
+
+/// Reminds that the build was not held against its references yet.
+fn uncompared(app: &App) -> String {
+    let Some(p) = app.project.as_ref().filter(|p| !app.compared.contains(&p.path)) else { return String::new() };
+    let seen: Vec<&str> = app.viewed.iter().filter(|v| v.0 == p.path).map(|v| v.1.as_str()).collect();
+    format!("\n\nNot compared with a reference yet. Before finishing, render with compare=\"{}\", and work on the biggest differences.", if seen.is_empty() { "a name from the references tool" } else { seen[0] })
+        + &if seen.len() > 1 { format!(" Also viewed: {}.", seen[1..].join(", ")) } else { String::new() }
+}
+
+fn picture(app: &mut App, mut a: RenderArgs) -> Reply {
+    // Looked up first, so a wrong name costs no picture.
+    let other = a.compare.take().map(|n| {
+        let known = references::list(&app.references).into_iter().find(|r| r.name == n);
+        let path = known.as_ref().map_or_else(|| std::path::PathBuf::from(&n), |r| r.path.clone());
+        if !path.is_file() {
+            bail!("no reference named \"{n}\", and no picture file at that path");
+        }
+        Ok((n, known.map_or(String::new(), |r| r.notes), references::jpeg(&references::open(&path)?, 1400)?))
+    }).transpose()?;
     app.fullbright = a.fullbright == Some(true);
     if app.fullbright && a.style.is_some_and(|s| s != Style::Game) {
         app.fullbright = false;
@@ -1241,7 +1386,14 @@ fn picture(app: &mut App, a: RenderArgs) -> Reply {
     }
     let out = pictured(app, a);
     app.fullbright = false;
-    out
+    let mut out = out?;
+    if let Some((n, notes, img)) = other {
+        let path = app.project()?.path.clone();
+        app.compared.insert(path);
+        out.push(ContentBlock::text(format!("The reference, {n}. {notes}\nCompare them in outline, depth, materials, detail and surroundings. Name the three biggest differences in the reference's favor, and work on them unless the brief calls for the difference.")));
+        out.push(jpeg(img));
+    }
+    Ok(out)
 }
 
 fn pictured(app: &mut App, a: RenderArgs) -> Reply {
@@ -1379,6 +1531,12 @@ fn find_references(app: &mut App, a: ReferencesArgs) -> Reply {
             }
             let mut out = vec![];
             for r in names.iter().map(get).collect::<Result<Vec<_>>>()? {
+                if let Some(p) = &app.project {
+                    let v = (p.path.clone(), r.name.clone());
+                    if !app.viewed.contains(&v) {
+                        app.viewed.push(v);
+                    }
+                }
                 out.push(ContentBlock::text(format!("{}\n{}", line(r), r.notes)));
                 out.push(jpeg(references::jpeg(&references::open(&r.path)?, 1400)?));
             }

@@ -54,6 +54,7 @@ These are a starting point, not the finished thing. Compare each with the closes
 
 Each takes a table; only the options shown before `|` are required. Use them for the bulk of the shape, then add your own detail. A material is any family name such as `"dark_oak"` or `"stone_brick"`, or a mix such as `{dark_oak=3, spruce=1}`; stairs and slabs are found for you.
 - `curved_roof{x1,x2,z1,z2,y,block | trim, gable, height, overhang=2, ends=1, ridge="x"|"z", ribs=3, shape="flare"|"swell"|"straight"}` steep near the ridge and shallow at the eaves. `y` is the top row of the walls. `trim` frames the gable ends and ridge. Returns the y of the ridge.
+- `highest(x,z,[from])` returns the y and name of the top block of a column, roofs included, for working out where something meets a roof.
 - `dormer{x,y,z,facing,block,wall | width=5, height=3, window="glass_pane", trim}` a dormer on a roof that is already there. `x`, `z` is the middle of its front wall, `y` the lowest row of that wall and `facing` the way it looks, down the slope. It finds where the two roofs meet and cuts the opening, so there are no holes. Never join two roofs with coordinates worked out in your head; look at the join from above.
 - `spire{x,y,z,r,block | height, trim, sides="round"|"square"|"octagon", overhang=1, shape, finial={"stone_brick_wall","waxed_lightning_rod"}}` for towers and turrets. `y` is the top row of the walls. Returns the y of the tip.
 - `surface{x1,x2,z1,z2,block,height=function(x,z) return y end | thickness=1}` turns any height formula into stairs and slabs: hills, domed or sagging roofs, tents. Halves give slabs, nil leaves a gap. `block` may be a function of x,z for patterns.
@@ -92,7 +93,7 @@ Scenery, all of which stops at anything built:
 - `banks{points={{x,z},...},width,y | wander=2, walls=0.45, block, earth, stakes, reeds=0.5, seed}` breaks up the straight edges of a moat, canal or river that is already there: stretches of crumbling wall between slumped earth, mud, reeds and lilies. `y` is the top water block, `width` runs from edge to edge including any lining, `walls` is the share that keeps its wall, and `stakes` takes a fence. Buildings and bridges are left alone. Bend the course itself too, and add what people left there, such as a drain, a jetty or a sunken boat.
 - `light_cave{x1,z1,x2,z2,y1,y2 | gap=9, level=11}` spreads unseen lights over every floor in a cave. Building later covers some of them, so run it again at the end. Keep it low, and let lava, fires and lanterns give the bright spots. Survival projects need real lamps instead.
 - To check a cave from outside, put the mountain in a piece of its own and leave it out with `hide`.
-- `scatter{x1,x2,z1,z2,count | gap=4, on="grass_block", clump=0.6, flat=1, above, below, avoid=function(x,z) return true end}` finds spots: `for _, p in scatter{...} do tree{x=p.x,y=p.y,z=p.z, height=10+p.r*8} end`. `p.r` is a random 0 to 1.
+- `scatter{x1,x2,z1,z2,count | gap=4, on="grass_block", clump=0.6, flat=1, above, below, avoid=function(x,z) return true end}` finds spots, away from the paths, water, landmarks and clear areas on the map (`keep_clear=false` ignores those): `for _, p in scatter{...} do tree{x=p.x,y=p.y,z=p.z, height=10+p.r*8} end`. `p.r` is a random 0 to 1.
 - Any shape takes `:rough(blocks, [scale], [seed])` for an uneven, natural surface.
 
 Fit every building into its ground. Digging a square hole or standing it on a square platform makes it look pasted in. After placing it, `blend{piece="fort", y=20}` reshapes the land around it so it runs into the building at `y`, the top ground block, whether that means cutting a hill back or filling a slope up. The site can also be `x1,z1,x2,z2` or `x,z,r`. `reach` is how far it spreads, and is worked out from the height when left out. Afterwards add what gathers at an edge: grass, stones, drifts of sand against a wall, a worn path to the door.
@@ -159,6 +160,7 @@ Name the parts of a build the user may want without the rest. They can hide piec
 - `piece(name, function() ... end)` everything placed inside belongs to that piece. `piece(name)` alone lasts for the rest of the script. Each script starts in `main`.
 - `to_piece(x1,y1,z1,x2,y2,z2,name,[{only="grass_block,dirt"}])` moves what is already built.
 
+- `move_piece(name, dx,dy,dz)` moves a whole piece with its entities, and `clear_piece(name)` takes it away to build it again. Both leave a hole where the piece was set into the ground.
 - `lock(name, [{above=3}])` keeps a finished piece as it is: later scripts cannot change it, or place anything within `above` blocks over it, and are told if they tried. Lock what must stay clear, such as gates, markings and paths, before adding scenery. `unlock(name)` lifts it.
 
 Blocks placed in or under water fill with it as in the game, so stairs and slabs leave no air pockets. Write `waterlogged=false` on one that should stay dry.
@@ -252,7 +254,13 @@ Aim for the quality of a popular showcase build, even for a short request. "Smal
 
 **Where players stand** decides whether something works. A statue that reads well from above can be a wall of lumps from the ground, so approve it from the view on the path in the automatic pictures, or with an `eye:` view from there. If it fails, make it larger, simplify it, turn it, or move the lookout further back. A person or animal that is a landmark is built from blocks and several times life size; a lone armor stand disappears. A figure function made for one size turns to mush at a third of it, so shape small ones separately, and give each figure in a group its own pose, prop and colors, with space between them.
 
-**Try parts alone.** `build` with `preview=true` runs a script in an empty world and shows it from four sides without touching the project. Shape every statue, facade and special part that way first, save it as a function, and place it once it is right. Build one landmark per script, so each gets its own look and its own fixes.
+**Try parts alone.** `build` with `preview=true` runs a script in an empty world and shows it from four sides without touching the project. Shape every statue, facade and special part that way first, save it as a function, and place it once it is right.
+
+**Send fixes, not whole scripts.** `build` keeps the last script. After a mistake, send `edits=[{find="mangrove_planks_slab", replace="mangrove_slab"}]` without a script and it runs again with that change. Add `function="cottage"` to an edit to change a saved function, and `again=true` to run the last script again. Undo first if the script was already placed and leaves something behind that should not be there.
+
+**Settle every finding.** Look at each one in a picture. Fix it, or mark it with `inspect` and `intended=[{at=[x,y,z], why="..."}]`, so new ones stand out. If the reason would not convince a visitor, it is a mistake.
+
+ Build one landmark per script, so each gets its own look and its own fixes.
 
 **A place, not a collection.** Everything in a build shares one world, so each thing has to fit what is around it. Before placing something, tell its story in a sentence: who uses it, from which side they come, what it is doing now, and what happens next. "A merchant ship sails upriver to unload at the docks" decides where it is, which way it points, and that nothing on its way may stop it. A tower's guards come from inside the town, so its door is there; a stall sells to people in front, so they can see the goods. The same goes for one part meeting the next: a path ends where the stairs begin, and windows, materials and wear follow one rule in the whole place, broken only for a reason you could name. A function that builds copies knows nothing about where each one lands, so give it options for the door side, turn and openings, and choose them for every copy. `render` with `together=1` shows each object among its neighbours, one of each kind first and then every copy. Go through its pages before finishing.
 

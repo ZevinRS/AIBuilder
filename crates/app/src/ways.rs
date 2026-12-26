@@ -377,6 +377,62 @@ pub fn access(reg: &Registry, models: &aib_assets::BlockModels, world: &World) -
     out
 }
 
+/// Whether a player gets from the first place to each of the others, and back.
+pub fn walk(reg: &Registry, models: &aib_assets::BlockModels, world: &World, stops: &[IVec3]) -> anyhow::Result<String> {
+    if !(2..=40).contains(&stops.len()) {
+        anyhow::bail!("walk needs the start and 1 to 39 places to go");
+    }
+    let keys: Vec<IVec3> = world.sections().map(|(k, _)| k).collect();
+    let w = Ways::new(reg, models, world, ground(reg, models, world, &keys));
+    let name = |p: IVec3| format!("({}, {}, {})", p.x, p.y, p.z);
+    // The nearest spot to stand on; positions name the cell of the feet.
+    let stand = |p: IVec3| {
+        aib_core::world::iter_box(p - IVec3::new(2, 3, 2), p + IVec3::new(2, 1, 2))
+            .filter_map(|q| w.ground.get(&q).map(|h| (q, (q.as_vec3().with_y(*h) - p.as_vec3()).length_squared())))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(q, _)| q)
+    };
+    let Some(start) = stand(stops[0]) else { anyhow::bail!("there is nowhere to stand near {}", name(stops[0])) };
+    let mut from: FxHashMap<Spot, Spot> = FxHashMap::default();
+    let mut all = vec![Spot::On(start)];
+    from.insert(all[0], all[0]);
+    let mut i = 0;
+    while i < all.len() {
+        for n in w.next(all[i], FALL) {
+            if let std::collections::hash_map::Entry::Vacant(e) = from.entry(n) {
+                e.insert(all[i]);
+                all.push(n);
+            }
+        }
+        i += 1;
+    }
+    let cell = |s: Spot| match s { Spot::On(p) => p + IVec3::Y, Spot::Climb(p) => p };
+    let mut out = vec![format!("Walking from {}:", name(stops[0]))];
+    for p in &stops[1..] {
+        let Some(end) = stand(*p) else {
+            out.push(format!("- {}: nowhere to stand there", name(*p)));
+            continue;
+        };
+        let end = Spot::On(end);
+        if !from.contains_key(&end) {
+            let near = all.iter().map(|s| cell(*s)).min_by_key(|c| (c.distance_squared(*p), c.y, c.z, c.x)).unwrap();
+            out.push(format!("- {}: cannot be reached. The closest a player gets is {}", name(*p), name(near)));
+            continue;
+        }
+        let (mut at, mut steps, mut hops) = (end, 0, 0);
+        while from[&at] != at {
+            let last = from[&at];
+            if let (Spot::On(a), Spot::On(b)) = (last, at) && w.ground[&b] - w.ground[&a] > 0.6 && !reg.block(world.get(b)).is("StairBlock") {
+                hops += 1;
+            }
+            (at, steps) = (last, steps + 1);
+        }
+        let back = { let mut seen = FxHashSet::default(); w.spread(vec![end], FALL, &mut seen); seen.contains(&Spot::On(start)) };
+        out.push(format!("- {}: reached in {steps} steps{}{}", name(*p), if hops > 0 { format!(", {hops} of them jumps up a full block") } else { String::new() }, if back { "" } else { ", but with no way back" }));
+    }
+    Ok(out.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,6 +448,24 @@ mod tests {
         let mut l = find(&a.registry, &a.models, w, None, &keys);
         l.sort_by(|a, b| a.0.cmp(&b.0));
         l
+    }
+
+    #[test]
+    fn walks_say_what_can_be_reached() {
+        let a = load();
+        let mut w = World::default();
+        let put = |w: &mut World, x: i32, y: i32, z: i32, s: &str| w.set(v(x, y, z), a.registry.parse_state(s).unwrap());
+        for x in 0..12 {
+            put(&mut w, x, 0, 0, "stone");
+        }
+        put(&mut w, 5, 1, 0, "stone");
+        put(&mut w, 11, 4, 0, "stone");
+        put(&mut w, 20, 0, 0, "stone");
+        let s = walk(&a.registry, &a.models, &w, &[v(0, 1, 0), v(5, 2, 0), v(9, 1, 0), v(20, 1, 0)]).unwrap();
+        let l: Vec<&str> = s.lines().collect();
+        assert_eq!(l[1], "- (5, 2, 0): reached in 5 steps, 1 of them jumps up a full block");
+        assert_eq!(l[2], "- (9, 1, 0): reached in 9 steps, 1 of them jumps up a full block");
+        assert_eq!(l[3], "- (20, 1, 0): cannot be reached. The closest a player gets is (11, 1, 0)");
     }
 
     #[test]

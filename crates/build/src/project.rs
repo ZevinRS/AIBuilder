@@ -21,6 +21,14 @@ pub struct Step {
     pub world: World,
 }
 
+/// A finding of the checks that was meant to be that way.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Intended {
+    pub what: String,
+    pub at: [i32; 3],
+    pub why: String,
+}
+
 pub struct Project {
     pub name: String,
     pub world: World,
@@ -40,6 +48,7 @@ pub struct Project {
     pub functions: crate::library::Functions,
     /// Pieces scripts may not change, and how far above them must stay clear.
     pub locks: BTreeMap<String, i32>,
+    pub intended: Vec<Intended>,
     pub path: PathBuf,
 }
 
@@ -78,6 +87,9 @@ struct File {
     functions: BTreeMap<String, String>,
     #[serde(default)]
     locks: BTreeMap<String, i32>,
+    /// As JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    intended: Option<String>,
     /// Names, the first being the one used everywhere else. Left out where all is plains.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     biomes: Vec<String>,
@@ -131,7 +143,7 @@ impl Project {
     pub fn new(dir: &Path, name: &str) -> Result<Project> {
         valid_name(name)?;
         let path = dir.join(format!("{name}.aib"));
-        Ok(Project { name: name.into(), world: World::default(), undo: vec![], redo: vec![], checkpoints: vec![], heads: BTreeMap::new(), limits: Limits::default(), plan: None, map: None, models: BTreeMap::new(), functions: BTreeMap::new(), locks: BTreeMap::new(), path })
+        Ok(Project { name: name.into(), world: World::default(), undo: vec![], redo: vec![], checkpoints: vec![], heads: BTreeMap::new(), limits: Limits::default(), plan: None, map: None, models: BTreeMap::new(), functions: BTreeMap::new(), locks: BTreeMap::new(), intended: vec![], path })
     }
 
     /// Replaces the world, keeping the previous one for undo.
@@ -188,7 +200,7 @@ impl Project {
         let biomes = if self.world.has_biomes() { self.world.biome_names().to_vec() } else { vec![] };
         let cells: Vec<i32> = self.world.biome_cells().flat_map(|((x, z), c)| [x, z].into_iter().chain((0..4).map(|i| i32::from_le_bytes(std::array::from_fn(|j| c[i * 4 + j])))).collect::<Vec<_>>()).collect();
         let biome_cells = (!cells.is_empty()).then(|| IntArray::new(cells));
-        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.iter().map(|(k, h)| Ok((k.clone(), serde_json::to_string(h)?))).collect::<Result<_>>()?, survival: self.limits.survival, target: self.limits.version.clone(), no_entities: self.limits.no_entities, displays: self.limits.displays, stable: self.limits.stable, pieces: self.world.piece_names().skip(1).map(String::from).collect(), plan: self.plan.as_ref().map(serde_json::to_string).transpose()?, models: (!self.models.is_empty()).then(|| serde_json::to_string(&self.models)).transpose()?, map: self.map.as_ref().map(serde_json::to_string).transpose()?, functions: self.functions.clone(), locks: self.locks.clone(), palette, biomes, biome_cells };
+        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.iter().map(|(k, h)| Ok((k.clone(), serde_json::to_string(h)?))).collect::<Result<_>>()?, survival: self.limits.survival, target: self.limits.version.clone(), no_entities: self.limits.no_entities, displays: self.limits.displays, stable: self.limits.stable, pieces: self.world.piece_names().skip(1).map(String::from).collect(), plan: self.plan.as_ref().map(serde_json::to_string).transpose()?, models: (!self.models.is_empty()).then(|| serde_json::to_string(&self.models)).transpose()?, map: self.map.as_ref().map(serde_json::to_string).transpose()?, functions: self.functions.clone(), locks: self.locks.clone(), intended: (!self.intended.is_empty()).then(|| serde_json::to_string(&self.intended)).transpose()?, palette, biomes, biome_cells };
         std::fs::create_dir_all(self.path.parent().context("bad project path")?)?;
         // Write beside the old file and swap, so a crash never leaves a half-written project.
         let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
@@ -262,6 +274,7 @@ impl Project {
         p.map = file.map.map(|s| serde_json::from_str(&s)).transpose().context("damaged project file")?;
         p.functions = file.functions;
         p.locks = file.locks;
+        p.intended = file.intended.as_deref().map(serde_json::from_str).transpose()?.unwrap_or_default();
         p.limits = Limits { survival: file.survival, version: file.target, no_entities: file.no_entities, displays: file.displays, stable: file.stable };
         Ok(p)
     }

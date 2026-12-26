@@ -1482,9 +1482,24 @@ end
 -- Spots for trees, rocks and plants: spaced apart, in clusters, on suitable ground.
 function scatter(t)
 	local o = options("scatter", t, {
-		x1 = REQUIRED, x2 = REQUIRED, z1 = REQUIRED, z2 = REQUIRED, count = REQUIRED, gap = 4, on = "grass_block", clump = 0.6, scale = 24, flat = 1, above = "", below = "", from = "", avoid = "", seed = 0,
+		x1 = REQUIRED, x2 = REQUIRED, z1 = REQUIRED, z2 = REQUIRED, count = REQUIRED, gap = 4, on = "grass_block", clump = 0.6, scale = 24, flat = 1, above = "", below = "", from = "", avoid = "", keep_clear = true, seed = 0,
 	})
 	box(o)
+	-- What the map keeps for something else.
+	local taken = {}
+	for name, item in o.keep_clear and map or {} do
+		if item.kind ~= "zone" and item.kind ~= "scenery" then
+			table.insert(taken, name)
+		end
+	end
+	local function reserved(x, z)
+		for _, name in taken do
+			if on_map(name, x, z, 1) then
+				return true
+			end
+		end
+		return false
+	end
 	local want = {}
 	if o.on then
 		for name in string.gmatch(o.on, "[%w_]+") do
@@ -1511,7 +1526,7 @@ function scatter(t)
 					end
 				end
 			end
-			if clear and not (o.avoid and o.avoid(x, z)) then
+			if clear and not (o.avoid and o.avoid(x, z)) and not reserved(x, z) then
 				local y, name = ground(x, z, o.from and { from = o.from } or nil)
 				if y and (next(want) == nil or want[name]) and (not o.above or y >= o.above) and (not o.below or y <= o.below) then
 					local level = true
@@ -1713,6 +1728,17 @@ function head(x, y, z, facing, skin, o)
     if not r then error('facing must be a direction such as "south" or degrees', 2) end
     set(x, y, z, "player_head[rotation="..r.."]", data)
   end
+end
+
+-- The highest block of a column and its name, roofs and leaves included.
+function highest(x, z, from)
+	for y = from or 319, -64, -1 do
+		local b = get(x, y, z)
+		if b ~= "air" then
+			return y, b
+		end
+	end
+	return nil
 end
 
 function on_map(name, x, z, margin)

@@ -39,6 +39,8 @@ struct Grid<'a> {
     lo: IVec3,
     size: IVec3,
     cells: Vec<u8>,
+    /// How many of the eight directions may be open indoors.
+    gaps: u8,
 }
 
 impl Grid<'_> {
@@ -52,7 +54,7 @@ impl Grid<'_> {
     fn solid(&self, p: IVec3) -> bool {
         self.at(p) & SOLID != 0
     }
-    /// Under a ceiling, with walls in at least seven of eight directions.
+    /// Under a ceiling, with walls in most directions.
     fn indoors(&self, p: IVec3) -> bool {
         let top = self.lo.y + self.size.y;
         if !(p.y + 1..top).any(|y| self.at(IVec3::new(p.x, y, p.z)) & COVER != 0) {
@@ -63,7 +65,7 @@ impl Grid<'_> {
             let d = IVec3::new(d.0, 0, d.1);
             // Head height sees over tables and beds.
             open += u8::from(!(1..=REACH).any(|n| self.solid(p + IVec3::Y + d * n)));
-            if open > 1 {
+            if open > self.gaps {
                 return false;
             }
         }
@@ -134,6 +136,15 @@ fn bounds(cells: &[IVec3]) -> (IVec3, IVec3) {
 
 /// Floors from the lowest up, and suspicious openings in them. `area` limits the search.
 pub fn find(reg: &Registry, world: &World, area: Option<(IVec3, IVec3)>) -> (Vec<Floor>, Vec<Opening>) {
+    search(reg, world, area, 1)
+}
+
+/// Places under a roof that are open to several sides, such as stalls.
+pub fn sheltered(reg: &Registry, world: &World, area: Option<(IVec3, IVec3)>) -> Vec<Floor> {
+    search(reg, world, area, 6).0
+}
+
+fn search(reg: &Registry, world: &World, area: Option<(IVec3, IVec3)>, gaps: u8) -> (Vec<Floor>, Vec<Opening>) {
     let Some((mut lo, mut hi)) = world.bounds() else { return Default::default() };
     if let Some((a, b)) = area {
         let margin = IVec3::new(REACH, 0, REACH);
@@ -144,7 +155,7 @@ pub fn find(reg: &Registry, world: &World, area: Option<(IVec3, IVec3)>) -> (Vec
     if size.cmple(IVec3::ZERO).any() || size.as_i64vec3().element_product() > LARGEST {
         return Default::default();
     }
-    let mut g = Grid { reg, world, lo, size, cells: vec![0; size.element_product() as usize] };
+    let mut g = Grid { reg, world, lo, size, cells: vec![0; size.element_product() as usize], gaps };
     let mut kinds: FxHashMap<StateId, u8> = FxHashMap::default();
     for (k, s) in world.sections() {
         for i in 0..4096 {

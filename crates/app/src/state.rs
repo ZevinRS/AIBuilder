@@ -45,6 +45,11 @@ pub struct App {
     pub fullbright: bool,
     /// Projects already told that their rooms have no plan.
     pub unplanned: std::collections::HashSet<PathBuf>,
+    /// The last script sent, and its project, so a fix does not need all of it again.
+    pub draft: Option<(PathBuf, String)>,
+    /// References looked at, by project, and the projects compared with one.
+    pub viewed: Vec<(PathBuf, String)>,
+    pub compared: std::collections::HashSet<PathBuf>,
 }
 
 impl App {
@@ -54,7 +59,7 @@ impl App {
         special.plain_banners(&mut assets)?;
         let data = data_dir()?;
         let colors = BiomeColors::load(&mut assets.source)?;
-        Ok(App { assets, special, colors, gpu: None, project: None, projects: data.join("projects"), references: data.join("references"), packs: data.join("packs"), notes: Notes::new(&data), scene: None, light: Light::default(), extras: Default::default(), lit: None, shots: vec![], last_edit: None, worn: Default::default(), no_skin: Default::default(), fullbright: false, unplanned: Default::default() })
+        Ok(App { assets, special, colors, gpu: None, project: None, projects: data.join("projects"), references: data.join("references"), packs: data.join("packs"), notes: Notes::new(&data), scene: None, light: Light::default(), extras: Default::default(), lit: None, shots: vec![], last_edit: None, worn: Default::default(), no_skin: Default::default(), fullbright: false, unplanned: Default::default(), draft: None, viewed: vec![], compared: Default::default() })
     }
 
     pub fn project(&mut self) -> Result<&mut Project> {
