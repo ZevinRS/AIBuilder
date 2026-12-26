@@ -99,6 +99,8 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
         }
     }
     buried(reg, world, before, &keys, &mut more);
+    open_roofs(reg, models, world, before, &mut more, &mut out.reach);
+    tick("roofs");
     tick("posts");
     dead_ends(reg, models, world, before, &mut more);
     tick("stairs");
@@ -124,6 +126,27 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
         }
     }
     out
+}
+
+/// Holes in the roofs over rooms, through which the sky shows.
+fn open_roofs(reg: &Registry, models: &aib_assets::BlockModels, world: &World, before: Option<&World>, out: &mut Vec<(String, IVec3)>, reach: &mut FxHashMap<IVec3, Area>) {
+    let area = match before {
+        Some(b) => {
+            let keys = world.changed_sections(b);
+            let Some(first) = keys.iter().next().copied() else { return };
+            let (lo, hi) = keys.iter().fold((first, first), |(a, b), k| (a.min(*k), b.max(*k)));
+            Some((lo * 16, hi * 16 + 15))
+        }
+        None => None,
+    };
+    let (floors, _) = crate::inside::find(reg, world, area);
+    for (lo, hi, n) in crate::inside::roof_holes(reg, models, world, &floors) {
+        if before.is_some_and(|b| iter_box(lo - 1, hi + 1).all(|q| b.get(q) == world.get(q))) {
+            continue;
+        }
+        out.push((format!("hole in the roof over a room{}", if n > 1 { format!(", {n} blocks") } else { String::new() }), lo));
+        reach.insert(lo, (lo, hi));
+    }
 }
 
 /// Steps and other shaped blocks with ground on top and nothing open beside them, so nobody ever sees them.
@@ -326,7 +349,16 @@ fn floating(parts: &mut Parts, world: &World, before: Option<&World>, out: &mut 
         let (name, n) = kinds.iter().max_by_key(|(k, n)| (**n, **k)).unwrap();
         let rest = cells.len() - n;
         let first = cells.iter().map(|c| c.0).min_by_key(|p| (p.y, p.z, p.x)).unwrap();
-        out.push((format!("{}{name}{} {}", if *n > 1 { format!("{n} ") } else { String::new() }, if rest > 0 { format!(" and {rest} more") } else { String::new() }, if resting { "resting on leaves" } else { "touching nothing" }), first));
+        // A small gap over or under it is likely a part meant to hold it.
+        let gap = |up: bool| {
+            let edge = if up { hi.y } else { lo.y };
+            let nearest = |c: IVec3| (1..=2).map(|n| (n, world.get(c + IVec3::Y * if up { n + 1 } else { -n - 1 }))).find(|(_, s)| loose::counts(reg, *s) && !earth(reg.block(*s).short()));
+            cells.iter().filter(|c| c.0.y == edge && !loose::counts(reg, world.get(c.0 + IVec3::Y * if up { 1 } else { -1 }))).find_map(|c| nearest(c.0)).map(|(n, s)| format!("touching nothing, {n} short of the {} {}", reg.block(s).short(), if up { "above" } else { "below" }))
+        };
+        // Something in the cell right above may still leave a gap, as a trapdoor at the top of its block does.
+        let beside = cells.iter().filter(|c| c.0.y == hi.y).map(|c| world.get(c.0 + IVec3::Y)).find(|s| loose::counts(reg, *s)).map(|s| format!("hanging free under a {} that does not reach it", reg.block(s).short()));
+        let how = if resting { "resting on leaves".into() } else { beside.or_else(|| gap(true)).or_else(|| gap(false)).unwrap_or_else(|| "touching nothing".into()) };
+        out.push((format!("{}{name}{} {how}", if *n > 1 { format!("{n} ") } else { String::new() }, if rest > 0 { format!(" and {rest} more") } else { String::new() }), first));
         reach.insert(first, (lo, hi));
     }
 }
@@ -757,7 +789,7 @@ mod tests {
         let f = find(reg, &assets.models, &w, Some(&before));
         let mut names: Vec<&str> = f.loose.iter().filter(|l| !l.breaks).map(|l| l.what.as_str()).collect();
         names.sort();
-        assert_eq!(names, ["4 spruce_trapdoor touching nothing", "oak_fence post ending short of white_wool", "red_wall_banner facing straight into stone", "red_wall_banner hanging into stone"]);
+        assert_eq!(names, ["4 spruce_trapdoor touching nothing, 1 short of the stone below", "oak_fence post ending short of white_wool", "red_wall_banner facing straight into stone", "red_wall_banner hanging into stone"]);
         assert_eq!(f.reach.values().next(), Some(&(IVec3::new(20, 2, 3), IVec3::new(23, 2, 3))));
         let spots = flagged(reg, &w, &f, 6);
         // Slips close together share a picture, with every block outlined.

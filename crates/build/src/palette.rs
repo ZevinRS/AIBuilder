@@ -106,6 +106,11 @@ pub fn split_list(text: &str) -> Vec<&str> {
     .collect()
 }
 
+/// Small plants that grow by themselves, unlike crops someone planted.
+fn wild(b: &aib_core::registry::Block) -> bool {
+    b.is("VegetationBlock") && !["CropBlock", "StemBlock", "AttachedStemBlock", "NetherWartBlock"].iter().any(|c| b.is(c))
+}
+
 /// Which existing blocks an operation may change.
 #[derive(Clone)]
 pub struct Mask(Vec<u64>);
@@ -122,7 +127,8 @@ impl Mask {
             match name {
                 "air" => (0..reg.states.len()).filter(|&i| reg.states[i].air).for_each(|i| m.add(i)),
                 "solid" => (0..reg.states.len()).filter(|&i| reg.states[i].full_cube).for_each(|i| m.add(i)),
-                "replaceable" => (0..reg.states.len()).filter(|&i| reg.states[i].replaceable).for_each(|i| m.add(i)),
+                // Flowers and other small plants too, or they are left behind in holes in floors.
+                "replaceable" => (0..reg.states.len()).filter(|&i| reg.states[i].replaceable || !reg.states[i].blocks_motion && wild(reg.block(StateId(i as u16)))).for_each(|i| m.add(i)),
                 n if n.contains('*') => {
                     let (a, z) = n.trim_start_matches("minecraft:").split_once('*').unwrap();
                     let fits = |b: &str| b.len() >= a.len() + z.len() && b.starts_with(a) && b.ends_with(z);

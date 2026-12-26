@@ -246,6 +246,29 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn roofs_that_do_not_meet_let_the_sky_in() {
+        let assets = aib_assets::Assets::load(aib_assets::setup::DEFAULT_VERSION).unwrap();
+        let reg = &assets.registry;
+        let kit = include_str!("../../../prompts/kit.luau");
+        let holes = |code: &str| {
+            let base = r#"fill(-3,0,-6,16,0,16,"stone") fill(0,1,0,12,5,8,"white_concrete") fill(1,1,1,11,5,7,"air")
+                roof{x1=0,x2=12,z1=0,z2=8,y=5,stairs="spruce_stairs",gable="oak_planks",ridge="x"} "#;
+            let w = aib_build::run(reg, &World::default(), &aib_build::Setup { kit: kit.into(), ..Default::default() }, &format!("{base}{code}"), true, Duration::from_secs(5)).unwrap().world;
+            crate::inside::roof_holes(reg, &assets.models, &w, &crate::inside::find(reg, &w, None).0)
+        };
+        assert_eq!(holes(""), []);
+        assert_eq!(holes(r#"set(6,8,6,"air")"#).len(), 1);
+        for facing in ["south", "north"] {
+            let z = if facing == "south" { 8 } else { 0 };
+            for (width, height) in [(3, 1), (3, 2), (5, 2)] {
+                assert_eq!(holes(&format!(r#"dormer{{x=6,z={z},y=6,facing="{facing}",block="spruce",wall="white_concrete",width={width},height={height}}}"#)), [], "{facing} {width} {height}");
+            }
+        }
+        // A side left open is a porch, not a leak.
+        assert_eq!(holes(r#"fill(0,1,8,12,5,8,"air") fill(0,6,5,12,9,9,"air")"#), []);
+    }
+
+    #[test]
     fn finds_misplaced_props_and_gaps() {
         let assets = aib_assets::Assets::load(aib_assets::setup::DEFAULT_VERSION).unwrap();
         let reg = &assets.registry;

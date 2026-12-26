@@ -303,6 +303,141 @@ function curved_roof(t)
 	return ceil(base + rise) + 1
 end
 
+-- A dormer standing out of a roof that is already there. It reads the roof, so it always meets it:
+-- `x`, `z` is the middle of the front wall, which faces `facing`, and `y` its lowest row.
+function dormer(t)
+	local o = options("dormer", t, {
+		x = REQUIRED, z = REQUIRED, y = REQUIRED, facing = REQUIRED, block = REQUIRED, wall = REQUIRED,
+		width = 5, height = 3, window = "glass_pane", trim = "", depth = 24,
+	})
+	local step = ({ north = { 0, 1 }, south = { 0, -1 }, east = { -1, 0 }, west = { 1, 0 } })[o.facing]
+	if not step then
+		fail("dormer facing must be north, south, east or west")
+	end
+	if o.width < 3 or o.width % 2 == 0 then
+		fail("dormer width must be an odd number of at least 3, so it has a middle")
+	end
+	local main, trim = material(o.block), material(o.trim or o.block)
+	local wide = (o.width - 1) / 2
+	local top = o.y + o.height + wide + 1
+	-- a runs along the front, d into the roof.
+	local function at_(a, d)
+		return o.x + step[1] * d - step[2] * a, o.z + step[2] * d + step[1] * a
+	end
+	-- Side of the slope that is lower, so stairs climb towards the middle.
+	local function towards(a)
+		local dx, dz = -step[2], step[1]
+		if a > 0 then
+			dx, dz = -dx, -dz
+		end
+		return dx > 0 and "east" or dx < 0 and "west" or dz > 0 and "south" or "north"
+	end
+	local function crown(a)
+		return o.y + o.height + wide - abs(a)
+	end
+	-- The surface of the main roof before anything changes, or nil where there is none.
+	local surface = {}
+	for a = -wide - 1, wide + 1 do
+		surface[a] = {}
+		for d = -1, o.depth do
+			local x, z = at_(a, d)
+			for y = top + 40, o.y - 4, -1 do
+				if get(x, y, z) ~= "air" then
+					surface[a][d] = y
+					break
+				end
+			end
+		end
+	end
+	-- How far each row runs before the main roof is as high as it is.
+	local ends, longest = {}, 0
+	for a = -wide - 1, wide + 1 do
+		local d = 0
+		while d <= o.depth and (surface[a][d] or -1e9) < crown(a) do
+			d += 1
+		end
+		if d > o.depth then
+			local ridge
+			for i = 0, o.depth do
+				ridge = max(ridge or -1e9, surface[a][i] or -1e9)
+			end
+			if ridge > o.y then
+				fail("dormer is " .. crown(a) - ridge .. " taller than the roof behind it, which peaks at y=" .. ridge .. ". Make it lower or narrower, or lower y")
+			end
+			fail("dormer found no roof rising behind (" .. o.x .. ", " .. o.y .. ", " .. o.z .. "). Build the main roof first, and face the dormer down its slope")
+		end
+		if abs(a) <= wide and d == 0 then
+			fail("dormer front is inside the roof, which is already at y=" .. surface[a][0] .. " there. Move it down the slope or raise y")
+		end
+		ends[a], longest = d, max(longest, d)
+	end
+	-- Open the main roof under the new one, so the room gets the space and the light.
+	for a = -wide + 1, wide - 1 do
+		for d = 1, ends[a] - 1 do
+			local x, z = at_(a, d)
+			local s = surface[a][d]
+			if s and s >= o.y then
+				fill(x, max(o.y, s - 2), z, x, s, z, "air")
+			end
+		end
+	end
+	-- Cheeks and front reach down to the main roof wherever it is.
+	for a = -wide, wide do
+		for d = 0, ends[a] - 1 do
+			if d == 0 or abs(a) == wide then
+				local x, z = at_(a, d)
+				local s = surface[a][d]
+				local from = min(o.y, (s or o.y) + 1)
+				if d > 0 then
+					from = (s or o.y - 1) + 1
+				end
+				-- The notch of a stair would let light in from the side.
+				if s and s < crown(a) then
+					set(x, s, z, main(x, s, z).full)
+				end
+				if crown(a) - 1 >= from then
+					fill(x, from, z, x, crown(a) - 1, z, o.wall)
+				end
+			end
+		end
+	end
+	if o.window then
+		local side = max(wide - 1, 0)
+		local x1, z1 = at_(-side, 0)
+		local x2, z2 = at_(side, 0)
+		fill(x1, o.y + 1, z1, x2, o.y + max(o.height - 1, 1), z2, o.window)
+	end
+	for a = -wide - 1, wide + 1 do
+		for d = -1, ends[a] - 1 do
+			local x, z = at_(a, d)
+			local m = (d == -1 and trim or main)(x, crown(a), z)
+			if a == 0 then
+				set(x, crown(a), z, m.full)
+			elseif d == ends[a] - 1 and abs(a) <= wide then
+				set(x, crown(a), z, m.full)
+			else
+				set(x, crown(a), z, m.stairs and (m.stairs .. "[facing=" .. towards(a) .. "]") or m.full)
+			end
+			if a == 0 then
+				set(x, crown(a) + 1, z, m.slab or m.full)
+			end
+		end
+		-- Close what is left between the end of this row and a steep main roof.
+		local x, z = at_(a, ends[a])
+		local s = surface[a][ends[a]]
+		if s and abs(a) <= wide then
+			for y = crown(a), s do
+				-- Full blocks stay as they are, such as a ridge in another material.
+				local now = get(x, y, z)
+				if now == "air" or string.find(now, "_stairs") or string.find(now, "_slab") then
+					set(x, y, z, main(x, y, z).full)
+				end
+			end
+		end
+	end
+	return crown(0) + 1
+end
+
 function spire(t)
 	local o = options("spire", t, {
 		x = REQUIRED, y = REQUIRED, z = REQUIRED, r = REQUIRED, block = REQUIRED,
@@ -462,12 +597,18 @@ function support(t)
 		local b = get(x, y, z)
 		return b == "air" or string.match(b, "^water") ~= nil
 	end
-	local o = options("support", t, { x = REQUIRED, z = REQUIRED, y = "", block = "oak_fence", width = 1, max = 80, foot = "", cap = "" })
-	local met = 0
+	local o = options("support", t, { x = REQUIRED, z = REQUIRED, y = "", top = "", block = "oak_fence", width = 1, max = 80, foot = "", cap = "" })
+	if o.y and o.top and o.top < o.y then
+		fail("support: top is the highest block of the post and y the lowest, so top cannot be below y")
+	end
+	local met, why = 0, "there is no ground there"
 	for x = o.x, o.x + o.width - 1 do
 		for z = o.z, o.z + o.width - 1 do
 			local y = o.y
-			if not y then
+			if not y and o.top then
+				local g = ground(x, z, { from = o.top })
+				y = g and g + 1
+			elseif not y then
 				-- Start under what is held up, not on top of it: the first floor below open air.
 				local g = ground(x, z)
 				while g and not y do
@@ -480,8 +621,13 @@ function support(t)
 			end
 			if y then
 				local top = y
-				while top - y < o.max and open(x, top, z) do
+				while top - y < o.max and open(x, top, z) and not (o.top and top > o.top) do
 					top += 1
+				end
+				if top == y then
+					why = "the post would start at y=" .. y .. ", where there is already " .. get(x, y, z)
+				elseif top - y >= o.max then
+					why = "it looked up from y=" .. y .. " and found only air for " .. o.max .. " blocks"
 				end
 				if top - y < o.max and top > y then
 					fill(x, y, z, x, top - 1, z, o.block)
@@ -497,7 +643,7 @@ function support(t)
 		end
 	end
 	if met == 0 then
-		fail("support found nothing to hold up at (" .. o.x .. ", " .. o.z .. "). Place it after what it holds, straight underneath, and give y if it does not start at the ground")
+		fail("support found nothing to hold up at (" .. o.x .. ", " .. o.z .. "): " .. why .. ". Place it after what it holds, straight underneath. y is the lowest block of the post, and top is the highest if nothing is above it yet")
 	end
 	return met
 end

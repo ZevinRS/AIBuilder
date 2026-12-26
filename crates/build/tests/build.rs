@@ -537,3 +537,32 @@ fn beds_of_different_depth_are_joined() {
     assert_eq!(tops(&w, 5)[..18], [20; 18].map(|_| 19));
     assert!(tops(&run("bed_steps=true"), 30).windows(2).any(|p| p[0] - p[1] == 4));
 }
+
+/// Bulging cliffs over jagged heights stay solid: no floating rock, thin ledges or low slots.
+#[test]
+fn cliffs_have_no_thin_ledges() {
+    need_data!();
+    let o = exec("local l=terrain{x1=0,z1=0,x2=60,z2=40,y=2} l:each(function(x,z,y) if z < 18+perlin(x/4,z/4,0,5)*9 then return 28 end return y end) l:build{overhang=3,plants='1 poppy',density=0}").unwrap().world;
+    let solid = |x: i32, y: i32, z: i32| REG.as_ref().unwrap().info(o.get(IVec3::new(x, y, z))).full_cube;
+    let mut bulges = 0;
+    for x in 0..=60 {
+        for z in 0..=40 {
+            let runs: Vec<(bool, usize)> = (3..=27).map(|y| solid(x, y, z)).fold(vec![], |mut r: Vec<(bool, usize)>, s| { match r.last_mut() { Some(l) if l.0 == s => l.1 += 1, _ => r.push((s, 1)) } r });
+            bulges += runs.len().saturating_sub(2);
+            for (s, n) in runs.iter().skip(1).take(runs.len().saturating_sub(2)) {
+                assert!(*n >= 3, "{} {n} high at {x}, {z}", if *s { "ledge" } else { "slot" });
+            }
+        }
+    }
+    assert!(bulges > 0, "the cliff should still bulge");
+}
+
+#[test]
+fn small_plants_are_replaceable_and_posts_take_a_top() {
+    need_data!();
+    let o = exec("fill(0,0,0,9,0,0,'grass_block') set(1,1,0,'oxeye_daisy') set(2,1,0,'short_grass') set(3,1,0,'stone') set(4,1,0,'carrots') fill(0,1,0,9,1,0,'oak_planks',{only='replaceable'}) support{x=0,z=0,y=2,top=5}").unwrap();
+    assert_eq!([1, 2, 3, 4].map(|x| at(&o, x, 1, 0).split('[').next().unwrap().to_string()), ["oak_planks", "oak_planks", "stone", "carrots"]);
+    assert!(at(&o, 0, 5, 0).starts_with("oak_fence") && at(&o, 0, 6, 0) == "air");
+    let e = exec("fill(0,0,0,9,0,0,'stone') fill(0,12,0,9,12,0,'stone') support{x=3,z=0,y=12}").err().unwrap();
+    assert!(e.contains("already stone"), "{e}");
+}

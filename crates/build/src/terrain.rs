@@ -694,21 +694,25 @@ impl Land {
         };
         let tops = some(&self.was).1.max(high + 2.0).max(some(&self.water).1);
         let lowest = (0..self.h.len()).filter(|&i| self.h[i].is_finite()).map(first).min()?;
-        let solid = |i: usize, p: IVec3| -> bool {
+        let raw = |i: usize, p: IVec3| -> bool {
             let y = p.y as f32;
-            if y <= floor[i].round() {
-                return true;
-            }
-            if y > roof[i].round() {
-                return false;
-            }
-            if bulge == 0.0 {
-                return y <= self.h[i].round();
-            }
             let q = Vec3::new(p.x as f32, y * 1.3, p.z as f32) / (bulge * 3.5 + 6.0);
             let shift = Vec2::new(perlin(q, cover.seed ^ 0x71, 1) - 0.5, perlin(q + 40.0, cover.seed ^ 0x72, 1) - 0.5) * 2.0 * bulge;
             let at = Vec2::new(p.x as f32, p.z as f32) + shift;
             self.near(at).or_else(|| self.h[i].is_finite().then_some(self.h[i])).is_some_and(|h| y <= h.round())
+        };
+        let bulged = if bulge > 0.0 { self.bulged(&floor, &roof, &raw) } else { vec![] };
+        let solid = |i: usize, p: IVec3| -> bool {
+            if p.y as f32 <= floor[i].round() {
+                return true;
+            }
+            if p.y as f32 > roof[i].round() {
+                return false;
+            }
+            if bulge == 0.0 {
+                return p.y as f32 <= self.h[i].round();
+            }
+            bulged[i][(p.y - floor[i].round() as i32 - 1) as usize]
         };
         let reg = site.reg;
         let turned = |p: &Palette| if site.turn == Turn::default() { p.clone() } else { p.map(&|s| site.turn.state(reg, s)) };
@@ -842,6 +846,87 @@ impl Land {
             world.edit_section(key, |s| *s = sec);
         }
         Some((total, lo, hi))
+    }
+
+    /// The part of each column between the lowest and highest ground a bulge can bring, from the
+    /// bottom up. Pushing jagged heights about leaves pillars and ledges one block thick with
+    /// hollows behind them, so those are worn off or filled in.
+    fn bulged(&self, floor: &[f32], roof: &[f32], raw: &(dyn Fn(usize, IVec3) -> bool + Sync)) -> Vec<Vec<bool>> {
+        /// Ledges thinner than this break off, and slots lower than this close.
+        const THIN: usize = 3;
+        let (w, d) = (self.w as i32, self.d as i32);
+        let from: Vec<i32> = floor.iter().map(|f| if f.is_finite() { f.round() as i32 + 1 } else { 0 }).collect();
+        let mut now: Vec<Vec<bool>> = (0..self.h.len())
+            .into_par_iter()
+            .map(|i| {
+                if !self.h[i].is_finite() {
+                    return vec![];
+                }
+                let (x, z) = (self.x + i as i32 % w, self.z + i as i32 / w);
+                (from[i]..=roof[i].round() as i32).map(|y| raw(i, IVec3::new(x, y, z))).collect()
+            })
+            .collect();
+        let square = |i: usize, r: i32| {
+            let (x, z) = (i as i32 % w, i as i32 / w);
+            (-r..=r).flat_map(move |b| (-r..=r).map(move |a| (x + a, z + b))).map(move |(a, b)| (a >= 0 && b >= 0 && a < w && b < d).then_some((b * w + a) as usize))
+        };
+        let sides = |i: usize| square(i, 1);
+        let get = |now: &[Vec<bool>], j: usize, y: i32| y < from[j] || now[j].get((y - from[j]) as usize).copied().unwrap_or(false);
+        // The wide pass takes off ribs two blocks across, the narrow one tidies what it leaves.
+        for r in [2, 1] {
+            now = (0..now.len())
+                .into_par_iter()
+                .map(|i| {
+                    let near: Vec<Option<usize>> = square(i, r).map(|j| j.filter(|&j| self.h[j].is_finite())).collect();
+                    let mut col: Vec<bool> = (0..now[i].len())
+                        .map(|k| {
+                            let y = from[i] + k as i32;
+                            // Beyond the edge of the land counts as more of the same.
+                            near.iter().filter(|j| j.map_or(now[i][k], |j| get(&now, j, y))).count() * 2 > near.len()
+                        })
+                        .collect();
+                    // Slots first, so a ledge just over solid ground joins it instead of breaking off.
+                    for fill in [true, false] {
+                        let mut k = 0;
+                        while k < col.len() {
+                            let n = col[k..].iter().take_while(|c| **c == col[k]).count();
+                            let on_ground = !fill && k == 0;
+                            let open_top = fill && k + n == col.len();
+                            if col[k] != fill && n < THIN && !on_ground && !open_top {
+                                col[k..k + n].fill(fill);
+                            }
+                            k += n;
+                        }
+                    }
+                    col
+                })
+                .collect();
+        }
+        // Whatever no longer hangs on to the ground falls away.
+        let mut kept: Vec<Vec<bool>> = now.iter().map(|c| vec![false; c.len()]).collect();
+        let mut next: Vec<(usize, usize)> = vec![];
+        for i in 0..now.len() {
+            for k in 0..now[i].len() {
+                let y = from[i] + k as i32;
+                let rooted = k == 0 || sides(i).enumerate().any(|(n, j)| n % 2 == 1 && j.is_some_and(|j| self.h[j].is_finite() && y < from[j]));
+                if now[i][k] && rooted && !kept[i][k] {
+                    kept[i][k] = true;
+                    next.push((i, k));
+                }
+            }
+        }
+        while let Some((i, k)) = next.pop() {
+            let y = from[i] + k as i32;
+            let around = sides(i).enumerate().filter(|(n, _)| n % 2 == 1).filter_map(|(_, j)| j.map(|j| (j, y)));
+            for (j, y) in around.chain([(i, y - 1), (i, y + 1)]) {
+                let Ok(k) = usize::try_from(y - from[j]) else { continue };
+                if now[j].get(k) == Some(&true) && !kept[j][k] {
+                    kept[j][k] = true;
+                    next.push((j, k));
+                }
+            }
+        }
+        kept
     }
 
     /// The lowest and highest ground within `r` columns.

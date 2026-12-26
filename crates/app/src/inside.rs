@@ -219,6 +219,105 @@ pub fn storeys(floors: Vec<Floor>) -> Vec<Floor> {
     out
 }
 
+/// Small openings between a room, or the attic over it, and the sky, next to blocks a roof is made
+/// of. Everything is looked at from above door height, and a side left open on purpose is far larger.
+pub fn roof_holes(reg: &Registry, models: &aib_assets::BlockModels, world: &World, floors: &[Floor]) -> Vec<(IVec3, IVec3, usize)> {
+    /// More open cells than this is a ruin, a porch or a shed without a wall.
+    const WIDE: usize = 24;
+    const LIMIT: usize = 300_000;
+    // Which eighths of its block each state fills, since light gets in through the notches of stairs.
+    let mut known: FxHashMap<StateId, u8> = FxHashMap::default();
+    let mut filled = |s: StateId| -> u8 {
+        *known.entry(s).or_insert_with(|| {
+            let b = reg.block(s);
+            if !reg.info(s).blocks_motion {
+                return 0;
+            }
+            if !(b.is("StairBlock") || b.is("SlabBlock")) {
+                return 255;
+            }
+            let parts = crate::walk::solids(reg, models, s);
+            (0..8).filter(|i| { let q = glam::Vec3::new((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2) as f32) * 0.5 + 0.25; parts.iter().any(|(a, b)| q.cmpge(*a).all() && q.cmple(*b).all()) }).fold(0, |m, i| m | 1 << i)
+        })
+    };
+    // Positions are in half blocks from here on.
+    let block = |p: IVec3| p.div_euclid(IVec3::splat(2));
+    let mut open = |p: IVec3| { let i = p.rem_euclid(IVec3::splat(2)); filled(world.get(block(p))) >> (i.x + i.y * 2 + i.z * 4) & 1 == 0 };
+    let sloped = |p: IVec3| { let b = reg.block(world.get(p)); b.is("StairBlock") || b.is("SlabBlock") };
+    let mut out: Vec<(IVec3, IVec3, usize)> = vec![];
+    let mut seen: FxHashSet<IVec3> = FxHashSet::default();
+    for f in floors {
+        let low = (f.y + 3) * 2;
+        let mut next: Vec<IVec3> = vec![];
+        for c in &f.cells {
+            let q = *c * 2 + IVec3::Y * 6;
+            if (2..=6).all(|y| open(*c * 2 + IVec3::Y * y)) && (1..=96).any(|y| !open(q + IVec3::Y * y)) && seen.insert(q) {
+                next.push(q);
+            }
+        }
+        let mut leaks: FxHashSet<IVec3> = FxHashSet::default();
+        let mut n = 0;
+        while let Some(p) = next.pop() {
+            n += 1;
+            if n > LIMIT || leaks.len() > WIDE {
+                break;
+            }
+            for d in SIDES.into_iter().chain([IVec3::Y, IVec3::NEG_Y]) {
+                let q = p + d;
+                if q.y < low || seen.contains(&q) || !open(q) {
+                    continue;
+                }
+                if (1..=96).any(|y| !open(q + IVec3::Y * y)) {
+                    seen.insert(q);
+                    next.push(q);
+                } else {
+                    leaks.insert(block(q));
+                }
+            }
+        }
+        if n > LIMIT || leaks.len() > WIDE {
+            continue;
+        }
+        while let Some(p) = leaks.iter().min_by_key(|p| (p.y, p.z, p.x)).copied() {
+            leaks.remove(&p);
+            let mut group = vec![p];
+            let mut i = 0;
+            while i < group.len() {
+                for q in aib_core::world::iter_box(group[i] - 1, group[i] + 1) {
+                    if leaks.remove(&q) {
+                        group.push(q);
+                    }
+                }
+                i += 1;
+            }
+            let roof = group.iter().any(|p| SIDES.into_iter().chain([IVec3::NEG_Y, IVec3::ZERO]).filter(|d| sloped(*p + *d)).count() >= 2);
+            // Steps that lead down to the floor of the room are a way up onto a flat top, not a hole.
+            let way_up = group.iter().flat_map(|p| [*p, *p - IVec3::Y]).filter(|p| sloped(*p)).any(|p| {
+                let mut steps = vec![p];
+                let mut i = 0;
+                while i < steps.len() && i < 200 {
+                    if steps[i].y <= f.y + 1 {
+                        return true;
+                    }
+                    for d in SIDES {
+                        let q = steps[i] + d - IVec3::Y;
+                        if sloped(q) && !steps.contains(&q) {
+                            steps.push(q);
+                        }
+                    }
+                    i += 1;
+                }
+                false
+            });
+            let (lo, hi) = bounds(&group);
+            if roof && !way_up && !out.iter().any(|o| o.0 == lo) {
+                out.push((lo, hi, group.len()));
+            }
+        }
+    }
+    out
+}
+
 /// Whether anything changed in or right around a floor.
 pub fn touched(f: &Floor, before: &World, after: &World) -> bool {
     let (lo, hi) = (f.lo - 1, f.hi + IVec3::new(1, 3, 1));
