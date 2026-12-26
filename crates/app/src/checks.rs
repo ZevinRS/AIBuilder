@@ -99,6 +99,12 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
         }
     }
     buried(reg, world, before, &keys, &mut more);
+    let old: FxHashSet<IVec3> = before.map(|b| aib_build::pockets::find(reg, b, &keys).into_iter().flatten().collect()).unwrap_or_default();
+    let holes: Vec<Vec<IVec3>> = aib_build::pockets::find(reg, world, &keys).into_iter().filter(|h| h.iter().any(|p| !old.contains(p))).collect();
+    let all: FxHashSet<IVec3> = holes.iter().flatten().copied().collect();
+    // A deep hole counts once, where it can be seen from.
+    more.extend(holes.iter().filter(|h| !h.iter().any(|p| all.contains(&(*p + IVec3::Y)))).map(|h| ("hole in the water, which settle_water() fills".to_string(), h[h.len() / 2])));
+    tick("water");
     open_roofs(reg, models, world, before, &mut more, &mut out.reach);
     tick("roofs");
     tick("posts");

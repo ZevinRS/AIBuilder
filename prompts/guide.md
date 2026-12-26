@@ -163,7 +163,7 @@ Name the parts of a build the user may want without the rest. They can hide piec
 - `move_piece(name, dx,dy,dz)` moves a whole piece with its entities, and `clear_piece(name)` takes it away to build it again. Both leave a hole where the piece was set into the ground.
 - `lock(name, [{above=3}])` keeps a finished piece as it is: later scripts cannot change it, or place anything within `above` blocks over it, and are told if they tried. Lock what must stay clear, such as gates, markings and paths, before adding scenery. `unlock(name)` lifts it.
 
-Blocks placed in or under water fill with it as in the game, so stairs and slabs leave no air pockets. Write `waterlogged=false` on one that should stay dry.
+`settle_water()` lets the water into holes left in a sea, river or pool, after digging or moving something there. Blocks placed in or under water fill with it as in the game, so stairs and slabs leave no air pockets. Write `waterlogged=false` on one that should stay dry.
 
 Put the ground a build is displayed on in `island`, with loose terrain, ponds and wild trees. Paths, gardens and yards that belong to the design get their own pieces, such as `garden`. The build must be complete without the island: foundations, floors and steps stay in `main`. Check with `hide=["island"]` in the render tool.
 

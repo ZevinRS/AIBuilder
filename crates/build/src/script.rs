@@ -1283,6 +1283,18 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         c.touch(lo, hi, n);
         Ok(n)
     });
+    def!(g, "settle_water", c, move |_, ()| {
+        let mut c = c.borrow_mut();
+        let c = &mut *c;
+        let piece = c.world.piece;
+        let done = crate::pockets::fill(&c.reg, &mut c.world);
+        c.world.piece = piece;
+        if let Some(first) = done.first() {
+            let (lo, hi) = done.iter().fold((*first, *first), |(a, b), p| (a.min(*p), b.max(*p)));
+            c.touch(lo, hi, done.len() as u64);
+        }
+        Ok(done.len())
+    });
     // Takes a piece away, or puts it somewhere else with everything in it.
     let shift = |c: &mut Ctx, name: &str, by: Option<IVec3>| -> mlua::Result<usize> {
         if c.free > 0 || c.frame().turn != Turn::default() || c.frame().origin != IVec3::ZERO {

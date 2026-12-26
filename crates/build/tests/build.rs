@@ -589,3 +589,20 @@ fn scattered_things_keep_off_what_the_map_reserves() {
     let code = "fill(0,0,0,40,0,40,'grass_block') local n=0 for _,p in scatter{x1=0,x2=40,z1=0,z2=40,count=80,gap=2,clump=0} do n+=1 assert(math.abs(p.z-20)>3.5,'on the path') end assert(n>40,'only '..n) local y,b=highest(3,3) assert(y==0 and b=='grass_block',b)";
     run(REG.as_ref().unwrap(), &World::default(), &Setup { kit, ..Setup::default() }, code, true, Duration::from_secs(5)).unwrap();
 }
+
+#[test]
+fn worn_ground_and_holes_take_water_in() {
+    need_data!();
+    // Cliffs around a sea, bulging enough to wear away ground below its level.
+    let land = "local t=terrain{x1=-40,z1=-40,x2=40,z2=40,y=8} t:raise{x=0,z=0,r=22,height=22,fade=5,rough=5} t:noise{height=6,scale=9} t:water{y=20} t:build{overhang=2.5}";
+    let o = exec(land).unwrap();
+    let keys: Vec<IVec3> = o.world.sections().map(|(k, _)| k).collect();
+    let holes = aib_build::pockets::find(REG.as_ref().unwrap(), &o.world, &keys);
+    assert!(holes.is_empty(), "{} holes, first {:?}", holes.len(), holes[0]);
+    // A pit in a sea is a hole. A boat, a dry basin beside it and a waterfall in a cave are not.
+    let sea = "fill(0,0,0,40,4,20,'stone') fill(1,1,1,39,4,19,'water') ";
+    let count = |code: &str| { let o = exec(&format!("{sea}{code} print(settle_water())")).unwrap(); o.output.trim().parse::<i32>().unwrap() };
+    assert_eq!(count("fill(5,2,5,7,4,7,'air') set(6,2,6,'short_grass')"), 27);
+    assert_eq!(count("fill(5,3,5,12,4,9,'oak_planks') fill(6,4,6,11,4,8,'air')"), 0);
+    assert_eq!(count("fill(50,0,0,70,8,20,'stone') fill(51,1,1,69,7,19,'air') fill(60,1,1,60,7,1,'water')"), 0);
+}

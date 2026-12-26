@@ -669,6 +669,36 @@ impl Land {
     }
 
     /// Writes the land into the world and returns how many blocks changed and the box they are in.
+    /// The water level of each column once bulging has worn some ground away. What was dry land but
+    /// now lies open beside water, below its level, takes that water in.
+    fn reach(&self, solid: &dyn Fn(usize, IVec3) -> bool) -> Vec<f32> {
+        let mut level = self.water.clone();
+        let low = |i: usize| self.h[i].round() as i32;
+        let (w, d) = (self.w as i32, self.d as i32);
+        let mut next: Vec<usize> = (0..level.len()).filter(|&i| level[i].is_finite() && self.h[i].is_finite()).collect();
+        while let Some(i) = next.pop() {
+            let (x, z) = (i as i32 % w, i as i32 / w);
+            let top = level[i] as i32;
+            for (a, b) in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+                if a < 0 || b < 0 || a >= w || b >= d {
+                    continue;
+                }
+                let j = (b * w + a) as usize;
+                // Ground shaped below the level and left dry was meant to be dry.
+                if level[j].is_finite() || !self.h[j].is_finite() || self.held[j] || low(j) < top {
+                    continue;
+                }
+                let open = |c: usize, x: i32, z: i32, y: i32| !solid(c, IVec3::new(self.x + x, y, self.z + z));
+                let from = (top - 24).min(low(i));
+                if (from..=top).any(|y| open(i, x, z, y) && open(j, a, b, y)) {
+                    level[j] = level[i];
+                    next.push(j);
+                }
+            }
+        }
+        level
+    }
+
     pub fn build(&self, world: &mut World, site: &Site, cover: &Cover) -> Option<(u64, IVec3, IVec3)> {
         let some = |v: &[f32]| v.iter().copied().filter(|v| v.is_finite()).fold((f32::MAX, f32::MIN), |a, v| (a.0.min(v), a.1.max(v)));
         let (low, high) = some(&self.h);
@@ -714,6 +744,7 @@ impl Land {
             }
             bulged[i][(p.y - floor[i].round() as i32 - 1) as usize]
         };
+        let level = if bulge > 0.0 { self.reach(&solid) } else { self.water.clone() };
         let reg = site.reg;
         let turned = |p: &Palette| if site.turn == Turn::default() { p.clone() } else { p.map(&|s| site.turn.state(reg, s)) };
         let [top, soil, rock, bed] = [&cover.top, &cover.soil, &cover.rock, &cover.bed].map(turned);
@@ -722,7 +753,7 @@ impl Land {
         let plants = cover.plants.as_ref().map(turned);
         let water = reg.parse_state("water").ok()?;
         let layers: Vec<StateId> = (1..=8).filter_map(|n| reg.parse_state(&format!("snow[layers={n}]")).ok()).collect();
-        let snowed = |i: usize, p: IVec3, y: i32| cover.snow.is_some_and(|from| y as f32 + (wobble(Vec2::new(p.x as f32, p.z as f32), 7.0, cover.seed ^ 3) - 0.5) * 8.0 >= from) && !sheer[i] && !self.water[i].is_finite();
+        let snowed = |i: usize, p: IVec3, y: i32| cover.snow.is_some_and(|from| y as f32 + (wobble(Vec2::new(p.x as f32, p.z as f32), 7.0, cover.seed ^ 3) - 0.5) * 8.0 >= from) && !sheer[i] && !level[i].is_finite();
 
         let at = |p: IVec3| site.turn.pos(p) + site.origin;
         let a = at(IVec3::new(self.x, lowest, self.z));
@@ -761,7 +792,7 @@ impl Land {
                     let Some((i, p)) = *column else { continue };
                     let from = first(i);
                     let crown = roof[i].round() as i32;
-                    let last = crown.max(self.water[i].max(self.was[i]).max(crown as f32) as i32) + 2;
+                    let last = crown.max(level[i].max(self.was[i]).max(crown as f32) as i32) + 2;
                     if ys > last || ys + 15 < from {
                         continue;
                     }
@@ -785,11 +816,11 @@ impl Land {
                         let w = base + local_pos(slot);
                         let mut s = if is[dy as usize] {
                             let depth = (1..=deep).take_while(|k| is[(dy + k) as usize]).count() as i32;
-                            let drowned = self.water[i] >= y as f32 + 1.0;
+                            let drowned = level[i] >= y as f32 + 1.0;
                             if self.was[i].is_finite() && depth >= deep && now != StateId::AIR && !reg.info(now).replaceable && y as f32 <= self.was[i] {
                                 continue;
                             }
-                            if depth > thick || sheer[i] && !drowned || depth > drip && !drowned && beside.iter().any(|(j, q)| !solid(*j, IVec3::new(q.x, y, q.z)) && self.water[*j].max(f32::MIN) < y as f32) {
+                            if depth > thick || sheer[i] && !drowned || depth > drip && !drowned && beside.iter().any(|(j, q)| !solid(*j, IVec3::new(q.x, y, q.z)) && level[*j].max(f32::MIN) < y as f32) {
                                 rock.pick(w)
                             } else if drowned || wet[i] {
                                 bed.pick(w)
@@ -805,11 +836,11 @@ impl Land {
                                 let s = above.iter().rev().find(|(from, _)| y as f32 + blur >= *from).map_or_else(|| top.pick(w), |(_, b)| b.pick(w));
                                 if snowed(i, p, y) { reg.with(s, "snowy", "true").unwrap_or(s) } else { s }
                             }
-                        } else if self.water[i] >= y as f32 {
+                        } else if level[i] >= y as f32 {
                             water
                         } else {
                             let grows = |under: i32| {
-                                !sheer[i] && !wet[i] && self.paint[i] == 0 && below(under) && !self.water[i].is_finite() && y - 1 >= from && above.first().is_none_or(|a| (y as f32) < a.0 - 4.0) && {
+                                !sheer[i] && !wet[i] && self.paint[i] == 0 && below(under) && !level[i].is_finite() && y - 1 >= from && above.first().is_none_or(|a| (y as f32) < a.0 - 4.0) && {
                                     let k = wobble(Vec2::new(p.x as f32, p.z as f32), 9.0, cover.seed ^ 9);
                                     hash(IVec3::new(p.x, 3, p.z), cover.seed) < cover.density * 2.0 * k
                                 }

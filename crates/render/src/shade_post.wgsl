@@ -17,19 +17,24 @@ fn corner(i: u32) -> vec4<f32> { return vec4<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i
 // eases over to it as the build leaves the view instead of jumping.
 @fragment
 fn fs_meter(v: Full) -> @location(0) vec4<f32> {
-    var sum = vec2<f32>(0.0);
+    var sum = vec3<f32>(0.0);
     for (var i = 0; i < 16; i++) {
         let p = (floor(v.clip.xy) + (vec2<f32>(f32(i % 4), f32(i / 4)) + 0.5) / 4.0) / 256.0;
         let c = mean(vec2<i32>(p * look.size.xy));
         let weight = max(c.a, 0.04);
-        sum += vec2<f32>(log2(max(dot(c.rgb, vec3<f32>(0.21, 0.72, 0.07)), 0.002)), 1.0) * weight;
+        let light = dot(c.rgb, vec3<f32>(0.21, 0.72, 0.07));
+        // The fourth power picks out large bright areas; lamps are capped so they do not count for more.
+        sum += vec3<f32>(log2(max(light, 0.002)), 1.0, pow(min(light, 3.0), 4.0)) * weight;
     }
-    return vec4<f32>(sum / 16.0, 0.0, 1.0);
+    return vec4<f32>(sum / 16.0, 1.0);
 }
 
 fn expose() -> f32 {
-    let m = textureLoad(meter, vec2<i32>(0), 0).xy;
-    return clamp(pow(0.2 / exp2(m.x / m.y), 0.6), 0.35, 4.0);
+    let m = textureLoad(meter, vec2<i32>(0), 0).xyz;
+    let usual = pow(0.2 / exp2(m.x / m.y), 0.6);
+    // Dark water or shade around something pale must not burn it out.
+    let bright = pow(m.z / m.y, 0.25);
+    return clamp(min(usual, mix(usual, 0.8 / max(bright, 0.01), 0.7)), 0.35, 4.0);
 }
 
 @vertex
@@ -68,12 +73,11 @@ fn soft(uv: vec2<f32>, level: f32) -> vec3<f32> {
 }
 
 // Keeps colours rich and only pales the very brightest.
-fn film(c_in: vec3<f32>) -> vec3<f32> {
+fn film(c_in: vec3<f32>, start: f32) -> vec3<f32> {
     var c = c_in;
     let low = min(c.r, min(c.g, c.b));
     c -= select(0.04, low - 6.25 * low * low, low < 0.08);
     let peak = max(c.r, max(c.g, c.b));
-    let start = 0.76;
     if (peak < start) { return c; }
     let d = 1.0 - start;
     let now = 1.0 - d * d / (peak + d - start);
@@ -83,15 +87,18 @@ fn film(c_in: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_final(v: Full) -> @location(0) vec4<f32> {
-    var c = mean(vec2<i32>(v.clip.xy)).rgb;
+    let here = mean(vec2<i32>(v.clip.xy));
+    var c = here.rgb;
     let uv = v.clip.xy / look.size.xy;
     c += (soft(uv, 0.0) + soft(uv, 1.0) + soft(uv, 2.0) + soft(uv, 3.0) + soft(uv, 4.0)) * 0.05;
     c *= v.exposure;
     let grey = dot(c, vec3<f32>(0.21, 0.72, 0.07));
     c = max(mix(vec3<f32>(grey), c, 0.97), vec3<f32>(0.0));
-    c = film(c);
+    // Pale blocks keep their shading; the sky stays vivid.
+    c = film(c, mix(0.76, 0.42, here.a));
     c = pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
-    c = mix(c, c * c * (3.0 - 2.0 * c), 0.25);
+    let deepen = 0.25 * (1.0 - here.a * smoothstep(vec3<f32>(0.45), vec3<f32>(0.8), c));
+    c = mix(c, c * c * (3.0 - 2.0 * c), deepen);
     // Hides steps in smooth gradients.
     let noise = f32(pcg(u32(v.clip.x) + pcg(u32(v.clip.y)))) / 4294967296.0 - 0.5;
     return vec4<f32>(c + noise / 255.0, 1.0);
