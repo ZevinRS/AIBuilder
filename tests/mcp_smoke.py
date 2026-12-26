@@ -196,6 +196,11 @@ for s in ("4 spruce_trapdoor touching nothing", "oak_fence post ending short of 
     assert s in r, (s, r)
 assert "waterlogged=true" in call("inspect", at=[3, 0, 3])
 assert "4 spruce_trapdoor" in call("inspect", loose=True, image="loose")
+call("project", action="create", name="unplanned")
+r = call("build", script='fill(0,0,0,8,5,8,"stone_bricks") fill(1,1,1,7,4,7,"air")')
+assert "no blueprint" in r, r
+r = call("build", script='fill(1,1,4,6,4,4,"spruce_planks")')
+assert "no blueprint" not in r and "inner wall stopping 1 short" in r, r
 call("project", action="create", name="planned")
 assert "no plan yet" in call("blueprint")
 house = {"floors": [

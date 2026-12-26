@@ -1,5 +1,5 @@
 //! Follows the ways through a build like a player: doorways that lead nowhere, rooms nobody can
-//! walk into, boats that do not fit under a bridge, and gaps between steps and paving.
+//! walk into, inner walls that stop short, and gaps between steps and paving.
 use crate::inside::{self, Floor};
 use aib_core::world::local_pos;
 use aib_core::{Dir, IVec3, Registry, StateId, World};
@@ -174,7 +174,11 @@ impl<'a> Ways<'a> {
                 if (beyond - o).abs().max_element() > 3 || (0..6).any(|y| self.climbs(beyond - Y * y)) {
                     continue;
                 }
-                let what = if !open(beyond) {
+                // A whole block up or down with floor behind it takes a jump. Ground outside is uneven anyway.
+                let floor = |p: IVec3| self.tall(p) == 1.0 && open(p + Y) && !block(p).is("StairBlock") && !aib_build::cuts::terrain(block(p).short());
+                let what = if floor(beyond) && floor(beyond + ahead) || open(beyond) && self.tall(beyond - Y) == 0.0 && floor(beyond - Y * 2) && floor(beyond - Y * 2 + ahead) {
+                    "doorway a whole block above or below the floor behind it, with no step".into()
+                } else if !open(beyond) {
                     let q = if self.tall(beyond) >= 0.6 { beyond } else { beyond + Y };
                     let b = block(q);
                     // Without a door, solid blocks mean a niche or a corner.
@@ -192,6 +196,37 @@ impl<'a> Ways<'a> {
                 if (-3..=2).any(|y| changed(beyond + Y * y) || changed(o + Y * y)) && seen.insert(o) {
                     out.push((what, o));
                 }
+            }
+        }
+    }
+}
+
+/// Inner walls that leave a slot of one or two blocks before the wall they run up to.
+fn short_walls(reg: &Registry, world: &World, rooms: &[Floor], changed: &dyn Fn(IVec3) -> bool, out: &mut Vec<(String, IVec3)>) {
+    let cube = |p: IVec3| reg.info(world.get(p)).full_cube;
+    let clear = |p: IVec3| !reg.info(world.get(p)).blocks_motion;
+    let wall = |p: IVec3| (0..3).all(|y| cube(p + IVec3::Y * y));
+    for c in rooms.iter().flat_map(|r| &r.cells) {
+        for d in Dir::HORIZONTAL {
+            let (a, side) = (d.offset(), d.clockwise().offset());
+            // The end of a wall one block thick, open on both sides.
+            let thin = |p: IVec3| wall(p) && (0..3).all(|y| clear(p + side + IVec3::Y * y) && clear(p - side + IVec3::Y * y));
+            if !thin(*c - a) || !thin(*c - a * 2) {
+                continue;
+            }
+            // Open as high as the wall, or up to a ceiling. A lintel makes it a doorway.
+            let open = (0..12).take_while(|y| clear(*c + IVec3::Y * *y)).count() as i32;
+            let top = *c + IVec3::Y * open;
+            let high = open.min((0..12).take_while(|y| cube(*c - a + IVec3::Y * *y)).count() as i32);
+            if high < 3 || high == open && [side, -side].iter().any(|s| clear(top + *s)) {
+                continue;
+            }
+            let gap = |p: IVec3| (0..high).all(|y| clear(p + IVec3::Y * y)) && [side, -side].iter().all(|s| (0..2).all(|y| clear(p + *s + IVec3::Y * y)));
+            let Some(n) = (1..=3).find(|n| !gap(*c + a * (*n - 1))).map(|n| n - 1).filter(|n| (1..=2).contains(n)) else { continue };
+            let end = *c + a * n;
+            // It runs up to the face of another wall, not to the other half of an opening.
+            if [end, end + side, end - side].iter().all(|p| (0..3).all(|y| !clear(*p + IVec3::Y * y))) && (-2..=n).any(|k| (0..high).any(|y| changed(*c + a * k + IVec3::Y * y))) {
+                out.push((format!("inner wall stopping {n} short of the wall it runs to"), *c));
             }
         }
     }
@@ -239,6 +274,7 @@ pub fn find(reg: &Registry, models: &aib_assets::BlockModels, world: &World, bef
     if before.is_some() {
         rooms.retain(|r| area.is_some_and(|(lo, hi)| r.lo.cmple(hi).all() && r.hi.cmpge(lo).all()));
     }
+    short_walls(reg, world, &rooms, &changed, &mut out);
     Ways::new(reg, models, world, FxHashMap::default()).doorways(&rooms, &changed, &mut out);
     out
 }
@@ -340,6 +376,29 @@ mod tests {
         w.fill(v(-4, 1, 0), v(-4, 6, 0), s("oak_planks"));
         let shut = access(&a.registry, &a.models, &w);
         assert!(shut.len() == 1 && shut[0].starts_with("1 rooms or lofts") && shut[0].contains(", 7, "), "{shut:?}");
+    }
+
+    #[test]
+    fn inner_walls_meet_outer_walls_and_floors_meet_doors() {
+        let a = load();
+        let s = |n: &str| a.registry.parse_state(n).unwrap();
+        let mut w = World::default();
+        w.fill(v(-20, 0, -20), v(20, 0, 20), s("stone"));
+        w.fill(v(-7, 1, -5), v(7, 5, 5), s("oak_planks"));
+        w.fill(v(-6, 1, -4), v(6, 4, 4), StateId::AIR);
+        w.fill(v(0, 1, -4), v(0, 4, 4), s("spruce_planks"));
+        w.fill(v(0, 1, 0), v(0, 2, 0), StateId::AIR);
+        assert_eq!(all(&a, &w), []);
+        let mut short = w.clone();
+        short.fill(v(0, 1, 4), v(0, 4, 4), StateId::AIR);
+        assert_eq!(all(&a, &short), [("inner wall stopping 1 short of the wall it runs to".into(), v(0, 1, 4))]);
+        // The floor of one room a block higher.
+        w.fill(v(1, 1, -4), v(6, 1, 4), s("birch_planks"));
+        w.set(v(0, 3, 0), StateId::AIR);
+        let l = all(&a, &w);
+        assert!(l.len() == 1 && l[0].0.contains("with no step"), "{l:?}");
+        w.set(v(1, 1, 0), s("oak_stairs[facing=east]"));
+        assert_eq!(all(&a, &w), []);
     }
 
     #[test]

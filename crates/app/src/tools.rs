@@ -1111,6 +1111,8 @@ fn interior(app: &mut App, area: Option<(IVec3, IVec3)>, before: Option<&aib_cor
         floors.retain(|f| inside::touched(f, b, &world));
         openings.retain(|o| floors.iter().any(|f| f.y == o.lo.y && (f.lo - 1).cmple(o.hi).all() && (f.hi + 1).cmpge(o.lo).all()));
     }
+    let path = app.project()?.path.clone();
+    let unplanned = before.is_some() && !floors.is_empty() && app.project()?.plan.is_none() && app.unplanned.insert(path);
     let most = if before.is_some() { 3 } else { 4 };
     let mut left_out = vec![];
     if floors.len() > most {
@@ -1136,6 +1138,9 @@ fn interior(app: &mut App, area: Option<(IVec3, IVec3)>, before: Option<&aib_cor
         out.push(ContentBlock::text(format!("Floors not pictured (use render with inside and a region): {}", left_out.join("; "))));
     }
     out.extend(inside::describe(&openings).map(ContentBlock::text));
+    if unplanned {
+        out.push(ContentBlock::text("This build has rooms but no blueprint. Draw one for each kind of building with the blueprint tool, then start it from raise_plan{}: its walls meet, its doors open onto floors, and its stairs reach both ends. If these rooms are staying as they are, check in the floor plans that every inner wall reaches the wall it runs to, and that every doorway is level with the floor on both sides or has a step."));
+    }
     Ok(out)
 }
 

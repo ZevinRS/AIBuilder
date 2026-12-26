@@ -684,7 +684,7 @@ impl Viewer {
             let go = level + Vec3::Y * (key(Key::Space) - i.modifiers.shift as i32 as f32);
             // Shift turns scrolling sideways, and Ctrl turns it into a zoom gesture.
             let scroll = (i.smooth_scroll_delta().x + i.smooth_scroll_delta().y) * 0.003 + i.zoom_delta().ln();
-            let leave = i.key_pressed(Key::Escape) || i.viewport().focused == Some(false) && self.screenshot.is_none();
+            let leave = i.key_pressed(Key::Escape);
             (i.pointer.motion().unwrap_or_default(), go * if i.modifiers.ctrl { 3.0 } else { 1.0 }, scroll, i.stable_dt.min(0.1), leave)
         });
         if leave {
@@ -732,7 +732,7 @@ impl Viewer {
             let right = Vec3::Y.cross(back);
             let go = (right * (key(Key::D) - key(Key::A)) - back * (key(Key::W) - key(Key::S))).normalize_or_zero();
             let keys = Input { go, jump: i.key_down(Key::Space), slow: i.modifiers.shift, fast: i.modifiers.ctrl };
-            (i.pointer.motion().unwrap_or_default(), keys, i.stable_dt.min(0.05), i.key_pressed(Key::Escape) || i.viewport().focused == Some(false) && self.screenshot.is_none())
+            (i.pointer.motion().unwrap_or_default(), keys, i.stable_dt.min(0.05), i.key_pressed(Key::Escape))
         });
         if leave {
             self.toggle_walk();
@@ -859,7 +859,9 @@ impl Viewer {
     /// Holds the mouse while walking or spectating, and lets go afterwards.
     fn hold_mouse(&mut self, ctx: &egui::Context, middle: Pos2) {
         // The self-test must not take the mouse away from whoever is using the computer.
-        let want = (self.walk.is_some() || self.spectator.is_some()) && self.screenshot.is_none();
+        // In another window the mouse is free, and coming back takes hold of it again.
+        let here = ctx.input(|i| i.viewport().focused != Some(false));
+        let want = here && (self.walk.is_some() || self.spectator.is_some()) && self.screenshot.is_none();
         if want == self.captured {
             return;
         }

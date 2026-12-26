@@ -43,6 +43,8 @@ pub struct App {
     pub no_skin: std::collections::HashSet<String>,
     /// Draw pictures without darkness, while a call that asked for it runs.
     pub fullbright: bool,
+    /// Projects already told that their rooms have no plan.
+    pub unplanned: std::collections::HashSet<PathBuf>,
 }
 
 impl App {
@@ -52,7 +54,7 @@ impl App {
         special.plain_banners(&mut assets)?;
         let data = data_dir()?;
         let colors = BiomeColors::load(&mut assets.source)?;
-        Ok(App { assets, special, colors, gpu: None, project: None, projects: data.join("projects"), references: data.join("references"), packs: data.join("packs"), notes: Notes::new(&data), scene: None, light: Light::default(), extras: Default::default(), lit: None, shots: vec![], last_edit: None, worn: Default::default(), no_skin: Default::default(), fullbright: false })
+        Ok(App { assets, special, colors, gpu: None, project: None, projects: data.join("projects"), references: data.join("references"), packs: data.join("packs"), notes: Notes::new(&data), scene: None, light: Light::default(), extras: Default::default(), lit: None, shots: vec![], last_edit: None, worn: Default::default(), no_skin: Default::default(), fullbright: false, unplanned: Default::default() })
     }
 
     pub fn project(&mut self) -> Result<&mut Project> {
