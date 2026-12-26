@@ -832,10 +832,12 @@ function sail(t)
 			block = colors[floor(u * wide / o.stripe) % #colors + 1]
 		end
 		if block then
+			-- Cloth goes around masts, ropes and hulls instead of cutting through them.
+			local cloth = { only = "air,replaceable,*_wool," .. string.gsub(block, "%[.*", "") }
 			if along_x then
-				fill(near, row, side, far, row, side, block)
+				place(shape.box(near, row, side, far, row, side), block, cloth)
 			else
-				fill(side, row, near, side, row, far, block)
+				place(shape.box(side, row, near, side, row, far), block, cloth)
 			end
 		end
 	end
@@ -980,11 +982,101 @@ function hull(t)
 	function ship.at(forward, right, up)
 		return floor(o.x + forward * fx - (right or 0) * fz + 0.5), floor(ship.deck + (up or 0) + 0.5), floor(o.z + forward * fz + (right or 0) * fx + 0.5)
 	end
+	-- The y of the deck's floor at `forward` blocks from the middle, on raised decks too.
+	function ship.floor(forward)
+		return deck and o.y + floor(deck_at(max(-1, min(1, forward / (L / 2)))) + 0.001) or ship.deck
+	end
 	-- The y of the rail at `forward` blocks from the middle.
 	function ship.rail(forward)
 		return o.y + floor(top(max(-1, min(1, forward / (L / 2)))) + 0.001)
 	end
 	return ship
+end
+
+-- A mast standing through the deck, with its yards and square sails hung in front of it.
+function mast(t)
+	local o = options("mast", t, {
+		ship = "", forward = 0, x = "", y = "", z = "", heading = "", height = 24, thick = 1, yards = "", brace = 0, wind = "",
+		cloth = "white_wool", stripe = 2, belly = 0.22, clear = 3, furled = false, block = "stripped_spruce_wood", spar = "dark_oak_wood",
+	})
+	local x, y, z = o.x, o.y, o.z
+	if o.ship then
+		local sx, _, sz = o.ship.at(o.forward, 0, 0)
+		x, z = sx, sz
+		y = o.ship.floor(o.forward)
+	end
+	if not (x and y and z) then
+		fail("mast needs ship and forward, or x, y, z with y the deck it stands in")
+	end
+	local angle = o.heading or o.ship and o.ship.heading or 0
+	angle = type(angle) == "string" and HEADINGS[angle] or angle
+	if type(angle) ~= "number" then
+		fail("heading is north, east, south, west, or degrees clockwise from north")
+	end
+	local yards = {}
+	for i, yd in o.yards or {} do
+		if type(yd) ~= "table" or type(yd[1]) ~= "number" or type(yd[2]) ~= "number" then
+			fail("yards lists {height above the deck, half its length}, such as yards={{13,8},{21,6}}")
+		end
+		yards[i] = yd
+	end
+	table.sort(yards, function(a, b) return a[1] < b[1] end)
+	-- The way the sails face: ahead, swung by `brace`, on the side the wind blows towards.
+	local r = math.rad(angle + o.brace)
+	local fx, fz = sin(r), -cos(r)
+	local wx, wz = fx, fz
+	if o.wind then
+		wx, wz = o.wind[1] or 0, o.wind[2] or 0
+	end
+	local face = fx * wx + fz * wz < 0 and -1 or 1
+	local ahead = (o.thick - 1) / 2 + 1
+	local function out(h, across, more)
+		local d = (ahead + (more or 0)) * face
+		return { x + fx * d - fz * across, y + h, z + fz * d + fx * across }
+	end
+	local result = { top = { x, y + o.height, z }, yards = {} }
+	for i, yd in yards do
+		local h, half = yd[1], yd[2]
+		local under = yards[i - 1]
+		-- The foot clears the yard below it, or the heads of the crew.
+		local foot = under and under[1] + 1 or o.clear + 1
+		if h - foot < 2 then
+			fail(("the yard at %d leaves no room for a sail above %s; raise it or lower `clear`"):format(h, under and "the yard at " .. under[1] or "the deck"))
+		end
+		if o.furled then
+			line(out(h - 1, -half * 0.9), out(h - 1, half * 0.9), type(o.cloth) == "string" and o.cloth or "white_wool")
+		else
+			local cloth = o.cloth
+			if type(cloth) == "function" then
+				cloth = function(u, v) return o.cloth(u, v, i) end
+			end
+			local low = under and min(half * 1.08, under[2]) or half * 1.08
+			sail({ corners = { out(h - 1, -half * 0.94), out(h - 1, half * 0.94), out(foot, low), out(foot, -low) }, wind = { wx, wz }, block = cloth, stripe = o.stripe, belly = o.belly })
+		end
+	end
+	-- Wood goes in last, so it stays whole.
+	for _, yd in yards do
+		local left, right = out(yd[1], -yd[2]), out(yd[1], yd[2])
+		line(left, right, o.spar)
+		table.insert(result.yards, { left = left, right = right })
+	end
+	local bottom = y
+	while bottom > y - 16 and string.find(get(x, bottom - 1, z), "air", 1, true) do
+		bottom -= 1
+	end
+	local wide = (o.thick - 1) / 2
+	for h = bottom - y, o.height do
+		-- Thinner above the first yard.
+		local w = h <= (yards[1] and yards[1][1] or o.height * 0.5) and wide or max(wide - 1, 0)
+		for dx = -ceil(w), ceil(w) do
+			for dz = -ceil(w), ceil(w) do
+				if dx * dx + dz * dz <= (w + 0.3) ^ 2 then
+					set(x + dx, y + h, z + dz, o.block)
+				end
+			end
+		end
+	end
+	return result
 end
 
 -- Leaves that stay when there is no log near them.

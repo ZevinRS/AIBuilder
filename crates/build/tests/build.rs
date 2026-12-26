@@ -671,5 +671,20 @@ fn sails_have_no_gaps_and_hulls_stay_dry() {
             }
         }
     }
+    // Masts stay whole behind their sails, and the crew can walk below them, on raised decks too.
+    for (heading, brace, wind) in [(0, 0, "{0,-1}"), (45, 25, "{1,0.3}"), (350, 30, "{0.9,-0.42}"), (90, -20, "{-1,0}")] {
+        let o = exec(&format!("local s=hull{{x=0,y=0,z=0,length=46,heading={heading},width=13,side=5,draft=4,decks={{{{-1,-0.4,3}}}}}} for _,f in {{-14,0,13}} do mast{{ship=s,forward=f,height=30,thick=3,yards={{{{22,6}},{{13,8}}}},brace={brace},wind={wind}}} local x,_,z=s.at(f,0,0) print(x,s.floor(f),z) end")).unwrap();
+        for line in o.output.lines() {
+            let v: Vec<i32> = line.split_whitespace().map(|n| n.parse().unwrap()).collect();
+            let (x, y, z) = (v[0], v[1], v[2]);
+            assert!((y - 2..=y + 30).all(|h| at(&o, x, h, z).starts_with("stripped_spruce_wood")), "broken mast at {line}, heading {heading}");
+            for p in aib_core::world::iter_box(IVec3::new(x - 5, y + 1, z - 5), IVec3::new(x + 5, y + 3, z + 5)) {
+                assert!(!at(&o, p.x, p.y, p.z).ends_with("_wool"), "cloth in the way at {p}, heading {heading}");
+            }
+        }
+        let wool = o.world.bounds().map(|(a, b)| aib_core::world::iter_box(a, b).filter(|p| at(&o, p.x, p.y, p.z) == "white_wool").count()).unwrap();
+        assert!(wool > 600, "only {wool} cloth");
+    }
+    assert!(exec("mast{x=0,y=0,z=0,yards={{4,5}}}").err().unwrap().to_string().contains("no room for a sail"));
     assert!(exec("sail{corners={{0,9,0},{0,0,0}},wind={1,0}}").err().unwrap().to_string().contains("3 or 4 corners"));
 }
