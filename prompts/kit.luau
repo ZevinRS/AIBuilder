@@ -874,8 +874,22 @@ function hull(t)
 	if angle % 90 == 0 then
 		fx, fz = floor(fx + 0.5), floor(fz + 0.5)
 	end
-	local function top(n)
+	local floor_y = floor(side + 0.001) - o.rail
+	local function deck_at(n)
+		local up = floor_y
+		for _, d in o.decks or {} do
+			if n >= d[1] and n <= d[2] then
+				up = max(up, floor_y + d[3])
+			end
+		end
+		return up
+	end
+	local function curve(n)
 		return side + (n > 0 and bow or stern) * abs(n) ^ 2.2
+	end
+	-- Where a raised deck is higher than the curve of the sides, they rise with it.
+	local function top(n)
+		return deck and deck_at(n) > floor_y and max(curve(n), deck_at(n) + o.rail) or curve(n)
 	end
 	local function keel(n)
 		return n > 0 and -draft + (draft + side * 0.5) * n ^ 5 or -draft + draft * 0.8 * abs(n) ^ 4
@@ -893,21 +907,11 @@ function hull(t)
 		if h < low - 0.5 or not open and h > up + 0.001 then
 			return false
 		end
-		local rise = min((h - low + 0.5) / (up - low + 0.5), 1)
+		local rise = min((h - low + 0.5) / (curve(n) - low + 0.5), 1)
 		local full = min(rise / 0.55, 1) ^ 0.5
 		-- The sides lean in slightly again above their widest point.
 		local lean = big and rise > 0.6 and 1 - (rise - 0.6) * 0.18 or 1
 		return abs(q) <= max(beam_at(n) * full * lean, 0.55)
-	end
-	local floor_y = floor(side + 0.001) - o.rail
-	local function deck_at(n)
-		local up = floor_y
-		for _, d in o.decks or {} do
-			if n >= d[1] and n <= d[2] then
-				up = max(up, floor_y + d[3])
-			end
-		end
-		return up
 	end
 	local walls, sides = material(o.block), {}
 	local keel = type(o.bottom) == "table" and material(o.bottom)
@@ -920,7 +924,11 @@ function hull(t)
 		end
 	end
 	local reach = ceil(L / 2 + W / 2) + 1
-	local high = ceil(side + max(bow, stern)) + 1
+	local high = side + max(bow, stern)
+	for _, d in o.decks or {} do
+		high = max(high, floor_y + d[3] + o.rail)
+	end
+	high = ceil(high) + 1
 	for dx = -reach, reach do
 		for dz = -reach, reach do
 			local s, q = dx * fx + dz * fz, -dx * fz + dz * fx

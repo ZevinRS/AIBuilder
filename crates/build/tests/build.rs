@@ -661,5 +661,15 @@ fn sails_have_no_gaps_and_hulls_stay_dry() {
             }
         }
     }
+    // Raised decks reach from side to side, however low the sides would be there.
+    for heading in [0, 45, 350] {
+        let o = exec(&format!("hull{{x=0,y=0,z=0,length=46,heading={heading},width=13,side=5,draft=4,bow=4,stern=6,decks={{{{-1,-0.72,6}},{{-0.72,-0.4,3}},{{0.68,1,3}}}}}}")).unwrap();
+        for (x, z) in (-30..=30).flat_map(|x| (-30..=30).map(move |z| (x, z))) {
+            if let Some(top) = (-9..20).rev().find(|y| at(&o, x, *y, z) != "air") {
+                let open = (-9..top).any(|y| at(&o, x, y, z) != "air") || top >= 3;
+                assert!(open && top >= 2, "heading {heading}: only {top} high at {x}, {z}");
+            }
+        }
+    }
     assert!(exec("sail{corners={{0,9,0},{0,0,0}},wind={1,0}}").err().unwrap().to_string().contains("3 or 4 corners"));
 }
