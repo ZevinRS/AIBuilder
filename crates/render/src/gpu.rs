@@ -44,7 +44,7 @@ pub(crate) struct Buffers {
 /// Where a view is drawn.
 pub struct Target {
     pub color: wgpu::Texture,
-    depth: wgpu::Texture,
+    pub(crate) depth: wgpu::Texture,
     pub width: u32,
     pub height: u32,
 }
@@ -67,6 +67,7 @@ pub struct Renderer {
     pub(crate) revision: u64,
     pub(crate) shader: Option<crate::shade::Shader>,
     pub(crate) movers: crate::movers::Movers,
+    pub(crate) effects: Option<crate::effects::Effects>,
     pub adapter: String,
 }
 
@@ -129,7 +130,7 @@ impl Renderer {
         let indices = index_buffer(&device, 4096);
         let info = adapter.get_info();
         let movers = crate::movers::Movers::new(&device, &layout);
-        Ok(Renderer { movers, layout, opaque, translucent, frame, sampler, pages: None, indices, sections: vec![], revision: 0, shader: None, adapter: format!("{} ({:?})", info.name, info.backend), instance, gpu: adapter, device, queue })
+        Ok(Renderer { movers, effects: None, layout, opaque, translucent, frame, sampler, pages: None, indices, sections: vec![], revision: 0, shader: None, adapter: format!("{} ({:?})", info.name, info.backend), instance, gpu: adapter, device, queue })
     }
 
     /// Uploads changed texture pages with their mipmaps.
@@ -217,7 +218,7 @@ impl Renderer {
         let make = |format, usage| {
             self.device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[] })
         };
-        Target { color: make(COLOR, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING), depth: make(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), width, height }
+        Target { color: make(COLOR, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING), depth: make(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING), width, height }
     }
 
     /// Sections in the order blended faces need drawing, back to front, each with an index buffer
@@ -281,7 +282,7 @@ impl Renderer {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &cv, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }), store: wgpu::StoreOp::Store } })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &dv, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }), stencil_ops: None }),
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &dv, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
                 ..Default::default()
             });
             pass.set_bind_group(0, &bind, &[]);

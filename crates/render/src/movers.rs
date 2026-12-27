@@ -146,6 +146,10 @@ impl Movers {
         }
     }
 
+    pub(crate) fn shape(&self, i: usize) -> (&wgpu::Buffer, u32) {
+        (&self.shapes[i].0, self.shapes[i].1)
+    }
+
     pub(crate) fn any(&self) -> bool {
         !self.drawn.is_empty()
     }
