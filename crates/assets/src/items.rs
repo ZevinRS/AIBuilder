@@ -31,7 +31,7 @@ pub fn model(src: &mut Source, atlas: &mut Atlas, id: &str) -> Result<Vec<BakedQ
 pub fn item(src: &mut Source, atlas: &mut Atlas, name: &str, context: &str) -> Result<Vec<ItemPart>> {
     let v = src.json(&format!("assets/minecraft/items/{name}.json"))?;
     let mut out = vec![];
-    collect(&mut Baker::new(src, atlas), &v["model"], context, &mut out).with_context(|| format!("item {name}"))?;
+    collect(&mut Baker::new(src, atlas), &v["model"], context, Mat4::IDENTITY, &mut out).with_context(|| format!("item {name}"))?;
     Ok(out)
 }
 
@@ -39,23 +39,25 @@ fn short(v: &Value) -> &str {
     v.as_str().unwrap_or("").trim_start_matches("minecraft:")
 }
 
-fn collect(b: &mut Baker, v: &Value, context: &str, out: &mut Vec<ItemPart>) -> Result<()> {
+/// `outer` is what the nodes around this one do to it.
+fn collect(b: &mut Baker, v: &Value, context: &str, outer: Mat4, out: &mut Vec<ItemPart>) -> Result<()> {
+    let outer = outer * transformation(&v["transformation"]);
     match short(&v["type"]) {
         "model" => {
             let id = v["model"].as_str().context("item has no model")?;
             let chain = b.chain(id)?;
             let tints = v["tints"].as_array().into_iter().flatten().map(tint).collect();
             let shape = if chain.last().is_some_and(|m| m.parent.as_deref().is_some_and(|p| p.ends_with("builtin/generated"))) { flat(b, &chain)? } else { b.model(id, Mat3::IDENTITY, false)?.quads };
-            out.push(ItemPart { shape: Shape::Quads(shape), matrix: shown(&chain, context), tints });
+            out.push(ItemPart { shape: Shape::Quads(shape), matrix: shown(&chain, context) * outer, tints });
         }
         "composite" => {
             for m in v["models"].as_array().into_iter().flatten() {
-                collect(b, m, context, out)?;
+                collect(b, m, context, outer, out)?;
             }
         }
         "special" => {
             let chain = b.chain(v["base"].as_str().context("item has no base model")?)?;
-            let m = shown(&chain, context) * transformation(&v["transformation"]);
+            let m = shown(&chain, context) * outer;
             out.push(ItemPart { shape: Shape::Special(v["model"].clone()), matrix: m, tints: vec![] });
         }
         "select" => {
@@ -63,12 +65,12 @@ fn collect(b: &mut Baker, v: &Value, context: &str, out: &mut Vec<ItemPart>) -> 
             let case = (short(&v["property"]) == "display_context").then(|| v["cases"].as_array()?.iter().find(|c| is(&c["when"]))).flatten();
             let m = case.map_or(&v["fallback"], |c| &c["model"]);
             let m = if m.is_null() { &v["cases"][0]["model"] } else { m };
-            collect(b, m, context, out)?;
+            collect(b, m, context, outer, out)?;
         }
-        "condition" => collect(b, &v["on_false"], context, out)?,
+        "condition" => collect(b, &v["on_false"], context, outer, out)?,
         "range_dispatch" => {
             let m = if v["fallback"].is_null() { &v["entries"][0]["model"] } else { &v["fallback"] };
-            collect(b, m, context, out)?;
+            collect(b, m, context, outer, out)?;
         }
         "empty" | "bundle/selected_item" => {}
         t => bail!("unknown item model type \"{t}\""),

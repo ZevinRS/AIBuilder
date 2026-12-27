@@ -323,6 +323,26 @@ impl Special {
         DYES.iter().try_for_each(|(c, _)| self.banner(&mut b, c))
     }
 
+    /// The faces of an item the game draws in code, such as a shield, from its description: corners, places on the sprite, and the sprite.
+    pub fn item_faces(&mut self, a: &mut Assets, v: &Value) -> Result<Vec<([Vec3; 4], [[f32; 2]; 4], SpriteId)>> {
+        let mut b = Builder { layers: &a.layers, source: &mut a.source, atlas: &mut a.atlas };
+        let groups = b.model(v)?;
+        for g in &groups {
+            if let Texture::Banner(key) = &g.texture && !self.banners.contains_key(key) { self.banner(&mut b, key)? }
+        }
+        let mut out = vec![];
+        for g in groups {
+            let sprite = match &g.texture {
+                Texture::Fixed(s) => *s,
+                Texture::Banner(k) => self.banners.get(k).copied().context("that banner has no cloth")?,
+                Texture::Sherd(_) => self.pot_side,
+                Texture::Skin => self.default_skin,
+            };
+            out.extend(g.faces.into_iter().map(|f| (f.pos, f.uv, sprite)));
+        }
+        Ok(out)
+    }
+
     /// Registers a 64x64 skin under a texture key, for player heads.
     pub fn add_skin(&mut self, atlas: &mut Atlas, key: &str, skin: &RgbaImage) {
         // Only the head is drawn, and the body would show as a line along its lower edge.

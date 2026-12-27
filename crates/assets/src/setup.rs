@@ -39,7 +39,8 @@ impl Paths {
     }
 }
 
-fn get(url: &str) -> Result<Vec<u8>> {
+/// Downloads something, trying a few times.
+pub fn get(url: &str) -> Result<Vec<u8>> {
     // Windows' own TLS, so nothing extra has to be compiled.
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
     let agent = ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(std::time::Duration::from_secs(300))).build().new_agent();
