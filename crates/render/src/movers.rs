@@ -19,6 +19,11 @@ pub struct Corner {
 }
 
 impl Corner {
+    /// Page of the atlas it takes its colour from, and where on it.
+    pub fn texture(&self) -> (usize, [f32; 2]) {
+        ((self.page & 0xff) as usize, self.uv)
+    }
+
     /// The four corners of a face, given in the sprite's own 0..1 coordinates.
     pub fn face(atlas: &Atlas, sprite: SpriteId, pos: [Vec3; 4], uv: [[f32; 2]; 4], joints: [u32; 4]) -> [Corner; 4] {
         let s = atlas.sprite(sprite);
@@ -39,6 +44,7 @@ pub struct Copy {
     pub first: u32,
     /// Block and sky light from 0 to 1, for the plain look.
     pub light: [f32; 2],
+    /// The last number is 1, or 2 for something that glows.
     pub tint: [f32; 4],
 }
 
