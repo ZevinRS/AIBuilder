@@ -104,11 +104,15 @@ fn transformation(v: &Value) -> Mat4 {
 /// The model's own placement for a context, including moving its middle to the origin.
 fn shown(chain: &[Arc<RawModel>], context: &str) -> Mat4 {
     let middle = Mat4::from_translation(Vec3::splat(-0.5));
-    let Some(t) = chain.iter().find_map(|m| m.display.get(context)) else { return middle };
+    let left = context.ends_with("_lefthand");
+    let given = |c: &str| chain.iter().find_map(|m| m.display.get(c));
+    // Without a place of its own in the left hand, an item goes where it does in the right one.
+    let Some(t) = given(context).or_else(|| given(&context.replace("_lefthand", "_righthand"))) else { return middle };
+    let side = if left { -1.0 } else { 1.0 };
     let r = floats(&t["rotation"], [0.0; 3]).map(f32::to_radians);
     let mv = Vec3::from(floats(&t["translation"], [0.0; 3])).clamp(Vec3::splat(-80.0), Vec3::splat(80.0)) / 16.0;
     let scale = Vec3::from(floats(&t["scale"], [1.0; 3])).clamp(Vec3::splat(-4.0), Vec3::splat(4.0));
-    Mat4::from_scale_rotation_translation(scale, Quat::from_euler(EulerRot::XYZ, r[0], r[1], r[2]), mv) * middle
+    Mat4::from_scale_rotation_translation(scale, Quat::from_euler(EulerRot::XYZ, r[0], r[1] * side, r[2] * side), mv * Vec3::new(side, 1.0, 1.0)) * middle
 }
 
 /// Gives flat item textures their one-pixel thickness.
