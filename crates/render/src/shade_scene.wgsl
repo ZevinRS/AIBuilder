@@ -17,7 +17,7 @@ struct Out {
     @location(4) @interpolate(flat) origin: vec3<f32>,
     @location(5) @interpolate(flat) material: u32,
     @location(6) @interpolate(flat) mirrored: u32,
-    @location(7) @interpolate(flat) slot: vec3<f32>,
+    @location(7) @interpolate(flat) slot: vec4<f32>,
 }
 
 fn vertex(v: In) -> Out {

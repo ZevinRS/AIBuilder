@@ -23,7 +23,7 @@ struct Live {
     @location(2) local: vec3<f32>,
     @location(3) quad: vec2<f32>,
     @location(4) @interpolate(flat) origin: vec3<f32>,
-    @location(5) @interpolate(flat) slot: vec3<f32>,
+    @location(5) @interpolate(flat) slot: vec4<f32>,
     /// Page and flags, material, 1 when mirrored.
     @location(6) @interpolate(flat) facts: vec3<u32>,
     @location(7) @interpolate(flat) l0: vec4<f32>,

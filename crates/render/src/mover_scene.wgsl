@@ -6,7 +6,7 @@ fn mover(v: MoverIn) -> Out {
     // Above 1, the last number says that it glows.
     o.color = vec4<f32>(v.tint.rgb, min(v.tint.a, 1.0));
     o.page = v.facts.x;
-    o.slot = slot_of(v.uv, v.facts.x, look.extra.x);
+    o.slot = vec4<f32>(v.within);
     o.material = select(0u, 240u, v.tint.a > 1.5);
     o.mirrored = 0u;
     return o;

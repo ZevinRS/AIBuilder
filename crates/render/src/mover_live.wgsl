@@ -38,7 +38,7 @@ fn vs_mover_live(v: MoverIn) -> Live {
     o.origin = vec3<f32>(0.0);
     o.uv = v.uv;
     o.color = vec4<f32>(v.tint.rgb, min(v.tint.a, 1.0));
-    o.slot = slot_of(v.uv, v.facts.x, look.extra.x);
+    o.slot = vec4<f32>(v.within);
     o.facts = vec3<u32>(v.facts.x, select(0u, 240u, v.tint.a > 1.5), 0u);
     o.quad = vec2<f32>(0.0);
     let around = soft_light(placed(v), turned(v));

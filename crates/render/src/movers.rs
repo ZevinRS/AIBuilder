@@ -16,6 +16,8 @@ pub struct Corner {
     uv: [f32; 2],
     page: u32,
     pub joint: u32,
+    /// The part of the page its face may use, so that its edges never show what lies next to it.
+    within: [u16; 4],
 }
 
 impl Corner {
@@ -32,7 +34,13 @@ impl Corner {
         let normal = (pos[1] - pos[0]).cross(pos[2] - pos[0]).normalize_or(Vec3::Y).to_array();
         // Pulled in slightly so edges never show the neighbouring sprite.
         let at = |t: f32, from: u32, n: u32| (from as f32 + (t.clamp(0.0, 1.0) * n as f32).clamp(0.02, n as f32 - 0.02)) / PAGE as f32;
-        std::array::from_fn(|i| Corner { pos: pos[i].to_array(), normal, uv: [at(uv[i][0], s.x, s.w), at(uv[i][1], s.y, s.h)], page, joint: joints[i] })
+        let uv = uv.map(|[u, v]| [at(u, s.x, s.w), at(v, s.y, s.h)]);
+        let ends = |k: usize| {
+            let (lo, hi) = uv.iter().fold((f32::MAX, 0f32), |(lo, hi), p| (lo.min(p[k] * PAGE as f32), hi.max(p[k] * PAGE as f32)));
+            (lo.floor() as u16, hi.ceil() as u16)
+        };
+        let ([x0, x1], [y0, y1]) = (<[u16; 2]>::from(ends(0)), <[u16; 2]>::from(ends(1)));
+        std::array::from_fn(|i| Corner { pos: pos[i].to_array(), normal, uv: uv[i], page, joint: joints[i], within: [x0, y0, x1, y1] })
     }
 }
 
@@ -120,7 +128,7 @@ impl Probes {
 }
 
 pub(crate) const BUFFERS: [Option<wgpu::VertexBufferLayout>; 2] = [
-    Some(wgpu::VertexBufferLayout { array_stride: size_of::<Corner>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Uint32x2] }),
+    Some(wgpu::VertexBufferLayout { array_stride: size_of::<Corner>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Uint32x2, 7 => Uint16x4] }),
     Some(wgpu::VertexBufferLayout { array_stride: size_of::<Copy>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![4 => Uint32, 5 => Float32x2, 6 => Float32x4] }),
 ];
 

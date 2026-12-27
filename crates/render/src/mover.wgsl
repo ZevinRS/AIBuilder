@@ -8,6 +8,8 @@ struct MoverIn {
     @location(4) first: u32,
     @location(5) light: vec2<f32>,
     @location(6) tint: vec4<f32>,
+    /// The part of the texture page its face may use, in pixels: first and last corner.
+    @location(7) within: vec4<u32>,
 }
 /// Rows of each joint's matrix.
 @group(1) @binding(0) var<storage, read> joints: array<mat3x4<f32>>;

@@ -9,6 +9,6 @@ fn vs_mover(v: MoverIn) -> Out {
     o.color = vec4<f32>(v.tint.rgb * select(min(a * 0.6 + 0.4, 1.0), 1.0, v.tint.a > 1.5), min(v.tint.a, 1.0));
     o.light = v.light;
     o.page = v.facts.x;
-    o.slot = slot_of(v.uv, v.facts.x, frame.page);
+    o.slot = vec4<f32>(v.within);
     return o;
 }
