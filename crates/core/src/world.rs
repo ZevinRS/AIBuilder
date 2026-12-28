@@ -276,6 +276,22 @@ impl World {
         out
     }
 
+    /// A copy without the entities for which `hide` is true.
+    pub fn without_entities(&self, hide: impl Fn(&Entity) -> bool) -> World {
+        let mut out = self.clone();
+        for (key, _) in self.sections.iter().filter(|(_, s)| s.entities.iter().any(|e| hide(e))) {
+            out.edit_section(*key, |o| o.entities.retain(|e| !hide(e)));
+        }
+        out
+    }
+
+    /// How many entities there are of each kind, by the game's names.
+    pub fn entity_kinds(&self) -> std::collections::BTreeMap<String, usize> {
+        let mut out = std::collections::BTreeMap::new();
+        self.entities().for_each(|e| *out.entry(e.kind.clone()).or_default() += 1);
+        out
+    }
+
     /// Moves everything in an inclusive box that `matches` to another piece.
     pub fn assign(&mut self, lo: IVec3, hi: IVec3, piece: u8, matches: impl Fn(StateId) -> bool) -> usize {
         let keys: Vec<IVec3> = self.sections.keys().filter(|k| k.cmpge(section_of(lo)).all() && k.cmple(section_of(hi)).all()).copied().collect();
@@ -531,6 +547,18 @@ mod tests {
         assert!(!w.without(|p| p == island).changed_sections(&w).contains(&IVec3::Y));
         assert_eq!(w.assign(IVec3::ZERO, IVec3::splat(3), 0, |s| s == A), 63);
         assert_eq!(w.without(|p| p == 0).count(), 8191 - 63);
+    }
+
+    #[test]
+    fn kinds_of_entity_can_be_hidden() {
+        let mut w = World::default();
+        w.set(IVec3::ONE, A);
+        for (kind, x) in [("armor_stand", 1.5), ("cushion", 2.5), ("armor_stand", 40.5)] {
+            w.add_entity(Entity { kind: kind.into(), pos: glam::DVec3::new(x, 1.0, 1.5), data: Value::Int(0), piece: 0 });
+        }
+        let less = w.without_entities(|e| e.kind == "armor_stand");
+        assert_eq!((w.entity_kinds()["armor_stand"], less.entity_kinds().into_iter().collect::<Vec<_>>()), (2, vec![("cushion".to_string(), 1)]));
+        assert_eq!(less.count(), 1);
     }
 
     #[test]

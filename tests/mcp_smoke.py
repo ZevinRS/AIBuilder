@@ -294,6 +294,12 @@ call("pack", action="save", name="medieval/lamp", head="lamp", description="Lamp
 assert "arched window" in call("pack", image="packs", action="search", query="window") and call.pictures == 1
 file = re.search(r"Saved (.+\.aibpack) with 4 assets", call("pack", action="export", name="medieval")).group(1)
 assert "Added the pack" in call("pack", action="import", path=file, name="copy")
+call("project", action="create", name="figures")
+call("build", script='fill(0,0,0,6,0,6,"stone") armor_stand(1,1,1,{}) armor_stand(4,1,4,{}) cushion(3,1,3,"red","south")', render=[])
+assert "1 entities" in call("export", format="schem", hide=["armor_stand"])
+assert "3 entities" in call("export", format="schem")
+call("render", hide=["cushion", "armor_stand"])
+assert "the entities armor_stand, cushion" in call("render", hide=["painting"], fails=True)
 call("project", action="create", name="walked")
 call("map", items=[{"name": "lane", "kind": "path", "points": [[-30, 0], [30, 0]], "width": 3}])
 call("build", script='fill(-40,0,-20,40,0,20,"grass_block") for x=-30,30,3 do set(x,1,4,"poppy") end', render=[])

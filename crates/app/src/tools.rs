@@ -142,7 +142,7 @@ struct RenderArgs {
     compare: Option<String>,
     /// Light everything fully, so dark rooms, undersides and dark materials can be checked. Works with views, inside, tour and fronts in the game style. It hides how dark a place really is, so judge the lighting without it.
     fullbright: Option<bool>,
-    /// Names of pieces to leave out, such as ["island"].
+    /// Pieces and kinds of entity to leave out, such as ["island", "armor_stand"].
     hide: Option<Vec<String>>,
     /// Show only this box: [x1,y1,z1,x2,y2,z2].
     region: Option<[i32; 6]>,
@@ -317,7 +317,7 @@ struct HeadArgs {
 #[derive(Deserialize, schemars::JsonSchema)]
 struct ExportArgs {
     format: FileFormat,
-    /// Pieces to leave out. Leave out the display island unless the user wants it.
+    /// Pieces and kinds of entity to leave out, such as ["island", "armor_stand"]. Leave out the display island unless the user wants it.
     hide: Option<Vec<String>>,
     /// The block [x,y,z] the build is pasted from: it lands where the player stands. Defaults to the middle of the lowest layer.
     paste_from: Option<[i32; 3]>,
@@ -958,8 +958,7 @@ impl Server {
             let p = app.project()?;
             let name = a.name.unwrap_or_else(|| p.name.clone());
             aib_build::project::valid_name(&name).context("bad file name")?;
-            let hidden = piece_numbers(&p.world, &a.hide.unwrap_or_default())?;
-            let world = p.world.without(|n| hidden.contains(&n));
+            let world = view::Hidden::parse(&p.world, &a.hide.unwrap_or_default())?.leave_out(&p.world);
             if let FileFormat::World = a.format {
                 let o = aib_build::level::Options { ground: a.ground, spawn: a.spawn.map(IVec3::from) };
                 let (path, how) = crate::files::export_world(&reg, &world, &p.heads, &name, &o, p.limits.version.as_deref(), a.folder.as_deref())?;
@@ -1099,13 +1098,6 @@ fn question(l: &[loose::Loose], hold: &str) -> String {
 }
 
 /// Looks up pieces by name.
-fn piece_numbers(world: &aib_core::World, names: &[String]) -> Result<Vec<u8>> {
-    names
-        .iter()
-        .map(|n| world.find_piece(n).with_context(|| format!("no piece named \"{n}\"; this build has {}", world.pieces().into_iter().map(|p| p.0).collect::<Vec<_>>().join(", "))))
-        .collect()
-}
-
 /// Differences from both plans.
 fn strays(p: &aib_build::Project, reg: &aib_core::Registry, world: &aib_core::World) -> Vec<String> {
     let mut out = p.plan.as_ref().map_or(vec![], |l| l.build().compare(reg, world));
@@ -1408,8 +1400,8 @@ fn pictured(app: &mut App, a: RenderArgs) -> Reply {
         return if out.is_empty() { text("No enclosed floors found. Use cut or an eye view to look inside.") } else { Ok(out) };
     }
     if let Some(page) = a.tour {
-        let hidden = piece_numbers(&app.project()?.world, &a.hide.unwrap_or_default())?;
-        let mut world = app.project()?.world.without(|p| hidden.contains(&p));
+        let full = app.project()?.world.clone();
+        let mut world = view::Hidden::parse(&full, &a.hide.unwrap_or_default())?.leave_out(&full);
         if let Some((lo, hi)) = a.region.map(corners) {
             world = view::clip(&world, lo, hi);
         }
@@ -1504,7 +1496,7 @@ fn pictured(app: &mut App, a: RenderArgs) -> Reply {
             Ok::<_, anyhow::Error>((axis.chars().next().context("cut needs an axis")?, above, v.parse::<i32>()?))
         })
         .transpose()?;
-    let hidden = piece_numbers(&app.project()?.world, &a.hide.unwrap_or_default())?;
+    let hidden = view::Hidden::parse(&app.project()?.world, &a.hide.unwrap_or_default())?;
     let style = a.style.unwrap_or(Style::Game);
     let look = (style != Style::Game).then_some((style == Style::Studio, a.sun));
     let width = a.width.unwrap_or(1400).clamp(200, 2000);

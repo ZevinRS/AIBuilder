@@ -17,10 +17,46 @@ pub struct Shot {
     bounds: (IVec3, IVec3),
 }
 
+/// What to leave out of a picture or an export.
+#[derive(Default)]
+pub struct Hidden {
+    pub pieces: Vec<u8>,
+    /// Kinds of entity, by the game's names.
+    pub kinds: Vec<String>,
+}
+
+impl Hidden {
+    /// Reads the names of pieces and kinds of entity in a build. A piece wins over an entity of the same name.
+    pub fn parse(world: &World, names: &[String]) -> Result<Hidden> {
+        let kinds = world.entity_kinds();
+        let mut out = Hidden::default();
+        for n in names {
+            let kind = n.trim_start_matches("minecraft:");
+            if let Some(p) = world.find_piece(n) {
+                out.pieces.push(p);
+            } else if kinds.contains_key(kind) {
+                out.kinds.push(kind.into());
+            } else {
+                let mut has = format!("no piece or kind of entity named \"{n}\"; this build has the pieces {}", world.pieces().into_iter().map(|p| p.0).collect::<Vec<_>>().join(", "));
+                if !kinds.is_empty() {
+                    has += &format!(" and the entities {}", kinds.into_keys().collect::<Vec<_>>().join(", "));
+                }
+                bail!(has);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn leave_out(&self, world: &World) -> World {
+        let world = if self.pieces.is_empty() { world.clone() } else { world.without(|p| self.pieces.contains(&p)) };
+        if self.kinds.is_empty() { world } else { world.without_entities(|e| self.kinds.contains(&e.kind)) }
+    }
+}
+
 pub struct Options {
     pub views: Vec<String>,
     /// Pieces to leave out, by number.
-    pub hidden: Vec<u8>,
+    pub hidden: Hidden,
     pub region: Option<(IVec3, IVec3)>,
     pub cut: Option<(char, bool, i32)>,
     pub width: u32,
@@ -125,7 +161,7 @@ pub fn camera(view: &str, points: &[Vec3], aspect: f32) -> Result<Camera> {
 
 pub fn render(app: &mut App, o: &Options) -> Result<RgbaImage> {
     let world = app.project()?.world.clone();
-    let mut shown = if o.hidden.is_empty() { world } else { world.without(|p| o.hidden.contains(&p)) };
+    let mut shown = o.hidden.leave_out(&world);
     let Some((mut lo, mut hi)) = shown.bounds() else { bail!("there is nothing to show") };
     if let Some((a, b)) = o.region {
         (lo, hi) = (lo.max(a), hi.min(b));
@@ -203,7 +239,7 @@ pub fn interior(app: &mut App, floors: &[crate::inside::Floor]) -> Result<RgbaIm
             let labels = Some(region.is_some());
             // Ceilings are the darkest part of a room, so they are always shown fully lit.
             app.fullbright = bright || x == w * 3;
-            let img = render(app, &Options { views: vec![view], hidden: vec![], region, cut: None, width: w, height: h, labels, look: None });
+            let img = render(app, &Options { views: vec![view], hidden: Hidden::default(), region, cut: None, width: w, height: h, labels, look: None });
             app.fullbright = bright;
             let img = img?;
             image::imageops::replace(&mut out, &img, x as i64, y as i64);

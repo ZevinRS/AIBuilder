@@ -31,6 +31,8 @@ struct Want {
     cuts: Cuts,
     /// Names of pieces left out.
     hidden: Vec<String>,
+    /// Kinds of entity left out.
+    without: Vec<String>,
     /// Prepare shader mode too.
     lit: bool,
     /// Show this model by itself instead of the build.
@@ -51,9 +53,11 @@ struct Scene {
     points: Vec<Vec3>,
     blocks: usize,
     pieces: Vec<(String, usize, usize)>,
+    /// How many entities there are of each kind.
+    kinds: std::collections::BTreeMap<String, usize>,
     lit: bool,
     names: Arc<dyn Fn(StateId) -> String + Send + Sync>,
-    /// Without hidden pieces but not cut, as it would be exported.
+    /// Without hidden pieces and entities but not cut, as it would be exported.
     whole: World,
     reg: Arc<aib_core::Registry>,
     version: Option<String>,
@@ -67,6 +71,15 @@ enum News {
     Scene(Box<Scene>),
     Projects(Vec<(String, SystemTime)>),
     Problem(String),
+}
+
+/// A kind of entity as the panel names it: "armor_stand" becomes "Armor stands".
+fn entity_label(kind: &str) -> String {
+    if kind == "shulker" {
+        return "Collision boxes".into();
+    }
+    let s = kind.replace('_', " ");
+    s[..1].to_uppercase() + &s[1..] + "s"
 }
 
 fn projects(dir: &Path) -> Vec<(String, SystemTime)> {
@@ -183,8 +196,8 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
         let source = model.map(|m| crate::modeling::bench(&app.assets.registry, m));
         let world = source.as_ref().unwrap_or(&world);
         let bounds = world.bounds();
-        let hidden: Vec<u8> = now.hidden.iter().filter_map(|n| world.find_piece(n)).collect();
-        let mut shown = if hidden.is_empty() { world.clone() } else { world.without(|p| hidden.contains(&p)) };
+        let pieces = now.hidden.iter().filter_map(|n| world.find_piece(n)).collect();
+        let mut shown = crate::view::Hidden { pieces, kinds: now.without.clone() }.leave_out(world);
         let whole = shown.clone();
         if let Some((lo, hi)) = bounds
             && now.cuts.iter().any(Option::is_some)
@@ -207,6 +220,7 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
             points: outline(&shown),
             blocks: world.count(),
             pieces: world.pieces(),
+            kinds: world.entity_kinds(),
             lit: now.lit,
             shown,
             bounds,
@@ -404,7 +418,7 @@ impl Viewer {
     }
 
     fn open(&mut self, name: String) {
-        self.asked = Want { project: Some(name), cuts: [None; 6], hidden: vec![], lit: self.look.is_some(), model: None };
+        self.asked = Want { project: Some(name), cuts: [None; 6], hidden: vec![], without: vec![], lit: self.look.is_some(), model: None };
         self.planning = false;
         (self.zoom, self.shift) = (1.0, Vec2::ZERO);
         self.selected = None;
@@ -536,6 +550,26 @@ impl Viewer {
             }
             if hidden != self.asked.hidden {
                 self.asked.hidden = hidden;
+                _ = self.want.send(self.asked.clone());
+            }
+        }
+
+        if let Some(kinds) = self.scene.as_ref().map(|s| &s.kinds).filter(|k| !k.is_empty()) {
+            ui.separator();
+            ui.strong("Entities");
+            let mut without = self.asked.without.clone();
+            for (kind, n) in kinds {
+                let mut on = !without.contains(kind);
+                let about = if kind == "shulker" { format!("{n} invisible shulkers that make display entities solid") } else { format!("{n} in this build") };
+                if ui.checkbox(&mut on, entity_label(kind)).on_hover_text(about).changed() {
+                    without.retain(|k| k != kind);
+                    if !on {
+                        without.push(kind.clone());
+                    }
+                }
+            }
+            if without != self.asked.without {
+                self.asked.without = without;
                 _ = self.want.send(self.asked.clone());
             }
         }
@@ -1227,7 +1261,7 @@ pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
             let ((want, wanted), (news, heard)) = (channel(), channel());
             let (ctx, shared) = (cc.egui_ctx.clone(), gpu.clone());
             std::thread::spawn(move || work(shared, dir, wanted, news, ctx));
-            let asked = Want { project, cuts: [None; 6], hidden: vec![], lit: false, model: None };
+            let asked = Want { project, cuts: [None; 6], hidden: vec![], without: vec![], lit: false, model: None };
             want.send(asked.clone()).ok();
             Ok(Box::new(Viewer {
                 gpu,
