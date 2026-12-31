@@ -13,6 +13,8 @@ It works with Claude, Codex, Gemini, Copilot, Cursor and any other AI app that r
 | ![A neon city along a canal at night](docs/images/neon-city.jpg) | ![A village of beekeepers in a giant tree](docs/images/world-tree.jpg) |
 | ![A tavern with a giant moth on its tower](docs/images/tavern.jpg) | ![The kingdom at night](docs/images/kingdom-night.jpg) |
 
+You can [download these builds](examples/README.md) and open them in AIBuilder or paste them into your world.
+
 ## Why not build in Minecraft itself?
 
 Most Minecraft AI tools control a player or send commands to a running game. AIBuilder leaves the game out until the build is done.
@@ -203,6 +205,7 @@ Builds stay on your computer, apart from what your AI client sends to its model.
 | `crates/app` | MCP tools and the viewer |
 | `prompts` | The instructions, building guide and ready-made parts agents get |
 | [`extractor`](extractor/README.md) | The Java programs that read the game's data, and how to move to a new Minecraft version |
+| [`examples`](examples/README.md) | The builds shown above, as `.schem` files |
 | `tools` | Scripts for making releases and updating data |
 | `tests` | An end-to-end test that uses the server as an AI app would |
 
