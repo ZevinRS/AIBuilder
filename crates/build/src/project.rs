@@ -52,6 +52,55 @@ pub struct Project {
     pub path: PathBuf,
 }
 
+/// Text of any length. The file format holds at most 65535 bytes in one string, and longer ones damage
+/// everything after them, so those are saved as a list of parts.
+struct Long(String);
+
+/// Fits in any encoding, which takes six bytes for a character at most.
+const PART: usize = 10_000;
+
+impl Serialize for Long {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if self.0.len() <= PART {
+            return to.serialize_str(&self.0);
+        }
+        let chars: Vec<char> = self.0.chars().collect();
+        to.collect_seq(chars.chunks(PART).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>())
+    }
+}
+
+impl<'de> Deserialize<'de> for Long {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Long, D::Error> {
+        struct Read;
+        impl<'de> serde::de::Visitor<'de> for Read {
+            type Value = Long;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("text, or a list of its parts")
+            }
+            fn visit_str<E>(self, s: &str) -> Result<Long, E> {
+                Ok(Long(s.into()))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut parts: A) -> Result<Long, A::Error> {
+                let mut all = String::new();
+                while let Some(p) = parts.next_element::<String>()? {
+                    all += &p;
+                }
+                Ok(Long(all))
+            }
+        }
+        from.deserialize_any(Read)
+    }
+}
+
+/// Something as JSON text.
+fn json(v: &impl Serialize) -> Result<Long> {
+    Ok(Long(serde_json::to_string(v)?))
+}
+
+fn from_json<T: serde::de::DeserializeOwned>(s: Option<Long>) -> Result<Option<T>> {
+    s.map(|s| serde_json::from_str(&s.0)).transpose().context("damaged project file")
+}
+
 #[derive(Serialize, Deserialize)]
 struct File {
     format: i32,
@@ -60,7 +109,7 @@ struct File {
     sections: Vec<FileSection>,
     /// Each as JSON.
     #[serde(default)]
-    heads: HashMap<String, String>,
+    heads: HashMap<String, Long>,
     #[serde(default)]
     survival: bool,
     #[serde(default)]
@@ -76,20 +125,20 @@ struct File {
     pieces: Vec<String>,
     /// The blueprint as JSON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    plan: Option<String>,
+    plan: Option<Long>,
     /// Models as JSON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    models: Option<String>,
+    models: Option<Long>,
     /// The map as JSON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    map: Option<String>,
+    map: Option<Long>,
     #[serde(default)]
-    functions: BTreeMap<String, String>,
+    functions: BTreeMap<String, Long>,
     #[serde(default)]
     locks: BTreeMap<String, i32>,
     /// As JSON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    intended: Option<String>,
+    intended: Option<Long>,
     /// Names, the first being the one used everywhere else. Left out where all is plains.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     biomes: Vec<String>,
@@ -200,13 +249,16 @@ impl Project {
         let biomes = if self.world.has_biomes() { self.world.biome_names().to_vec() } else { vec![] };
         let cells: Vec<i32> = self.world.biome_cells().flat_map(|((x, z), c)| [x, z].into_iter().chain((0..4).map(|i| i32::from_le_bytes(std::array::from_fn(|j| c[i * 4 + j])))).collect::<Vec<_>>()).collect();
         let biome_cells = (!cells.is_empty()).then(|| IntArray::new(cells));
-        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.iter().map(|(k, h)| Ok((k.clone(), serde_json::to_string(h)?))).collect::<Result<_>>()?, survival: self.limits.survival, target: self.limits.version.clone(), no_entities: self.limits.no_entities, displays: self.limits.displays, stable: self.limits.stable, pieces: self.world.piece_names().skip(1).map(String::from).collect(), plan: self.plan.as_ref().map(serde_json::to_string).transpose()?, models: (!self.models.is_empty()).then(|| serde_json::to_string(&self.models)).transpose()?, map: self.map.as_ref().map(serde_json::to_string).transpose()?, functions: self.functions.clone(), locks: self.locks.clone(), intended: (!self.intended.is_empty()).then(|| serde_json::to_string(&self.intended)).transpose()?, palette, biomes, biome_cells };
+        let file = File { format: 1, minecraft: reg.version.clone(), sections, heads: self.heads.iter().map(|(k, h)| Ok((k.clone(), json(h)?))).collect::<Result<_>>()?, survival: self.limits.survival, target: self.limits.version.clone(), no_entities: self.limits.no_entities, displays: self.limits.displays, stable: self.limits.stable, pieces: self.world.piece_names().skip(1).map(String::from).collect(), plan: self.plan.as_ref().map(json).transpose()?, models: (!self.models.is_empty()).then(|| json(&self.models)).transpose()?, map: self.map.as_ref().map(json).transpose()?, functions: self.functions.iter().map(|(k, v)| (k.clone(), Long(v.clone()))).collect(), locks: self.locks.clone(), intended: (!self.intended.is_empty()).then(|| json(&self.intended)).transpose()?, palette, biomes, biome_cells };
         std::fs::create_dir_all(self.path.parent().context("bad project path")?)?;
         // Write beside the old file and swap, so a crash never leaves a half-written project.
         let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
         // In one piece, since the encoder touches the disk on every small write.
         let mut out = GzEncoder::new(Vec::new(), Compression::fast());
-        out.write_all(&fastnbt::to_bytes(&file)?)?;
+        let bytes = fastnbt::to_bytes(&file)?;
+        // Never put something unreadable in the place of a good file.
+        fastnbt::from_bytes::<serde::de::IgnoredAny>(&bytes).context("this project could not be saved in a readable form, so the file on disk was left as it was")?;
+        out.write_all(&bytes)?;
         std::fs::write(&tmp, out.finish()?)?;
         replace(&tmp, &self.path).with_context(|| format!("saving {}", self.path.display()))
     }
@@ -268,13 +320,13 @@ impl Project {
         for (b, at) in of {
             p.world.set_biome_at(file.biomes.get(b as usize).context("damaged project file")?, at);
         }
-        p.plan = file.plan.map(|s| serde_json::from_str(&s)).transpose().context("damaged project file")?;
-        p.models = file.models.map(|s| serde_json::from_str(&s)).transpose().context("damaged project file")?.unwrap_or_default();
-        p.heads = file.heads.into_iter().map(|(k, v)| Ok((k, serde_json::from_str(&v)?))).collect::<Result<_>>().context("damaged project file")?;
-        p.map = file.map.map(|s| serde_json::from_str(&s)).transpose().context("damaged project file")?;
-        p.functions = file.functions;
+        p.plan = from_json(file.plan)?;
+        p.models = from_json(file.models)?.unwrap_or_default();
+        p.heads = file.heads.into_iter().map(|(k, v)| Ok((k, serde_json::from_str(&v.0)?))).collect::<Result<_>>().context("damaged project file")?;
+        p.map = from_json(file.map)?;
+        p.functions = file.functions.into_iter().map(|(k, v)| (k, v.0)).collect();
         p.locks = file.locks;
-        p.intended = file.intended.as_deref().map(serde_json::from_str).transpose()?.unwrap_or_default();
+        p.intended = from_json(file.intended)?.unwrap_or_default();
         p.limits = Limits { survival: file.survival, version: file.target, no_entities: file.no_entities, displays: file.displays, stable: file.stable };
         Ok(p)
     }

@@ -688,3 +688,25 @@ fn sails_have_no_gaps_and_hulls_stay_dry() {
     assert!(exec("mast{x=0,y=0,z=0,yards={{4,5}}}").err().unwrap().to_string().contains("no room for a sail"));
     assert!(exec("sail{corners={{0,9,0},{0,0,0}},wind={1,0}}").err().unwrap().to_string().contains("3 or 4 corners"));
 }
+
+/// Large models, plans and functions are longer than one string in the file can be.
+#[test]
+fn long_texts_survive_saving() {
+    let Some(reg) = REG.clone() else { return };
+    let dir = std::env::temp_dir().join(format!("aib-long-{}", std::process::id()));
+    let mut p = aib_build::Project::new(&dir, "long").unwrap();
+    for (name, n) in [("short", 5), ("edge", 9_999), ("long", 65_536), ("longer", 200_001)] {
+        p.functions.insert(name.into(), "-- \u{e9}\u{1f600}x\"".chars().cycle().take(n).collect());
+    }
+    p.intended = (0..4000).map(|i| aib_build::project::Intended { what: "a lantern touching nothing".into(), at: [i, 0, 0], why: "meant".into() }).collect();
+    p.world.set(aib_core::IVec3::ZERO, reg.parse_state("stone").unwrap());
+    p.save(&reg).unwrap();
+    let q = aib_build::Project::open(&reg, &dir, "long").unwrap();
+    assert!(q.functions == p.functions && q.intended == p.intended);
+    assert_eq!(reg.format_state(q.world.get(aib_core::IVec3::ZERO)), "minecraft:stone");
+    // Text no string can hold is refused, and the good file stays.
+    p.locks.insert("x".repeat(70_000), 1);
+    assert!(p.save(&reg).is_err());
+    assert!(aib_build::Project::open(&reg, &dir, "long").is_ok());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

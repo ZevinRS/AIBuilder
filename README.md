@@ -2,17 +2,16 @@
 
 **Let AI agents design and build in Minecraft blocks, without running Minecraft.**
 
-![A walled city under siege](docs/images/besieged-city.jpg)
+![A kingdom of copper roofs below a white palace](docs/images/kingdom.jpg)
 
 AIBuilder is an [MCP](https://modelcontextprotocol.io) server with its own Minecraft renderer. You describe a build, and your AI plans it, builds it with scripts, looks at pictures of the result and fixes what looks wrong. You can watch and walk around in the viewer, then export the build to your world.
 
 It works with Claude, Codex, Gemini, Copilot, Cursor and any other AI app that runs local MCP servers. The builds on this page were made by Claude Opus 5.6 and rendered by AIBuilder. Results depend on the model, so expect simpler builds from less capable ones.
 
-| | |
+| ![A pirate town around a hidden harbour](docs/images/pirate-bay.jpg) | ![A PvP map built as a model of the solar system](docs/images/orrery.jpg) |
 |---|---|
-| ![Pirate bay](docs/images/pirate-bay.jpg) | ![Hades dungeon](docs/images/hades-dungeon.jpg) |
-| ![Cliff fishing village](docs/images/fishing-village.jpg) | ![Castle arena](docs/images/castle-arena.jpg) |
-| ![Tavern](docs/images/tavern.jpg) | ![The same tavern at night](docs/images/tavern-night.jpg) |
+| ![A neon city along a canal at night](docs/images/neon-city.jpg) | ![A village of beekeepers in a giant tree](docs/images/world-tree.jpg) |
+| ![A tavern with a giant moth on its tower](docs/images/tavern.jpg) | ![The kingdom at night](docs/images/kingdom-night.jpg) |
 
 ## Why not build in Minecraft itself?
 
@@ -27,14 +26,16 @@ Most Minecraft AI tools control a player or send commands to a running game. AIB
 
 ### Resource usage
 
-| | Memory | Processor and graphics |
+| | AIBuilder | Minecraft: Java Edition |
 |---|---|---|
-| AIBuilder, waiting | 75 MB | None |
-| AIBuilder, while an agent works on a large build | 0.7 to 1.6 GB | Short bursts for scripts and pictures |
-| The viewer, with a 250 block wide build open | 600 MB, and 180 MB on the graphics card | None until something moves or changes |
-| Minecraft: Java Edition | [8 GB minimum, 16 GB recommended](https://www.minecraft.net/en-us/article/minecraft-java-edition-system-requirements) for the whole computer | Constant while the game is open |
+| Memory while waiting | 75 MB | The whole game stays loaded |
+| Memory while an agent builds | 0.7 to 1.6 GB on large builds | A computer with [8 GB at least, 16 GB recommended](https://www.minecraft.net/en-us/article/minecraft-java-edition-system-requirements) |
+| Memory to look at a build | 600 MB for the viewer, with a build 250 blocks wide | Same as above |
+| Graphics memory | 180 MB for the viewer | A card with 2 GB at least, 6 GB recommended |
+| Processor and graphics use | Short bursts for scripts and pictures, and none while nothing changes | Constant while the game is open |
+| Also has to run | Nothing | A world or server for the agent to build in |
 
-Building in the game also needs a server or a world that stays loaded, on top of the game itself. The AIBuilder figures were measured on Windows with an i7-9700K. The program and its game data take about 100 MB of disk space.
+The AIBuilder figures were measured on Windows with an i7-9700K. The program and its game data take about 100 MB of disk space.
 
 ![Every floor from above, with the ceiling off, from standing height and looking up](docs/images/checks.jpg)
 *What the AI sees when it checks the inside of the tavern.*
@@ -146,6 +147,10 @@ Large projects turn out best one part at a time. Ask for the layout first, then 
 Display entities are blocks and items that Minecraft can show at any size, angle and position. They allow detail that normal blocks can't, such as a mug on a table, a tilted sign or a thin chandelier. They are **off unless you ask for them**, because hundreds of them can slow a server down:
 
 > Build a cozy tavern. Use display entities for the small details.
+
+| ![A giant luna moth made of display entities](docs/images/moth.jpg) | ![A loom and hanging silks in the loft](docs/images/silk-loft.jpg) |
+|---|---|
+| The moth is 524 display entities. | The loom, the silks and the tilted rafters are too. |
 
 Players walk through display entities, so solid ones get invisible collision: barriers where they line up with the block grid, and hidden shulkers where they don't. When you paste a `.schem` with WorldEdit or FAWE, use `//paste -e` to include entities.
 
