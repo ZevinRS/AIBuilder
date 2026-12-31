@@ -154,6 +154,8 @@ Display entities are blocks and items that Minecraft can show at any size, angle
 |---|---|
 | The moth is 524 display entities. | The loom, the silks and the tilted rafters are too. |
 
+*Both work in vanilla Minecraft with no texture pack.*
+
 Players walk through display entities, so solid ones get invisible collision: barriers where they line up with the block grid, and hidden shulkers where they don't. When you paste a `.schem` with WorldEdit or FAWE, use `//paste -e` to include entities.
 
 Paintings, item frames, armor stands and other ordinary entities are on by default. Say "no entities" to build with blocks alone.
