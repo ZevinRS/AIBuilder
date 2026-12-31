@@ -6,7 +6,7 @@
 
 AIBuilder is an [MCP](https://modelcontextprotocol.io) server with its own Minecraft renderer. You describe a build, and your AI plans it, builds it with scripts, looks at pictures of the result and fixes what looks wrong. You can watch and walk around in the viewer, then export the build to your world.
 
-It works with Claude, Codex, Gemini, Copilot, Cursor and any other AI app that runs local MCP servers. The builds on this page were made by Claude and rendered by AIBuilder.
+It works with Claude, Codex, Gemini, Copilot, Cursor and any other AI app that runs local MCP servers. The builds on this page were made by Claude Opus 5.6 and rendered by AIBuilder. Results depend on the model, so expect simpler builds from less capable ones.
 
 | | |
 |---|---|
