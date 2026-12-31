@@ -208,6 +208,7 @@ pub fn landmarks(reg: &Registry, world: &World, before: Option<&World>) -> Vec<(
     };
     let land: Vec<bool> = (0..reg.states.len() as u16).map(StateId).map(|s| aib_build::cuts::terrain(reg.block(s).short())).collect();
     let mut soil: FxHashMap<u8, usize> = FxHashMap::default();
+    let mut columns: FxHashMap<u8, FxHashSet<(i32, i32)>> = FxHashMap::default();
     let mut spans: FxHashMap<u8, (IVec3, IVec3, usize, usize)> = FxHashMap::default();
     for (k, sec) in world.sections() {
         if sec.only_piece().is_some_and(|p| p == 0 || !touched.contains(&p)) {
@@ -220,16 +221,23 @@ pub fn landmarks(reg: &Registry, world: &World, before: Option<&World>) -> Vec<(
             }
             *soil.entry(id).or_default() += usize::from(land[sec.get(i).0 as usize]);
             let p = k * 16 + local_pos(i);
+            columns.entry(id).or_default().insert((p.x, p.z));
             let s = spans.entry(id).or_insert((p, p, 0, 0));
             *s = (s.0.min(p), s.1.max(p), s.2 + 1, s.3 + usize::from(before.is_none_or(|b| b.get(p) != sec.get(i))));
         }
     }
+    // Roads, scattered trees and rows of posts reach far but cover little, so there is no front to look at.
+    let sparse = |id: &u8, size: IVec3, n: usize| {
+        let c = columns.get(id).map_or(0, |c| c.len());
+        let share = c as f32 / (size.x * size.z) as f32;
+        size.x.max(size.z) > 24 && (share < 0.12 || share < 0.35 && n < c * 4)
+    };
     let mut out: Vec<_> = spans
         .into_iter()
         .filter(|(id, (lo, hi, n, new))| {
             let size = *hi - *lo + 1;
             let across = size.x.max(size.z);
-            *n >= 300 && *new >= 150 && size.y >= 6 && ((7..=90).contains(&across) || across <= 200 && soil[id] * 10 < *n * 6)
+            !sparse(id, size, *n) && *n >= 300 && *new >= 150 && size.y >= 6 && ((7..=90).contains(&across) || across <= 200 && soil[id] * 10 < *n * 6)
         })
         .map(|(id, (lo, hi, _, new))| (id, names[id as usize].clone(), (lo, hi), new))
         .collect();
@@ -414,7 +422,7 @@ pub fn seen_from(reg: &Registry, world: &World, map: Option<&aib_build::map::Map
     for (p, y) in spots {
         let (x, z) = (p.x.round() as i32, p.y.round() as i32);
         let near = y.unwrap_or(area.0.y);
-        let Some(feet) = (0..70).flat_map(|d| [near + d, near - d]).find(|y| { let q = IVec3::new(x, *y, z); solid(q - IVec3::Y) && !solid(q) && !solid(q + IVec3::Y) && !wet(q) }) else { continue };
+        let Some(feet) = (0..if y.is_some() { 8 } else { 30 }).flat_map(|d| [near + d, near - d]).find(|y| { let q = IVec3::new(x, *y, z); solid(q - IVec3::Y) && !solid(q) && !solid(q + IVec3::Y) && !wet(q) }) else { continue };
         let eye = Vec3::new(x as f32 + 0.5, feet as f32 + 1.62, z as f32 + 0.5);
         let clear = seen
             .iter()
@@ -424,7 +432,7 @@ pub fn seen_from(reg: &Registry, world: &World, map: Option<&aib_build::map::Map
                 (1..(way.length() * 2.0) as i32).map(|n| eye + step * n as f32).take_while(|q| q.cmplt(lo).any() || q.cmpgt(hi).any()).all(|q| !solid(q.floor().as_ivec3()))
             })
             .count();
-        let score = clear as f32 / 4.0 - ((off(p) + 2.0) / (ideal + 2.0)).ln().abs();
+        let score = clear as f32 / 4.0 - ((off(p) + 2.0) / (ideal + 2.0)).ln().abs() - (feet - near).abs() as f32 * 0.05;
         if best.is_none_or(|b| score > b.0) {
             best = Some((score, eye, clear > 0));
         }

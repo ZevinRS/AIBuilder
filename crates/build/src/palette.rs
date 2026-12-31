@@ -116,15 +116,26 @@ fn wild(b: &aib_core::registry::Block) -> bool {
 pub struct Mask(Vec<u64>);
 
 impl Mask {
-    /// `air`, `solid`, block names, `#stairs` for a kind of block, `red_wool*` for a pattern, and `!` in front to exclude.
+    /// `air`, `solid`, block names, `#stairs` for a kind of block, `red_wool*` for a pattern, and `!` in front
+    /// to exclude. A leading `!` covers the whole list; after names without one, it takes away from them.
     pub fn parse(reg: &Registry, text: &str) -> Result<Mask> {
+        let all = split_list(text);
+        if !text.trim().starts_with('!') && all.iter().any(|n| n.starts_with('!')) {
+            let (out, keep): (Vec<&str>, Vec<&str>) = all.into_iter().partition(|n| n.starts_with('!'));
+            let mut m = Mask::parse(reg, &keep.join(","))?;
+            for n in out {
+                let not = Mask::parse(reg, n)?;
+                m.0.iter_mut().zip(&not.0).for_each(|(a, b)| *a &= b);
+            }
+            return Ok(m);
+        }
         let mut m = Mask(vec![0; reg.states.len().div_ceil(64)]);
         let (exclude, text) = match text.trim().strip_prefix('!') {
             Some(t) => (true, t),
             None => (false, text),
         };
         for name in split_list(text) {
-            match name {
+            match name.strip_prefix('!').unwrap_or(name) {
                 "air" => (0..reg.states.len()).filter(|&i| reg.states[i].air).for_each(|i| m.add(i)),
                 "solid" => (0..reg.states.len()).filter(|&i| reg.states[i].full_cube).for_each(|i| m.add(i)),
                 // Flowers and other small plants too, or they are left behind in holes in floors.

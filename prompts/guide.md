@@ -3,13 +3,13 @@
 Coordinates: +x east, +y up, +z south. Boxes include both corners. Blocks are written like `oak_stairs[facing=east,half=top]`; the namespace and default properties can be left out. Fences, walls, panes and stair corners join up on their own.
 
 ## Placing
-- `set(x,y,z, block, [data])`, `get(x,y,z)` returns the block as text
+- `set(x,y,z, block, [data])`, `get(x,y,z)` returns the block as text without its default states, or with all of them as `get(x,y,z,true)`
 - `fill(x1,y1,z1, x2,y2,z2, block, [opts])`
 - `walls(...)` the four sides, `hollow(...)` all six sides (same arguments as fill)
 - `replace(x1,y1,z1, x2,y2,z2, from, to)` keeps direction when swapping like for like
 - `line({x,y,z}, {x,y,z}, block, [radius], [opts])`
 - `place(shape, block, [opts])`
-- opts: `{only="air"}` limits which blocks may change. Accepts `air`, `solid`, `replaceable` (air, water, grass, flowers and other small plants), names, `#stairs` for a kind, `red_wool*` for a pattern, and a leading `!` to exclude. `replace` takes the same. A plain name matches that block alone, not its stairs and slabs.
+- opts: `{only="air"}` limits which blocks may change. Accepts `air`, `solid`, `replaceable` (air, water, grass, flowers and other small plants), names, `#stairs` for a kind, `red_wool*` for a pattern, and a leading `!` to exclude all that is listed. `"solid, !oak_planks"` takes some away from what is allowed. `replace` takes the same. A plain name matches that block alone, not its stairs and slabs.
 - `ground(x,z,[{from=y, only="sand"}])` returns the y and name of the highest solid block, looking past plants, trees and water, or nil. Anything resting there goes at y+1. It counts roofs and floors too, so pass `from` to start below them. Measure at each corner of something wide, and set it on the lowest.
 
 ## Shapes
@@ -89,7 +89,7 @@ Where a step works: `x,z,r` with `rz` and `turn` for an oval, `x1,z1,x2,z2` for 
 - `build{top="grass_block", soil="dirt", rock="stone", shore="sand", depth=3, above={{90,"snow_block"}}, plants, density=0.25, overhang=0, beach=3, steep=1.4, snow, bottom}` `snow=true`, or a height to start from, lays snow in thin layers that smooth out the slopes. `overhang` makes cliffs bulge and undercut by that many blocks; 2 to 3 looks natural. `steep` is the slope where rock shows. Where shallow water meets deeper water, such as a moat joining a river, the bed is sloped to join them; `bed_steps=true` keeps the steps
 
 Scenery, all of which stops at anything built:
-- `rock{x,y,z,r | height, block, cap="grass_block", lean, toward, rough, layers, seed}` a boulder, or a standing stone when `height` is over twice `r`. Give neighbours the same `toward`.
+- `rock{x,y,z,r | height, block, cap="grass_block", lean, toward, rough, layers, seed}` a boulder, or a standing stone when `height` is over twice `r`. Give neighbours the same `toward` ("north" to "west", or degrees clockwise from north).
 - `column{x,y,z,height | r=1.5, block="quartz_block", trim, broken=false, seed}` a classical column with base and capital; the base is one block wider than `r` on each side. `chain{from={x,y,z},to={x,y,z} | sag, size=8, block}` a hanging chain; `size` is the length of a link, and below 7 the holes close up.
 - `arch{from={x,y,z},to={x,y,z},height | r=2.5, sweep, block}` and `cave{points={{x,y,z,[r]},...} | r=3, floor}` for tunnels
 - `cavern{x,z,rx,rz,y,height | rough=5, block, spikes=0.012, spike, floor=function(x,z) return y end, cover=6, seed}` hollows out a huge hall in the rock that is there: `y` is the usual floor, `spikes` the share of the roof that has stalactites, `cover` the rock always left under the surface. `floor` shapes the ground around roads and sites; return nil to leave a spot natural. It returns two functions, `local low, high = cavern{...}`, for the floor and roof at any x, z. Build it before anything inside it.
@@ -167,7 +167,7 @@ Name the parts of a build the user may want without the rest. They can hide piec
 - `piece(name, function() ... end)` everything placed inside belongs to that piece. `piece(name)` alone lasts for the rest of the script. Each script starts in `main`.
 - `to_piece(x1,y1,z1,x2,y2,z2,name,[{only="grass_block,dirt"}])` moves what is already built.
 
-- `move_piece(name, dx,dy,dz)` moves a whole piece with its entities, and `clear_piece(name)` takes it away to build it again. Both leave a hole where the piece was set into the ground.
+- `move_piece(name, dx,dy,dz)` moves a whole piece with its entities, and `clear_piece(name)` takes it away to build it again (nothing happens if it is not there yet). Both leave a hole where the piece was set into the ground.
 - `lock(name, [{above=3}])` keeps a finished piece as it is: later scripts cannot change it, or place anything within `above` blocks over it, and are told if they tried. Lock what must stay clear, such as gates, markings and paths, before adding scenery. `unlock(name)` lifts it.
 
 `settle_water()` lets the water into holes left in a sea, river or pool, after digging or moving something there. Blocks placed in or under water fill with it as in the game, so stairs and slabs leave no air pockets. Write `waterlogged=false` on one that should stay dry.
@@ -218,7 +218,7 @@ Anything with more than a handful of displays, such as a sun lounger, a boat, a 
 - `group({x,y,z, rotate, scale, mirror="x", name="arm"}, function() ... end)` moves, turns or mirrors everything inside, so a raised arm or a second side is made once. Groups can hold groups.
 - `beam{from={x,y,z}, to={x,y,z}, size=2, block}` a bar between two points, for legs, ropes and struts. `tube{points={{x,y,z,[thickness]}, ...}, block}` follows a curve, for tails, necks and handles. `ring{x,y,z, r, size={thickness,depth}, axis="z", parts=16, blocks={"red_concrete","white_concrete"}}` a hoop.
 - `collision(x,y,z,w,h,d)` inside a model is one solid box in pixels. Give furniture one or two, and small things none.
-- `place_model("lounger", x, y, z, {rotate=90, scale=1})` in a build script. Block centres are at half numbers, so `place_model("lounger", 4.5, 1, 7.5)` stands in the middle of a block, on top of the ground at y=0.
+- `place_model("lounger", x, y, z, {rotate=90, scale=1})` in a build script. Block centres are at half numbers, so `place_model("lounger", 4.5, 1, 7.5)` stands in the middle of a block, on top of the ground at y=0. `rotate=90` turns its front from south to east, 180 to north and 270 to west, which is the opposite way to `at`.
 
 A part shows the whole block texture squeezed into its size, so use plain ones: concrete, wool, terracotta, stripped wood, smooth stone. Break large shapes up with a second tone, bevel edges with thin turned parts, and overlap joints slightly so nothing gapes. Shared surfaces are kept from flickering for you. Look closely with `focus` before calling a model done. Afterwards check each copy where it stands: every leg on the ground, nothing through a wall.
 

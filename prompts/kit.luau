@@ -16,7 +16,12 @@ local function options(name, given, known)
 	end
 	local out = {}
 	for key, default in known do
-		if given[key] ~= nil then
+		if given[key] == true and default == "" then
+			-- "Yes, with the usual settings" for something that is worked out when left out.
+		elseif given[key] ~= nil then
+			if type(default) == "number" and type(given[key]) == "boolean" then
+				fail(name .. " " .. key .. " is a number, such as " .. default)
+			end
 			out[key] = given[key]
 		elseif default == REQUIRED then
 			fail(name .. " needs " .. key)
@@ -77,6 +82,16 @@ end
 
 -- A material is a name, a list of names, or names with weights. Returns a function giving the family at a block.
 local function material(m)
+	if type(m) == "string" and string.find(m, ",") then
+		-- Weights as in block mixes: "3 stone, 1 andesite" or "60% stone, 40% andesite".
+		local list = {}
+		for part in string.gmatch(m, "[^,]+") do
+			local weight, name = string.match(part, "^%s*([%d%.]+)%%?%s+(%S+)%s*$")
+			name = name or string.match(part, "^%s*(%S+)%s*$") or fail("cannot read \"" .. part .. "\" in a list of materials")
+			list[name] = (list[name] or 0) + (tonumber(weight) or 1)
+		end
+		m = list
+	end
 	if type(m) == "string" then
 		local f = family(m)
 		return function()
@@ -1547,7 +1562,8 @@ function rock(t)
 	local seed = o.seed or floor(rand(o.x, o.y, o.z, 4) * 100000)
 	local r, H = o.r, o.height or o.r * 1.3
 	local rough = o.rough or min(max(r * 0.22, 0.5), 3)
-	local way = o.toward and math.rad(o.toward) or rand(1, 2, 3, seed) * 2 * pi
+	local toward = o.toward and (HEADINGS[o.toward] or tonumber(o.toward) or fail("rock toward is north, east, south, west, or degrees clockwise from north"))
+	local way = toward and math.rad(toward) or rand(1, 2, 3, seed) * 2 * pi
 	local dx, dz = sin(way), -cos(way)
 	local squash, turn = 0.7 + 0.3 * rand(2, 2, 3, seed), rand(3, 2, 3, seed) * 180
 	local body

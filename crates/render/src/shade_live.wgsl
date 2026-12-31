@@ -1,3 +1,6 @@
+/// Set while lighting glass, honey or water, which must not be tinted a second time by its own shadow.
+var<private> see_through: bool;
+
 // The window's version of shader mode: soft light is worked out once per block corner and kept, so
 // drawing a frame only adds sun, shine and haze. Nothing here is random, so nothing is grainy.
 fn rnd() -> f32 { return 0.5; }
@@ -95,7 +98,7 @@ fn sun_at(pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         lit += textureSampleCompareLevel(sun_depth, shade_samp, q.xy * vec2<f32>(0.5, -0.5) + 0.5, min(q.z, 1.0) - 1e-5);
     }
     if (lit <= 0.0) { return vec3<f32>(0.0); }
-    let tint = textureSampleLevel(sun_tint, samp, p.xy * vec2<f32>(0.5, -0.5) + 0.5, 0.0).rgb;
+    let tint = select(textureSampleLevel(sun_tint, samp, p.xy * vec2<f32>(0.5, -0.5) + 0.5, 0.0).rgb, vec3<f32>(1.0), see_through);
     return look.sun_color.rgb * slope * linear(tint) * lit / 12.0;
 }
 
@@ -178,6 +181,7 @@ fn shade(v: Live, blended: bool) -> vec4<f32> {
     // Corners buried in blocks hold nothing, so the others speak for them.
     let around = select(look.zenith.rgb * 0.2, sum.rgb / max(sum.w, 1e-3), sum.w > 1e-3);
     let color = linear(c.rgb * v.color.rgb);
+    see_through = blended;
     var out = color * (around + sun_at(pos, n));
 
     let facing = clamp(-dot(n, view), 0.0, 1.0);

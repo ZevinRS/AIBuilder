@@ -88,7 +88,7 @@ fn film(c_in: vec3<f32>, start: f32) -> vec3<f32> {
     let d = 1.0 - start;
     let now = 1.0 - d * d / (peak + d - start);
     c *= now / peak;
-    return mix(c, vec3<f32>(now), 1.0 - 1.0 / (0.15 * (peak - now) + 1.0));
+    return mix(c, vec3<f32>(now), 1.0 - 1.0 / (0.02 * (peak - now) + 1.0));
 }
 
 @fragment

@@ -1067,13 +1067,14 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         let c = c.borrow();
         Ok(c.reg.parse_state(&name).is_ok_and(|s| c.limits.against(&c.reg, s).is_none()))
     });
-    def!(g, "get", c, move |_, (x, y, z): (f64, f64, f64)| {
+    def!(g, "get", c, move |_, (x, y, z, full): (f64, f64, f64, Option<bool>)| {
         let c = c.borrow();
         let s = c.world.get(c.to_world(IVec3::new(whole(x), whole(y), whole(z))));
         // Undo the current turn, so the answer is in the script's own directions.
         let t = c.frame().turn;
         let back = Turn { mirror: t.mirror, quarters: if t.mirror { t.quarters } else { (4 - t.quarters) % 4 } };
-        Ok(c.reg.format_short(back.state(&c.reg, s)))
+        let s = back.state(&c.reg, s);
+        Ok(if full == Some(true) { c.reg.format_state(s) } else { c.reg.format_short(s) })
     });
     type Six = (f64, f64, f64, f64, f64, f64, Value, Option<Table>);
     def!(g, "fill", c, move |_, (a, b, d, e, f, h, block, o): Six| {
@@ -1340,7 +1341,11 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
         }
         Ok(blocks.len())
     };
-    def!(g, "clear_piece", c, move |_, name: String| shift(&mut c.borrow_mut(), &name, None));
+    def!(g, "clear_piece", c, move |_, name: String| {
+        // Often the first line of a script that may run again, so there may be nothing yet.
+        let mut c = c.borrow_mut();
+        if c.world.find_piece(&name).is_none() { Ok(0) } else { shift(&mut c, &name, None) }
+    });
     def!(g, "move_piece", c, move |_, (name, x, y, z): (String, f64, f64, f64)| shift(&mut c.borrow_mut(), &name, Some(IVec3::new(whole(x), whole(y), whole(z)))));
     def!(g, "lock", c, move |_, (name, o): (String, Option<Table>)| {
         let above = o.map(|o| o.get::<Option<i32>>("above")).transpose()?.flatten().unwrap_or(0).clamp(0, 64);
@@ -1578,7 +1583,12 @@ fn api(lua: &Lua, ctx: &Shared) -> mlua::Result<()> {
     g.set("perlin", lua.create_function(|_, (x, y, z, seed, octaves): (f32, f32, Option<f32>, Option<u32>, Option<u32>)| Ok(perlin(Vec3::new(x, y, z.unwrap_or(0.0)), seed.unwrap_or(0), octaves.unwrap_or(3))))?)?;
     g.set("voronoi", lua.create_function(|_, (x, y, z, seed): At| Ok(voronoi(Vec3::new(x, y, z.unwrap_or(0.0)), seed.unwrap_or(0))))?)?;
     g.set("noise", lua.create_function(|_, (x, y, z, seed): (f32, f32, Option<f32>, Option<u32>)| Ok(noise(Vec3::new(x, y, z.unwrap_or(0.0)), seed.unwrap_or(0))))?)?;
-    g.set("rand", lua.create_function(|_, (x, y, z, seed): (f64, f64, f64, Option<u32>)| Ok(hash(IVec3::new(whole(x), whole(y), whole(z)), seed.unwrap_or(0))))?)?;
+    g.set("rand", lua.create_function(|_, (x, y, z, seed): (Option<f64>, Option<f64>, Option<f64>, Option<u32>)| {
+        let (Some(x), Some(y), Some(z)) = (x, y, z) else {
+            return Err(mlua::Error::runtime("rand(x, y, z, [seed]) gives a repeatable 0 to 1 for a position. For a random number in a range, use math.random(1, 5)"));
+        };
+        Ok(hash(IVec3::new(whole(x), whole(y), whole(z)), seed.unwrap_or(0)))
+    })?)?;
 
     let s = lua.create_table()?;
     let shape = |s: Shape| Ok(LuaShape(Arc::new(s)));

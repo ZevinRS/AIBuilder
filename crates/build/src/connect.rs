@@ -204,9 +204,19 @@ fn sides(reg: &Registry, w: &World, p: IVec3, s: StateId, k: Kind) -> StateId {
         false
     } else {
         let sits = ["TorchBlock", "SignBlock", "AbstractBannerBlock", "BasePressurePlateBlock"].iter().any(|c| ab.is(c)) || ab.short() == "tripwire";
-        sits || covers(7..9, 7..9)
+        sits || covers(7..9, 7..9) || stands(reg, above)
     };
     reg.with(out, "up", if post { "true" } else { "false" }).unwrap_or(out)
+}
+
+/// Whether a small block, such as a lantern, pot, head or chain, stands on the middle of what is below it.
+fn stands(reg: &Registry, s: StateId) -> bool {
+    let b = reg.block(s);
+    let is = |k: &str, v: &str| reg.get(s, k) == Some(v);
+    let aside = is("hanging", "true") || is("type", "top") || is("open", "true") || is("half", "top") || is("axis", "x") || is("axis", "z") || b.short().contains("wall_") || ["DoorBlock", "LadderBlock"].iter().any(|c| b.is(c));
+    // Small enough not to count as solid, though players still bump into them.
+    let small = ["FlowerPotBlock", "SkullBlock", "PlayerHeadBlock", "CandleBlock", "EndRodBlock", "AzaleaBlock", "SeaPickleBlock", "DirtPathBlock"].iter().any(|c| b.is(c)) && !["north", "south", "east", "west"].iter().any(|d| is("facing", d));
+    (reg.info(s).blocks_motion || small) && !aside
 }
 
 fn gate(reg: &Registry, w: &World, p: IVec3, s: StateId) -> StateId {

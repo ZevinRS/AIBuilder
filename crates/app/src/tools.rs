@@ -126,8 +126,10 @@ struct Intended {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct RenderArgs {
-    /// Up to 6 of: iso, southwest, northeast, northwest, north, south, east, west (each seen from that side), top, bottom, "orbit:yaw,pitch", "eye:x,y,z>x,y,z" (standing at a point, looking at another). Defaults to iso and northwest.
+    /// Up to 6 of: iso, southwest, northeast, northwest, north, south, east, west (each seen from that side), top, bottom, "orbit:yaw,pitch" or "orbit:yaw,pitch,zoom" (zoom 2 shows things twice as large), "eye:x,y,z>x,y,z" (standing at a point, looking at another). Defaults to iso and northwest.
     views: Option<Vec<String>>,
+    /// Names of pieces to fill the picture with. What stands around them is still shown, unlike with region.
+    focus: Option<Vec<String>>,
     /// Picture every floor inside the build instead of the views: a plan from straight above cut at head height, an angled view with the ceiling off, from standing height, and looking up at the ceiling. Also lists openings in floors. Combine with region to pick out one part of a large build.
     inside: Option<bool>,
     /// Close views all over the build instead of the views, nine to a page. The first three on each page are the plainest walls and roofs, which need work most; the rest are the most detailed spots, where flaws hide. Give the page number, from 1. Go through the pages in the final review.
@@ -667,12 +669,12 @@ impl Server {
                 p.save(&reg)?;
                 saved = format!("Saved functions: {}\n", functions(p));
                 if a.script.trim().is_empty() {
-                    return text(saved.trim_end());
+                    return text(format!("{}\nNo script was run, so the build is unchanged. Send a script that calls them, or again=true to run the last one with them.", saved.trim_end()));
                 }
             }
             if a.preview == Some(true) {
                 setup.locks.clear();
-                let o = aib_build::run(&reg, &Default::default(), &setup, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60)).context(format!("The script failed. {MEND}"))?;
+                let o = aib_build::run(&reg, &Default::default(), &setup, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60)).map_err(usage).context(format!("The script failed. {MEND}"))?;
                 let bad = p.limits.problems(&reg, &Default::default(), &o.world);
                 let Some((lo, hi)) = o.world.bounds() else { return text(format!("{saved}The script placed nothing.\n{}", o.output).trim_end()) };
                 let mut s = format!("{saved}Preview only, nothing was added to the project: {} blocks from {} to {} ({} ms).\n{}", o.placed, at(lo), at(hi), t.elapsed().as_millis(), o.output);
@@ -681,13 +683,13 @@ impl Server {
                 }
                 let views = a.render.filter(|v| !v.is_empty()).unwrap_or_else(|| ["orbit:0,8", "orbit:35,25", "orbit:90,8", "orbit:215,25"].map(String::from).to_vec());
                 let real = std::mem::replace(&mut p.world, o.world);
-                let shown = picture(app, RenderArgs { views: Some(views), inside: None, tour: None, fronts: None, paths: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None });
+                let shown = picture(app, RenderArgs { views: Some(views), focus: None, inside: None, tour: None, fronts: None, paths: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None });
                 app.project()?.world = real;
                 let mut out = vec![ContentBlock::text(s)];
                 out.extend(shown?);
                 return Ok(out);
             }
-            let o = aib_build::run(&reg, &p.world, &setup, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60)).with_context(|| if saved.is_empty() { format!("The script failed, and nothing was placed. {MEND}") } else { format!("{saved}The script failed, and nothing was placed. {MEND}") })?;
+            let o = aib_build::run(&reg, &p.world, &setup, &a.script, a.connect.unwrap_or(true), Duration::from_secs(60)).map_err(usage).with_context(|| if saved.is_empty() { format!("The script failed, and nothing was placed. {MEND}") } else { format!("{saved}The script failed, and nothing was placed. {MEND}") })?;
             let before = p.world.clone();
             let bad = p.limits.problems(&reg, &before, &o.world);
             if !bad.is_empty() {
@@ -780,14 +782,16 @@ impl Server {
             let mut out = vec![ContentBlock::text(s)];
             let own = app.project_notes();
             out.extend(app.notes.changed(own.as_deref()).map(ContentBlock::text));
+            // Someone who chose the views is checking one thing, so the extras stay short.
+            let aimed = a.render.is_some();
             let views = a.render.unwrap_or_else(|| if changed { vec!["iso".into(), "northwest".into()] } else { vec![] });
             if !views.is_empty() {
                 // The blocks are already placed, so a failed picture must not look like a failed build.
-                match picture(app, RenderArgs { views: Some(views), inside: None, tour: None, fronts: None, paths: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
+                match picture(app, RenderArgs { views: Some(views), focus: None, inside: None, tour: None, fronts: None, paths: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
                     Ok(p) => out.extend(p),
                     Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
                 }
-                match interior(app, o.bounds, Some(&before)) {
+                match interior(app, o.bounds, Some(&before), if aimed || o.placed < 200 { 1 } else { 3 }) {
                     Ok(p) => out.extend(p),
                     Err(e) => out.push(ContentBlock::text(format!("No interior picture: {e:#}"))),
                 }
@@ -1021,7 +1025,7 @@ impl Server {
                 out.push(ContentBlock::text(format!("Outside this project's settings: {}", bad.join("; "))));
             }
             out.extend(status(app)?);
-            match picture(app, RenderArgs { views: None, inside: None, tour: None, fronts: None, paths: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
+            match picture(app, RenderArgs { views: None, focus: None, inside: None, tour: None, fronts: None, paths: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
                 Ok(p) => out.extend(p),
                 Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
             }
@@ -1092,7 +1096,7 @@ fn question(l: &[loose::Loose], hold: &str) -> String {
         s += &format!("\nThis edit leaves things that look like slips. Did you mean them?\n{}", loose::lines(&floats).join("\n"));
     }
     if !s.is_empty() {
-        s += "\nFix each one that is not a deliberate part of the design.";
+        s += "\nFix each one that is not a deliberate part of the design. Mark the ones that are with inspect and `intended`, and they are not brought up again.";
     }
     s
 }
@@ -1141,7 +1145,7 @@ fn status(app: &mut App) -> Reply {
 }
 
 /// Pictures of the floors inside, and any holes in them. With `before`, only floors that changed.
-fn interior(app: &mut App, area: Option<(IVec3, IVec3)>, before: Option<&aib_core::World>) -> Reply {
+fn interior(app: &mut App, area: Option<(IVec3, IVec3)>, before: Option<&aib_core::World>, most: usize) -> Reply {
     let world = app.project()?.world.clone();
     let (floors, mut openings) = inside::find(&app.assets.registry, &world, area);
     let mut floors = inside::storeys(floors);
@@ -1156,7 +1160,6 @@ fn interior(app: &mut App, area: Option<(IVec3, IVec3)>, before: Option<&aib_cor
     }
     let path = app.project()?.path.clone();
     let unplanned = before.is_some() && rooms && !floors.is_empty() && app.project()?.plan.is_none() && app.unplanned.insert(path);
-    let most = if before.is_some() { 3 } else { 4 };
     let mut left_out = vec![];
     if floors.len() > most {
         // Keep the largest, still lowest first.
@@ -1276,6 +1279,24 @@ fn png(img: image::RgbaImage) -> Result<ContentBlock> {
     Ok(ContentBlock::image(base64::prelude::BASE64_STANDARD.encode(png), "image/png"))
 }
 
+/// Adds how a function is called to an error about what was passed to it.
+fn usage(e: anyhow::Error) -> anyhow::Error {
+    let said = format!("{e:#}");
+    let Some(line) = said.split_once("That line: ").map(|l| l.1).filter(|_| said.contains("bad argument")) else { return e };
+    let guide = crate::prompts::guide();
+    let called: Vec<&str> = guide
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|c| c.split_once('(').is_some_and(|(n, _)| {
+            let at = line.find(&format!("{n}("));
+            !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && at.is_some_and(|i| !line[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+        }))
+        .take(4)
+        .collect();
+    if called.is_empty() { e } else { anyhow::anyhow!("{said}\nFrom the guide: {}", called.join("; ")) }
+}
+
 const MEND: &str = "Send only the fix, as edits=[{find, replace}] without a script, and it runs again";
 
 /// Works out which script to run and which functions to save from edits to earlier ones.
@@ -1345,7 +1366,9 @@ fn intend(app: &mut App, l: Vec<Intended>) -> Result<String> {
             bail!("say why the one at {:?} is deliberate", i.at);
         }
         let near = |p: &IVec3| p.distance_squared(i.at.into()) <= 4;
-        let Some(x) = found.iter().filter(|x| !x.breaks).find(|x| x.places.iter().any(near)) else {
+        // The closest finding, since several can lie side by side.
+        let far = |x: &loose::Loose| x.places.iter().filter(|p| near(p)).map(|p| p.distance_squared(i.at.into())).min();
+        let Some(x) = found.iter().filter(|x| !x.breaks && far(x).is_some()).min_by_key(|x| far(x)) else {
             bail!("nothing is listed at {:?} that can be marked. Use a position from inspect with loose=true", i.at);
         };
         let p = app.project()?;
@@ -1396,7 +1419,7 @@ fn picture(app: &mut App, mut a: RenderArgs) -> Reply {
 
 fn pictured(app: &mut App, a: RenderArgs) -> Reply {
     if a.inside == Some(true) {
-        let out = interior(app, a.region.map(corners), None)?;
+        let out = interior(app, a.region.map(corners), None, 4)?;
         return if out.is_empty() { text("No enclosed floors found. Use cut or an eye view to look inside.") } else { Ok(out) };
     }
     if let Some(page) = a.tour {
@@ -1511,8 +1534,35 @@ fn pictured(app: &mut App, a: RenderArgs) -> Reply {
         _ => 3,
     };
     let height = a.height.unwrap_or((width / columns * rows * 4 / 5).max(500)).clamp(200, 2000);
-    let img = view::render(app, &view::Options { views, hidden, region: a.region.map(corners), cut, width, height, labels: a.labels, look })?;
-    Ok(vec![png(img)?])
+    let focus = match a.focus.filter(|f| !f.is_empty()) {
+        Some(f) => {
+            let world = &app.project()?.world;
+            f.iter().map(|n| world.find_piece(n).with_context(|| format!("there is no piece \"{n}\". There are: {}", world.piece_names().skip(1).collect::<Vec<_>>().join(", ")))).collect::<Result<Vec<u8>>>()?
+        }
+        None => vec![],
+    };
+    // A camera inside a block sees only its inside, which looks like a broken picture.
+    let reg = app.assets.registry.clone();
+    let world = hidden.leave_out(&app.project()?.world);
+    let stuck: Vec<String> = views
+        .iter()
+        .filter_map(|v| {
+            let eye: Vec<f32> = v.trim().strip_prefix("eye:")?.split('>').next()?.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+            let [x, y, z] = eye[..] else { return None };
+            let p = glam::Vec3::new(x, y, z).floor().as_ivec3();
+            let s = world.get(p);
+            reg.info(s).full_cube.then(|| {
+                let up = (1..200).find(|d| !reg.info(world.get(p + IVec3::Y * *d)).full_cube);
+                format!("The camera at {x},{y},{z} is inside {}.{}", reg.block(s).short(), up.map_or(String::new(), |d| format!(" The space above it is free from y={}.", p.y + d)))
+            })
+        })
+        .collect();
+    let img = view::render(app, &view::Options { views, hidden, focus, region: a.region.map(corners), cut, width, height, labels: a.labels, look })?;
+    let mut out = vec![png(img)?];
+    if !stuck.is_empty() {
+        out.insert(0, ContentBlock::text(stuck.join("\n")));
+    }
+    Ok(out)
 }
 
 fn jpeg(bytes: Vec<u8>) -> ContentBlock {

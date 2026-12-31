@@ -21,6 +21,9 @@ fn rnd() -> f32 {
     return f32(pcg(seed + k * 7919u + u32(nth) * 104729u)) / 4294967296.0;
 }
 
+/// Set while lighting glass, honey or water, which must not be tinted a second time by its own shadow.
+var<private> see_through: bool;
+
 fn sunlight(pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let slope = dot(n, look.sun.xyz);
     if (slope <= 0.0 || look.sun_color.w <= 0.0) { return vec3<f32>(0.0); }
@@ -29,6 +32,7 @@ fn sunlight(pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let at = (p.xy * vec2<f32>(0.5, -0.5) + 0.5) * size;
     if (any(at < vec2<f32>(0.0)) || any(at >= size)) { return look.sun_color.rgb * slope; }
     if (textureLoad(sun_depth, vec2<i32>(at), 0) < p.z - 1e-5) { return vec3<f32>(0.0); }
+    if (see_through) { return look.sun_color.rgb * slope; }
     return look.sun_color.rgb * slope * linear(textureLoad(sun_tint, vec2<i32>(at), 0).rgb);
 }
 
@@ -169,7 +173,9 @@ fn light(@builtin(global_invocation_id) id: vec3<u32>) {
             if (dot(d, n) < 0.02) { d = normalize(d + n * (0.02 - dot(d, n))); }
             out = reflection(g.xyz, n, d, at);
         } else {
+            see_through = kind == 1u || kind == 2u;
             out = color * gather(g.xyz, n, 2, 1);
+            see_through = false;
         }
         if (c.a > 0.0) {
             out += shining(color, c.a);

@@ -579,7 +579,7 @@ fn pieces_move_and_clear_with_everything_in_them() {
     assert_eq!((e.len(), e[0].cell(), o.world.piece_at(IVec3::new(10, 2, 2))), (1, IVec3::new(12, 3, 3), "shop"));
     let o = exec(&format!("{base} clear_piece('shop')")).unwrap();
     assert_eq!((o.world.count(), o.world.entities().count()), (210, 0));
-    assert!(exec("clear_piece('nothing')").err().unwrap().contains("no piece"));
+    assert!(exec("move_piece('nothing',1,0,0)").err().unwrap().contains("no piece"));
 }
 
 #[test]
@@ -709,4 +709,33 @@ fn long_texts_survive_saving() {
     assert!(p.save(&reg).is_err());
     assert!(aib_build::Project::open(&reg, &dir, "long").is_ok());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Slips agents often make get a clear answer, or simply work.
+#[test]
+fn scripts_forgive_common_slips() {
+    need_data!();
+    let said = |code: &str| exec(code).unwrap().output.trim().to_string();
+    let fails = |code: &str| format!("{:#}", exec(code).err().unwrap());
+    assert!(fails("print(rand(1,5))").contains("math.random"));
+    assert_eq!(said("print(clear_piece('nothing yet'))"), "0");
+    assert_eq!(said("set(0,0,0,'sunflower[half=lower]') print(get(0,0,0,true))"), "minecraft:sunflower[half=lower]");
+    // Allowed names with some taken away, and the leading form that turns the whole list around.
+    let ground = "fill(0,0,0,9,0,9,'stone') fill(0,1,0,1,1,1,'poppy') fill(2,1,0,3,1,1,'short_grass') ";
+    assert_eq!(said(&format!("{ground} print(fill(0,0,0,9,1,1,'dirt',{{only='solid, replaceable, !poppy'}}))")), "36");
+    assert_eq!(said(&format!("{ground} print(fill(0,0,0,9,1,1,'dirt',{{only='!stone, poppy'}}))")), "16");
+    // Materials take the same mixes as blocks do.
+    assert!(exec("spire{x=0,y=0,z=0,r=4,block='60% stone_bricks, 40% cobblestone'}").unwrap().world.count() > 100);
+    assert!(exec("hull{x=0,y=5,z=0,length=20,transom=true}").is_ok());
+    assert!(fails("rock{x=0,y=0,z=0,r=true}").contains("is a number"));
+}
+
+/// As in the game, a small block standing on a run of walls raises the post under it.
+#[test]
+fn walls_reach_up_to_what_stands_on_them() {
+    need_data!();
+    let o = exec("fill(0,0,0,0,0,8,'stone') fill(0,1,0,0,1,8,'cobblestone_wall') set(0,2,2,'lantern') set(0,2,4,'flower_pot') set(0,2,6,'oak_trapdoor[half=top]') set(0,4,1,'stone') set(0,3,1,'lantern[hanging=true]')").unwrap();
+    let up = |z: i32| at(&o, 0, 1, z).contains("up=false");
+    assert!(!up(2) && !up(4), "a post is missing");
+    assert!(up(3) && up(6), "a post is in the way");
 }

@@ -201,7 +201,49 @@ pub fn clusters(places: &[IVec3]) -> Vec<Vec<IVec3>> {
     out.into_iter().map(|c| c.2).collect()
 }
 
+/// The same mistake against many different blocks is one mistake, so it gets one line.
+fn merged(l: &[Loose]) -> Vec<Loose> {
+    let mut out: Vec<(String, Loose, Vec<(String, usize)>)> = vec![];
+    for x in l {
+        // "iron_bars with a stray side joined to stone", "prop of 9 displays, mostly wool, touching nothing"
+        let (key, own) = match (x.what.split_once(" joined to "), x.what.split_once(", mostly ")) {
+            (Some((a, b)), _) if b != "nothing" => (a.to_string(), b.to_string()),
+            (_, Some((_, b))) if x.what.starts_with("prop of ") => match b.split_once(", ") {
+                Some((own, rest)) => {
+                    let rest = if rest.starts_with("running into ") { "running into blocks" } else { rest };
+                    (format!("props {rest}"), format!("mostly {own}"))
+                }
+                None => (x.what.clone(), String::new()),
+            },
+            _ => (x.what.clone(), String::new()),
+        };
+        match out.iter_mut().find(|o| o.0 == key && o.1.breaks == x.breaks) {
+            Some(o) => {
+                o.1.places.extend(&x.places);
+                match o.2.iter_mut().find(|k| k.0 == own) {
+                    Some(k) => k.1 += x.places.len(),
+                    None => o.2.push((own, x.places.len())),
+                }
+            }
+            None => out.push((key, x.clone(), vec![(own, x.places.len())])),
+        }
+    }
+    out.into_iter()
+        .map(|(key, mut l, mut own)| {
+            if own.len() > 1 {
+                own.sort_by_key(|k| std::cmp::Reverse(k.1));
+                let more = own.len().saturating_sub(5);
+                let own: Vec<String> = own.into_iter().take(5).map(|k| format!("{} {}", k.1, k.0)).collect();
+                let link = if key.starts_with("props ") { "" } else { "joined to " };
+                l.what = format!("{key} ({link}{}{})", own.join(", "), if more > 0 { format!(" and {more} other kinds") } else { String::new() });
+            }
+            l
+        })
+        .collect()
+}
+
 pub fn lines(l: &[Loose]) -> Vec<String> {
+    let l = &merged(l)[..];
     let most = 25;
     let mut out: Vec<String> = l
         .iter()
@@ -217,7 +259,8 @@ pub fn lines(l: &[Loose]) -> Vec<String> {
         })
         .collect();
     if l.len() > most {
-        out.push(format!("- and {} other kinds", l.len() - most));
+        let rest: Vec<String> = l[most..].iter().map(|l| format!("{} ({} at {}, {}, {})", l.what, l.places.len(), l.places[0].x, l.places[0].y, l.places[0].z)).collect();
+        out.push(format!("- also {}", rest.join("; ")));
     }
     out
 }
@@ -225,6 +268,15 @@ pub fn lines(l: &[Loose]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_mistake_gets_one_line() {
+        let l = |what: &str, n: i32| Loose { what: what.into(), breaks: false, places: (0..n).map(|x| IVec3::new(x * 30, 0, 0)).collect() };
+        let said = lines(&[l("iron_bars with a stray side joined to stone", 2), l("iron_bars with a stray side joined to dirt", 1), l("prop of 3 displays, mostly wool, touching nothing", 1), l("prop of 9 displays, mostly stone, touching nothing", 1), l("lantern touching nothing", 1)]);
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(said[0].starts_with("- iron_bars with a stray side (joined to 2 stone, 1 dirt): 3, at"), "{said:?}");
+        assert!(said[1].starts_with("- props touching nothing (1 mostly wool, 1 mostly stone): 2"), "{said:?}");
+    }
 
     #[test]
     fn finds_what_would_break_or_float() {

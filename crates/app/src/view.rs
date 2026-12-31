@@ -57,6 +57,8 @@ pub struct Options {
     pub views: Vec<String>,
     /// Pieces to leave out, by number.
     pub hidden: Hidden,
+    /// Pieces to frame, by number. The rest is still shown.
+    pub focus: Vec<u8>,
     pub region: Option<(IVec3, IVec3)>,
     pub cut: Option<(char, bool, i32)>,
     pub width: u32,
@@ -143,8 +145,17 @@ pub fn camera(view: &str, points: &[Vec3], aspect: f32) -> Result<Camera> {
         "top" => orbit(0.0, 90.0, true),
         "bottom" => orbit(0.0, -90.0, true),
         "orbit" => {
-            let [yaw, pitch] = numbers(args)?;
-            orbit(yaw, pitch, false)
+            // A third number comes closer: 2 shows things twice as large.
+            let (yaw, pitch, zoom) = match args.split(',').count() {
+                3 => numbers::<3>(args).map(|[y, p, z]| (y, p, z))?,
+                _ => numbers::<2>(args).map(|[y, p]| (y, p, 1.0))?,
+            };
+            if !(0.2..=20.0).contains(&zoom) {
+                bail!("the zoom in orbit:yaw,pitch,zoom goes from 0.2 to 20");
+            }
+            let mut c = Camera::fit(points, yaw, pitch, false, aspect);
+            c.eye = c.target + (c.eye - c.target) / zoom;
+            Ok(c)
         }
         "eye" => {
             let (from, to) = args.split_once('>').context("use eye:x,y,z>x,y,z")?;
@@ -155,7 +166,7 @@ pub fn camera(view: &str, points: &[Vec3], aspect: f32) -> Result<Camera> {
             }
             Ok(Camera { eye, target, up: glam::Vec3::Y, projection: aib_render::camera::Projection::Perspective { fov: 70.0 } })
         }
-        o => bail!("unknown view \"{o}\"; use iso, southwest, northeast, northwest, north, south, east, west, top, bottom, orbit:yaw,pitch or eye:x,y,z>x,y,z"),
+        o => bail!("unknown view \"{o}\"; use iso, southwest, northeast, northwest, north, south, east, west, top, bottom, orbit:yaw,pitch, orbit:yaw,pitch,zoom or eye:x,y,z>x,y,z"),
     }
 }
 
@@ -191,7 +202,13 @@ pub fn render(app: &mut App, o: &Options) -> Result<RgbaImage> {
     app.shots.clear();
     let ruled = |v: &str| o.labels.unwrap_or(o.look.is_none() && !v.trim_start().starts_with("eye"));
     let mut points = outline(&shown);
-    if o.views.iter().any(|v| ruled(v)) {
+    if !o.focus.is_empty() {
+        points = outline(&shown.without(|p| !o.focus.contains(&p)));
+        if points.is_empty() {
+            bail!("there is nothing in the pieces to focus on");
+        }
+    }
+    if o.focus.is_empty() && o.views.iter().any(|v| ruled(v)) {
         // Leave room for the rulers around the base.
         let (l, u) = (lo.as_vec3(), hi.as_vec3() + 1.0);
         points.extend([Vec3::new(l.x, l.y, l.z), Vec3::new(u.x, l.y, l.z), Vec3::new(l.x, l.y, u.z), Vec3::new(u.x, l.y, u.z)]);
@@ -239,7 +256,7 @@ pub fn interior(app: &mut App, floors: &[crate::inside::Floor]) -> Result<RgbaIm
             let labels = Some(region.is_some());
             // Ceilings are the darkest part of a room, so they are always shown fully lit.
             app.fullbright = bright || x == w * 3;
-            let img = render(app, &Options { views: vec![view], hidden: Hidden::default(), region, cut: None, width: w, height: h, labels, look: None });
+            let img = render(app, &Options { views: vec![view], hidden: Hidden::default(), focus: vec![], region, cut: None, width: w, height: h, labels, look: None });
             app.fullbright = bright;
             let img = img?;
             image::imageops::replace(&mut out, &img, x as i64, y as i64);
@@ -554,6 +571,14 @@ impl Font {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orbit_takes_a_zoom() {
+        let box_ = [Vec3::ZERO, Vec3::splat(10.0)];
+        let far = |v: &str| { let c = camera(v, &box_, 1.5).unwrap(); c.eye.distance(c.target) };
+        assert!((far("orbit:30,20") / far("orbit:30,20,2") - 2.0).abs() < 0.01);
+        assert!(camera("orbit:30,20,0", &box_, 1.5).is_err());
+    }
 
     #[test]
     fn neighbours_share_an_outline() {

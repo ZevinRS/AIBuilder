@@ -334,7 +334,21 @@ pub fn access(reg: &Registry, models: &aib_assets::BlockModels, world: &World) -
         let n = world.piece_at(c - IVec3::Y);
         format!("({}, {}, {}){}", c.x, c.y, c.z, if n == aib_core::world::MAIN { String::new() } else { format!(" in \"{n}\"") })
     };
-    let list = |l: &[&Floor]| { let more = if l.len() > 12 { format!(", and {} more", l.len() - 12) } else { String::new() }; l.iter().take(12).map(|f| place(f)).collect::<Vec<_>>().join(", ") + &more };
+    // By piece, since a long row of houses usually shares one mistake.
+    let list = |l: &[&Floor]| {
+        let mut by: Vec<(&str, Vec<&Floor>)> = vec![];
+        for f in l {
+            let n = world.piece_at(f.cells[f.cells.len() / 2] - IVec3::Y);
+            match by.iter_mut().find(|b| b.0 == n) {
+                Some(b) => b.1.push(f),
+                None => by.push((n, vec![f])),
+            }
+        }
+        by.sort_by_key(|b| std::cmp::Reverse(b.1.len()));
+        let more = if by.len() > 12 { format!("; and others in {} more pieces", by.len() - 12) } else { String::new() };
+        let some = |b: &(&str, Vec<&Floor>)| if b.1.len() > 3 { format!("{} such as {}", b.1.len(), place(b.1[0])) } else { b.1.iter().map(|f| place(f)).collect::<Vec<_>>().join(", ") };
+        by.iter().take(12).map(some).collect::<Vec<_>>().join("; ") + &more
+    };
     let mut out = vec![];
     let all = w.reached();
     let mut shut: Vec<&Floor> = rooms.iter().filter(|f| !w.enters(f, &all)).collect();
