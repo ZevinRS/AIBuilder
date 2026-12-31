@@ -1,3 +1,5 @@
 /target
 /projects
 *.log
+.mcp.json
+__pycache__/

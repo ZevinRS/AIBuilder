@@ -1,7 +1,8 @@
-//! AIBuilder: a Minecraft building app that Claude drives over MCP.
+//! AIBuilder: a Minecraft building app that AI agents drive over MCP.
 mod blueprint;
 mod catalog;
 mod checks;
+mod connect;
 mod files;
 mod heads;
 mod inside;
@@ -36,9 +37,10 @@ fn main() -> Result<()> {
             let version = args.get(1).map_or(aib_assets::setup::DEFAULT_VERSION, String::as_str);
             eprintln!("Preparing Minecraft {version}. This takes about a minute.");
             let paths = aib_assets::setup::run(version)?;
-            eprintln!("Ready. Game data is in {}", paths.cache.display());
-            Ok(())
+            eprintln!("Ready. Game data is in {}\n", paths.cache.display());
+            connect::run(&[])
         }
-        Some(o) => bail!("unknown command \"{o}\"; use `aibuilder view`, `aibuilder setup` or `aibuilder serve`"),
+        Some("connect") => connect::run(&args[1..]),
+        Some(o) => bail!("unknown command \"{o}\"; use `aibuilder view`, `aibuilder setup`, `aibuilder connect` or `aibuilder serve`"),
     }
 }

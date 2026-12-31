@@ -1,4 +1,4 @@
-//! The wording and ready-made parts Claude is given. They are read from the `prompts` folder when the program sits inside
+//! The wording and ready-made parts agents are given. They are read from the `prompts` folder when the program sits inside
 //! the repository, so they can be tuned without rebuilding; elsewhere the built-in copy is used.
 use std::path::Path;
 

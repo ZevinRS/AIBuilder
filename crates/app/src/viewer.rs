@@ -1,5 +1,5 @@
 //! The viewer window. It runs as its own program and watches the save files, so it works beside
-//! any number of Claude sessions, or none.
+//! any number of agents, or none.
 use crate::files;
 use crate::state::{App, data_dir, raycast};
 use crate::view::{SKY, clip, outline};
@@ -442,7 +442,7 @@ impl Viewer {
             self.follow = false;
             self.open(name);
         }
-        ui.checkbox(&mut self.follow, "Follow Claude").on_hover_text("Switch to whichever project changed last");
+        ui.checkbox(&mut self.follow, "Follow agent").on_hover_text("Switch to whichever project changed last");
         if let Some((lo, hi)) = self.scene.as_ref().and_then(|s| s.bounds) {
             let size = hi - lo + 1;
             if self.asked.model.is_none() {
@@ -636,7 +636,7 @@ impl Viewer {
                 if scene.pieces.len() > 1 {
                     ui.weak(format!("Piece: {}", scene.shown.piece_at(p)));
                 }
-                if ui.button("Copy for Claude").clicked() {
+                if ui.button("Copy for chat").clicked() {
                     ui.ctx().copy_text(format!("In \"{}\": {text}", scene.name));
                 }
             }

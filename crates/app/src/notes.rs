@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 pub struct Notes {
     dir: PathBuf,
-    /// What Claude has already been shown, so only changes are repeated.
+    /// What the agent has already been shown, so only changes are repeated.
     shown: String,
 }
 

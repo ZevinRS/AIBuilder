@@ -124,7 +124,7 @@ pub fn how(path: &Path, format: Format, e: &Exported, breaking: usize) -> String
         s += &format!("\nThen run this once, close enough for the build to be loaded, or its solid displays have no collision:\n{}", e.commands.join("\n"));
     }
     if breaking > 0 {
-        s += &format!("\n{breaking} blocks will break when they update. Ask Claude to fix them, or turn off block updates before pasting{}.", if format != Format::Litematic { " with //perf neighbors off" } else { "" });
+        s += &format!("\n{breaking} blocks will break when they update. Ask your AI to fix them, or turn off block updates before pasting{}.", if format != Format::Litematic { " with //perf neighbors off" } else { "" });
     }
     if !e.lost.is_empty() {
         s += &format!("\nLeft out: {}.", e.lost.join("; "));
