@@ -26,7 +26,7 @@ struct Out {
     @location(1) color: vec4<f32>,
     @location(2) light: vec2<f32>,
     @location(3) @interpolate(flat) page: u32,
-    @location(4) @interpolate(flat) slot: vec4<f32>,
+    @location(4) @interpolate(flat) slot: vec3<f32>,
 }
 
 @vertex

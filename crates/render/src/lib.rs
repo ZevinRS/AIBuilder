@@ -1,14 +1,12 @@
 //! Renders worlds the way the game does.
 pub mod biome;
 pub mod camera;
-pub mod effects;
 pub mod entities;
 mod fluid;
 pub mod gpu;
 pub mod light;
 mod live;
 pub mod mesh;
-pub mod movers;
 pub mod shade;
 pub mod special;
 mod text;

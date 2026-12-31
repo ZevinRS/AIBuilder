@@ -9,9 +9,9 @@ fn shining(color: vec3<f32>, level: f32) -> vec3<f32> {
 fn face_texel(uv: vec2<f32>, flags: u32, level: f32) -> vec4<f32> {
     let page = look.extra.x;
     let slot = slot_of(uv, flags, page);
-    let inset = min(vec2<f32>(0.5 * exp2(ceil(level))), (slot.zw - slot.xy) * 0.5);
+    let inset = min(0.5 * exp2(ceil(level)), slot.z * 0.5);
     let t = select(uv * page, floor(uv * page) + 0.5, level <= 0.0);
-    return textureSampleLevel(MIRROR_PAGES, MIRROR_SAMP, clamp(t, slot.xy + inset, slot.zw - inset) / page, flags & 0xffu, level);
+    return textureSampleLevel(MIRROR_PAGES, MIRROR_SAMP, clamp(t, slot.xy + inset, slot.xy + slot.z - inset) / page, flags & 0xffu, level);
 }
 
 /// `rough` blurs what is further from the surface. `away` is how far the ray had already come from the eye, for choosing how much detail to read.
