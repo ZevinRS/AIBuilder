@@ -24,7 +24,10 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
-/** Test tool: has the game bake every block state, for comparison with our own baker. */
+/**
+ * Test tool: has the game bake every block state, for comparison with our own baker.
+ * See extractor/README.md.
+ */
 public class GameQuads {
     static class FakeSprite extends TextureAtlasSprite {
         FakeSprite(SpriteContents c) { super(TextureAtlas.LOCATION_BLOCKS, c, c.width(), c.height(), 0, 0, 0); }

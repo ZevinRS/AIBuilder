@@ -151,20 +151,26 @@ Builds stay on your computer, apart from what your AI client sends to its model.
 | `crates/build` | Scripts, terrain, plans, checks, import and export |
 | `crates/app` | MCP tools and the viewer |
 | `prompts` | The instructions, building guide and ready-made parts agents get |
-| `extractor` | The Java program used by setup |
+| [`extractor`](extractor/README.md) | The Java programs that read the game's data, and how to move to a new Minecraft version |
+| `tools` | Scripts for making releases and updating data |
+| `tests` | An end-to-end test that uses the server as an AI app would |
 
 ### Building from source
 
-Install [Rust](https://rustup.rs) and the Visual Studio C++ build tools, then:
+Install [Rust](https://rustup.rs), the Visual Studio C++ build tools and JDK 25, then:
 
 ```
+git clone https://github.com/ZevinRS/AIBuilder
+cd AIBuilder
 cargo build --release -p aibuilder
 target\release\aibuilder.exe setup
 cargo test --workspace
 python tests/mcp_smoke.py target/release/aibuilder.exe target/smoke
 ```
 
-`python tools/package.py` makes the release zip.
+The tests use the game data, so run the setup first. `python tools/package.py` makes the release zip.
+
+The files in `prompts` are read each time a chat starts, so you can change the guide and the ready-made parts without building again.
 
 ## License
 

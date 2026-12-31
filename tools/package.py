@@ -58,7 +58,8 @@ def licenses():
     for text, names in sorted(texts.items(), key=lambda t: t[1][0].lower()):
         out.append("=" * 80 + "\n" + "\n".join(sorted(set(names))) + "\n" + "-" * 80 + "\n" + text + "\n")
     if missing:
-        out.append("=" * 80 + "\nThese ship no license file. Their stated licenses are in brackets.\n" + "\n".join(sorted(missing)) + "\n")
+        mit = (ROOT / "LICENSE").read_text(encoding="utf-8").split("\n\n", 2)[2]
+        out.append("=" * 80 + "\nThese ship no license file. Their stated licenses are in brackets. Where MIT is offered it is used, with the text\nbelow. The Apache License 2.0 is printed in full further up.\n" + "\n".join(sorted(missing)) + "\n" + "-" * 80 + "\nMIT License. Copyright (c) the authors of each project above.\n\n" + mit)
     return "\n".join(out)
 
 

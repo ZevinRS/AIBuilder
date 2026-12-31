@@ -1,5 +1,9 @@
+# Build output
 /target
-/projects
-*.log
-.mcp.json
 __pycache__/
+*.log
+
+# Local settings and builds
+.mcp.json
+.claude/
+/projects

@@ -876,36 +876,4 @@ mod tests {
         (1..5).for_each(|y| put(&mut foot, 11, y, 5, "stone"));
         assert_eq!(loose(&foot), [("stairs that cannot be stepped onto at the foot".to_string(), vec![IVec3::new(3, 2, 3)])]);
     }
-
-    /// Lists flights of stairs in a saved project: AIB_FLIGHTS="folder|project".
-    #[test]
-    #[ignore]
-    fn flights() {
-        let v = std::env::var("AIB_FLIGHTS").unwrap();
-        let (dir, name) = v.split_once('|').unwrap();
-        let assets = aib_assets::Assets::load(aib_assets::setup::DEFAULT_VERSION).unwrap();
-        let reg = &assets.registry;
-        let w = aib_build::Project::open(reg, std::path::Path::new(dir), name).unwrap().world;
-        let up = |p: IVec3| {
-            let s = w.get(p);
-            (reg.block(s).is("StairBlock") && reg.get(s, "half") == Some("bottom")).then(|| Dir::from_name(reg.get(s, "facing").unwrap()).unwrap())
-        };
-        let (lo, hi) = w.bounds().unwrap();
-        for p in iter_box(lo, hi) {
-            let Some(f) = up(p) else { continue };
-            if up(p - f.offset() - IVec3::Y) == Some(f) || reg.block(w.get(p)).short().contains("copper") {
-                continue;
-            }
-            let (mut q, mut n) = (p, 1);
-            while up(q + f.offset() + IVec3::Y) == Some(f) {
-                q += f.offset() + IVec3::Y;
-                n += 1;
-            }
-            if n >= 4 {
-                let ahead: Vec<&str> = (0..4).map(|y| reg.block(w.get(q + f.offset() + IVec3::Y * y)).short()).collect();
-                let over: Vec<&str> = (1..4).map(|y| reg.block(w.get(q + IVec3::Y * y)).short()).collect();
-                println!("{n} {} {p} to {q} facing {}: ahead {ahead:?} over {over:?}", reg.block(w.get(p)).short(), f.name());
-            }
-        }
-    }
 }
