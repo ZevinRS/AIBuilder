@@ -3,20 +3,30 @@
 use std::path::Path;
 
 pub fn instructions() -> String {
-    load("instructions.md", include_str!("../../../prompts/instructions.md"))
+    load("instructions.md")
 }
 
 pub fn guide() -> String {
-    load("guide.md", include_str!("../../../prompts/guide.md"))
+    load("guide.md")
 }
 
 /// Ready-made parts for build scripts.
 pub fn kit() -> String {
-    load("kit.luau", include_str!("../../../prompts/kit.luau"))
+    load("kit.luau")
 }
 
-fn load(name: &str, built_in: &str) -> String {
-    std::env::current_exe().ok().and_then(|exe| find(&exe, name)).unwrap_or_else(|| built_in.trim().to_string())
+/// The copy this version came with.
+pub fn built_in(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "instructions.md" => include_str!("../../../prompts/instructions.md"),
+        "guide.md" => include_str!("../../../prompts/guide.md"),
+        "kit.luau" => include_str!("../../../prompts/kit.luau"),
+        _ => return None,
+    })
+}
+
+fn load(name: &str) -> String {
+    std::env::current_exe().ok().and_then(|exe| find(&exe, name)).unwrap_or_else(|| built_in(name).unwrap_or_default().trim().to_string())
 }
 
 /// The named file from the nearest `prompts` folder above the program, unless it is empty or unreadable.

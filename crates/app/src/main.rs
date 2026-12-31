@@ -17,6 +17,7 @@ mod references;
 mod routes;
 mod state;
 mod tools;
+mod update;
 mod view;
 mod viewer;
 mod walk;

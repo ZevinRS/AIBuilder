@@ -23,6 +23,18 @@ Most Minecraft AI tools control a player or send commands to a running game. AIB
 - **Mistakes get pointed out.** AIBuilder looks for floating blocks, holes in floors, stairs that lead nowhere, blocked doorways, posts that stop short and blocks that would break when they update. It outlines them in close-up pictures.
 - **Trying things is safe.** There is undo, and named checkpoints, with no world to damage.
 - **Nothing has to be running.** You don't need a server, a mod or an open game. Several agents can work on different builds at the same time.
+- **It is light.** See below.
+
+### Resource usage
+
+| | Memory | Processor and graphics |
+|---|---|---|
+| AIBuilder, waiting | 75 MB | None |
+| AIBuilder, while an agent works on a large build | 0.7 to 1.6 GB | Short bursts for scripts and pictures |
+| The viewer, with a 250 block wide build open | 600 MB, and 180 MB on the graphics card | None until something moves or changes |
+| Minecraft: Java Edition | [8 GB minimum, 16 GB recommended](https://www.minecraft.net/en-us/article/minecraft-java-edition-system-requirements) for the whole computer | Constant while the game is open |
+
+Building in the game also needs a server or a world that stays loaded, on top of the game itself. The AIBuilder figures were measured on Windows with an i7-9700K. The program and its game data take about 100 MB of disk space.
 
 ![Every floor from above, with the ceiling off, from standing height and looking up](docs/images/checks.jpg)
 *What the AI sees when it checks the inside of the tavern.*
@@ -113,15 +125,49 @@ Start a new chat in your AI app and ask for something:
 Your AI knows which tools to use. These help:
 
 - **Say what matters to you:** size, style, mood, materials, and what the build is for.
-- **Send reference pictures.** Ask it to add the good ones to the library, and later builds can learn from them too.
+- **Send reference pictures.** Drop pictures of builds or real places you like into the chat and say what you like about them. See [Reference pictures](#reference-pictures) for keeping them.
 - **State lasting preferences.** "Always use waxed copper" is saved as a style note.
 - **Point at problems.** Select a block in the viewer, press "Copy for chat" and paste it into the chat.
+
+### Building in pieces
+
+A build can be split into named pieces, such as `house`, `garden`, `bridge` and `island`. You can switch each one on or off in the viewer, leave it out of an export, or have it moved or rebuilt without touching the rest. Agents do this by themselves for the main parts, and the ground a build is displayed on is normally its own piece, `island`. Ask when you want something kept separate:
+
+> Make the market stalls their own piece so I can export the town without them.
+
+> Rebuild only the tower. Leave everything else as it is.
+
+Large projects turn out best one part at a time. Ask for the layout first, then one area per message, and look at each before going on. Parts worth using again can be saved to an asset pack, which every project can use:
+
+> Save this lamp post and the two house designs to a pack called "harbour town".
+
+### Display entities
+
+Display entities are blocks and items that Minecraft can show at any size, angle and position. They allow detail that normal blocks can't, such as a mug on a table, a tilted sign or a thin chandelier. They are **off unless you ask for them**, because hundreds of them can slow a server down:
+
+> Build a cozy tavern. Use display entities for the small details.
+
+Players walk through display entities, so solid ones get invisible collision: barriers where they line up with the block grid, and hidden shulkers where they don't. When you paste a `.schem` with WorldEdit or FAWE, use `//paste -e` to include entities.
+
+Paintings, item frames, armor stands and other ordinary entities are on by default. Say "no entities" to build with blocks alone.
+
+### Reference pictures
+
+AIBuilder keeps a library of pictures on your computer that agents search before they build. A picture you only paste into a chat helps that one build. A picture in the library helps every later build with a similar subject, in any chat. It starts empty, so fill it with builds in the styles you like:
+
+> Add these pictures to the reference library. I like the roof shapes in the first and the street details in the second.
+
+The agent stores each one with a name, tags and notes on what to learn from it. When you later ask for a harbour town, it finds the pictures tagged for harbours and towns and studies them first.
 
 ### The viewer
 
 ![The viewer](docs/images/viewer.jpg)
 
 Run `aibuilder.exe` or ask your AI to open it. It updates while the build changes. Orbit, fly (`V`) or walk around (`F`), cut away walls and floors, switch on shaders, hide pieces, and export. `F2` copies a 1920x1080 picture to the clipboard.
+
+### Updates
+
+When a new release is out, the viewer says so and can install it for you, or skip that version. Your projects and settings stay, and so do any changes you made to the files in `prompts`. Restart your AI apps afterwards so they use the new version too.
 
 ### Your files
 
@@ -131,7 +177,7 @@ The `prompts` folder next to the program holds the building guide and the ready-
 
 ### Privacy
 
-Builds stay on your computer, apart from what your AI client sends to its model. AIBuilder contacts Mojang for the game data and for player skins you ask for. A custom head is uploaded to [MineSkin](https://mineskin.org) only when you ask to publish it, because Minecraft can only show heads hosted by Mojang.
+Builds stay on your computer, apart from what your AI client sends to its model. AIBuilder contacts Mojang for the game data and for player skins you ask for. The viewer asks GitHub whether there is a new release when it opens. A custom head is uploaded to [MineSkin](https://mineskin.org) only when you ask to publish it, because Minecraft can only show heads hosted by Mojang.
 
 ## How it works
 

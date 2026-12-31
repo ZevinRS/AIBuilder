@@ -2,6 +2,7 @@
 //! any number of agents, or none.
 use crate::files;
 use crate::state::{App, data_dir, raycast};
+use crate::update;
 use crate::view::{SKY, clip, outline};
 use crate::walk::{Input, Shapes, Walker};
 use aib_build::export::Format;
@@ -238,7 +239,19 @@ fn work(gpu: Arc<Mutex<Renderer>>, dir: PathBuf, want: Receiver<Want>, news: Sen
     }
 }
 
+/// A newer release, and how far installing it has come.
+#[derive(Default)]
+struct Update {
+    looking: Option<Receiver<update::Release>>,
+    found: Option<update::Release>,
+    installing: Option<Receiver<Result<Vec<String>, String>>>,
+    /// Said once it is done or has failed.
+    note: String,
+    done: bool,
+}
+
 struct Viewer {
+    update: Update,
     gpu: Arc<Mutex<Renderer>>,
     want: Sender<Want>,
     news: Receiver<News>,
@@ -1149,11 +1162,98 @@ impl eframe::App for Viewer {
                 ui.painter().text(ui.max_rect().left_top() + Vec2::splat(8.0), egui::Align2::LEFT_TOP, e, egui::FontId::proportional(14.0), Color32::DARK_RED);
             }
         });
+        self.offer_update(ui.ctx());
         self.save_screenshot(ui.ctx());
     }
 }
 
 impl Viewer {
+    /// Shows that a new version is out, with buttons to install or skip it.
+    fn offer_update(&mut self, ctx: &egui::Context) {
+        let project = self.asked.project.clone();
+        let u = &mut self.update;
+        if let Some(r) = u.looking.as_ref().and_then(|l| l.try_recv().ok()) {
+            u.found = Some(r);
+        }
+        let Some(r) = u.found.clone() else { return };
+        let dir = update::folder();
+        if let Some(result) = u.installing.as_ref().and_then(|i| i.try_recv().ok()) {
+            u.installing = None;
+            match result {
+                Ok(kept) if kept.is_empty() => {
+                    let opened = dir.as_ref().map(|d| update::restart(d, project.as_deref()));
+                    if let Some(Ok(())) = opened {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    u.done = true;
+                    u.note = "Installed. Open AIBuilder again to use it.".into();
+                }
+                Ok(kept) => {
+                    u.done = true;
+                    u.note = format!("Installed. You have edited {}, so your version was kept. The new one is beside it in the prompts folder, with \"new-\" in front of its name.", kept.join(" and "));
+                }
+                Err(e) => u.note = format!("The update failed: {e}"),
+            }
+        }
+        let mut close = false;
+        egui::Window::new(format!("AIBuilder {} is available", r.version)).anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0]).collapsible(false).resizable(false).default_width(300.0).show(ctx, |ui| {
+            ui.set_max_width(300.0);
+            if u.installing.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Installing...");
+                });
+                return;
+            }
+            if !u.note.is_empty() {
+                ui.label(&u.note);
+            }
+            if u.done {
+                ui.horizontal(|ui| {
+                    if ui.button("Restart").clicked() {
+                        match dir.as_ref().map(|d| update::restart(d, project.as_deref())) {
+                            Some(Err(e)) => u.note = format!("Could not restart: {e}"),
+                            _ => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        }
+                    }
+                    close = ui.button("Later").clicked();
+                });
+                return;
+            }
+            if u.note.is_empty() {
+                ui.label(if dir.is_some() { "Restart your AI apps afterwards so they use it too." } else { "This copy was built from source. Pull and build again to update." });
+            }
+            ui.horizontal(|ui| {
+                let install = ui.add_enabled(dir.is_some(), egui::Button::new("Install")).clicked();
+                // Lets a test go through the whole update without a mouse.
+                #[cfg(debug_assertions)]
+                let install = install || u.note.is_empty() && std::env::var_os("AIBUILDER_UPDATE_NOW").is_some();
+                if let Some(d) = &dir && install {
+                    let (tell, heard) = channel();
+                    let (r, d, ctx) = (r.clone(), d.clone(), ctx.clone());
+                    std::thread::spawn(move || {
+                        _ = tell.send(update::install(&r, &d).map_err(|e| format!("{e:#}")));
+                        ctx.request_repaint();
+                    });
+                    u.installing = Some(heard);
+                }
+                if ui.button("What's new").clicked() && let Err(e) = crate::files::open(r.page.as_ref()) {
+                    u.note = format!("Could not open the page: {e}");
+                }
+                if ui.button("Skip this update").clicked() {
+                    match data_dir().and_then(|d| update::skip(&d, &r)) {
+                        Ok(()) => close = true,
+                        Err(e) => u.note = format!("Could not save that: {e}"),
+                    }
+                }
+                close |= ui.button("Later").clicked();
+            });
+        });
+        if close {
+            u.found = None;
+        }
+    }
+
     /// For checking the window itself: saves a picture of it, then one with the top half cut
     /// away and the middle of the view clicked. Then flies down and up, and closes.
     fn save_screenshot(&mut self, ctx: &egui::Context) {
@@ -1263,7 +1363,22 @@ pub fn run(project: Option<String>, screenshot: Option<PathBuf>) -> Result<()> {
             std::thread::spawn(move || work(shared, dir, wanted, news, ctx));
             let asked = Want { project, cuts: [None; 6], hidden: vec![], without: vec![], lit: false, model: None };
             want.send(asked.clone()).ok();
+            update::clean();
+            let look = screenshot.is_none() || cfg!(debug_assertions) && std::env::var_os("AIBUILDER_UPDATE_URL").is_some();
+            let looking = look.then(|| {
+                let (tell, heard) = channel();
+                let ctx = cc.egui_ctx.clone();
+                // Being offline is no reason to bother anyone.
+                std::thread::spawn(move || {
+                    if let Some(r) = data_dir().and_then(|d| update::check(&d)).ok().flatten() {
+                        _ = tell.send(r);
+                        ctx.request_repaint();
+                    }
+                });
+                heard
+            });
             Ok(Box::new(Viewer {
+                update: Update { looking, ..Default::default() },
                 gpu,
                 want,
                 news: heard,

@@ -17,26 +17,30 @@ pub fn pictures() -> Result<PathBuf> {
 }
 
 /// Shows a folder in Explorer, making it first if needed.
-#[cfg(windows)]
 pub fn open_folder(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    open(dir.as_os_str())
+}
+
+/// Opens a folder or web page with whatever program the user has for it.
+#[cfg(windows)]
+pub fn open(what: &std::ffi::OsStr) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "shell32")]
     unsafe extern "system" {
         fn ShellExecuteW(window: isize, verb: *const u16, file: *const u16, args: *const u16, dir: *const u16, show: i32) -> isize;
     }
-    std::fs::create_dir_all(dir)?;
-    let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let path: Vec<u16> = what.encode_wide().chain([0]).collect();
     // Starting explorer.exe as a child fails here: the viewer has dropped the console its handles came from.
     // SAFETY: the path ends with a zero and outlives the call; the other pointers may be null.
     let r = unsafe { ShellExecuteW(0, std::ptr::null(), path.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
-    anyhow::ensure!(r > 32, "Windows error {r} for {}", dir.display());
+    anyhow::ensure!(r > 32, "Windows error {r} for {}", what.display());
     Ok(())
 }
 
 #[cfg(not(windows))]
-pub fn open_folder(dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(dir)?;
-    std::process::Command::new("xdg-open").arg(dir).spawn()?;
+pub fn open(what: &std::ffi::OsStr) -> Result<()> {
+    std::process::Command::new("xdg-open").arg(what).spawn()?;
     Ok(())
 }
 
