@@ -20,6 +20,7 @@ pub mod plan;
 pub mod pockets;
 pub mod slots;
 pub mod project;
+pub mod save;
 pub mod script;
 pub mod shape;
 pub mod seams;

@@ -18,21 +18,21 @@ pub struct Imported {
     pub skipped: BTreeMap<String, usize>,
 }
 
-struct Reader<'a> {
-    reg: &'a Registry,
-    out: Imported,
-    version: i32,
+pub(crate) struct Reader<'a> {
+    pub reg: &'a Registry,
+    pub out: Imported,
+    pub version: i32,
 }
 
-fn map(v: Option<&Nbt>) -> Option<&Map> {
+pub(crate) fn map(v: Option<&Nbt>) -> Option<&Map> {
     if let Some(Nbt::Compound(m)) = v { Some(m) } else { None }
 }
 
-fn list(v: Option<&Nbt>) -> &[Nbt] {
+pub(crate) fn list(v: Option<&Nbt>) -> &[Nbt] {
     if let Some(Nbt::List(l)) = v { l } else { &[] }
 }
 
-fn int(m: &Map, k: &str) -> Option<i32> {
+pub(crate) fn int(m: &Map, k: &str) -> Option<i32> {
     m.get(k).and_then(number).map(|n| n as i32)
 }
 
@@ -59,12 +59,12 @@ fn cell(i: usize, size: IVec3) -> IVec3 {
 }
 
 impl Reader<'_> {
-    fn skip(&mut self, what: String, n: usize) {
+    pub fn skip(&mut self, what: String, n: usize) {
         *self.out.skipped.entry(what).or_insert(0) += n;
     }
 
     /// The closest current state, or `None` for a block that is not known.
-    fn state(&self, name: &str) -> Option<StateId> {
+    pub fn state(&self, name: &str) -> Option<StateId> {
         let (id, props) = split(name);
         let short = id.trim_start_matches("minecraft:");
         let level = props.iter().find(|p| p.0 == "level").map(|p| p.1);
@@ -89,13 +89,13 @@ impl Reader<'_> {
         Some(s)
     }
 
-    fn block(&mut self, p: IVec3, s: Option<StateId>) {
+    pub fn block(&mut self, p: IVec3, s: Option<StateId>) {
         if let Some(s) = s.filter(|s| *s != StateId::AIR) {
             self.out.world.set(p, s);
         }
     }
 
-    fn data(&mut self, p: IVec3, mut m: Map) {
+    pub fn data(&mut self, p: IVec3, mut m: Map) {
         m.retain(|k, _| !matches!(k.as_str(), "x" | "y" | "z" | "id" | "Id" | "Pos" | "keepPacked"));
         if !m.is_empty() && self.reg.block(self.out.world.get(p)).block_entity.is_some() {
             self.out.world.set_block_entity(p, Some(Nbt::Compound(modernise(m, self.version))));
@@ -148,7 +148,7 @@ impl Reader<'_> {
         self.out.world.add_entity(e);
     }
 
-    fn entities(&mut self, l: &[Nbt], base: DVec3, nested: bool) {
+    pub fn entities(&mut self, l: &[Nbt], base: DVec3, nested: bool) {
         for e in l {
             let Nbt::Compound(e) = e else { continue };
             let pos: Vec<f64> = list(e.get("Pos")).iter().filter_map(number).collect();

@@ -52,7 +52,7 @@ The AIBuilder figures were measured on Windows with an i7-9700K. The program and
 - **Custom heads and models:** painted player heads, and detailed models made out of display entities
 - **Your taste:** keep a library of reference pictures, style notes, and asset packs shared between projects
 - **Survival friendly mode** that only allows obtainable blocks
-- **Import** `.schem` and `.litematic`
+- **Import** `.schem` and `.litematic`, or part of one of your worlds (Minecraft 1.13 and later), which is only read and never changed
 - **Export** `.schem` for WorldEdit and FAWE, `.litematic` for Litematica, or a new world
 
 ## Setup
@@ -118,6 +118,8 @@ Start a new chat in your AI app and ask for something:
 > Make a pirate cove with a hidden harbour, 200 blocks wide. Keep it survival friendly.
 
 > Import castle.schem and add a ruined tower on the north side.
+
+> Bring in the area around me from my world "New World", and build a mill by the river.
 
 > Make the roof steeper and use darker wood.
 

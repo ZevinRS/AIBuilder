@@ -335,20 +335,106 @@ struct ExportArgs {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct ImportArgs {
-    /// Path of a .schem or .litematic file.
+    /// Path of a .schem or .litematic file, or of a world's folder.
     path: String,
     /// Make a new project with this name. Without it, the file is added to the open project.
     project: Option<String>,
-    /// Where its lowest corner goes. Defaults to [0,0,0].
+    /// Where its lowest corner goes. Defaults to [0,0,0]. A world keeps its own coordinates unless this is given.
     at: Option<[i32; 3]>,
-    /// Piece to put it in when adding to the open project. Defaults to the file's name.
+    /// Piece to put it in when adding to the open project. Defaults to the file's name. A world always goes in a piece, "world" unless named.
     piece: Option<String>,
+    /// World: x and z of the middle. Defaults to the player's position, or else where players start.
+    center: Option<[i32; 2]>,
+    /// World: blocks from the middle to each side. Defaults to 100.
+    radius: Option<i32>,
+    /// World: [x1, z1, x2, z2], instead of a middle. At most 400 blocks a side.
+    area: Option<[i32; 4]>,
+    /// World: the lowest layer to bring in. Defaults to a little under the lowest spot of the surface, which leaves out most caves. -64 takes everything.
+    lowest: Option<i32>,
 }
 
 type Reply = Result<Vec<ContentBlock>>;
 
 fn text(s: impl Into<String>) -> Reply {
     Ok(vec![ContentBlock::text(s)])
+}
+
+/// Brings in part of a world the game saved.
+fn import_world(app: &mut App, dir: &std::path::Path, a: &ImportArgs) -> Reply {
+    use aib_build::save::{Area, REACH, place, read};
+    let reg = app.assets.registry.clone();
+    let reach = a.radius.unwrap_or(REACH);
+    let area = match (a.area, a.center) {
+        (Some(_), Some(_)) => bail!("give either `area` or `center`"),
+        (Some(_), _) if a.radius.is_some() => bail!("`radius` goes with `center`, not with `area`"),
+        (Some([x1, z1, x2, z2]), _) => Area::Box([x1, z1].into(), [x2, z2].into()),
+        (None, Some(c)) => Area::Around { middle: c.into(), reach },
+        (None, None) => Area::Player { reach },
+    };
+    // Before reading the world, which takes longer.
+    let new = a.project.as_ref().map(|name| Project::new(&app.projects, name)).transpose()?;
+    if let Some(p) = new.as_ref().filter(|p| p.path.exists()) {
+        bail!("a project named \"{}\" already exists; pick another name", p.name);
+    }
+    if new.is_none() {
+        app.project()?;
+    }
+    let saved = read(&reg, dir, &area, a.lowest)?;
+    let shift = a.at.map_or(IVec3::ZERO, |at| IVec3::from(at) - saved.lo);
+    let piece = a.piece.as_deref().unwrap_or("world");
+    let made = if let Some(mut p) = new {
+        place(&saved, &mut p.world, shift, piece)?;
+        p.save(&reg)?;
+        let s = format!("Imported into a new project, \"{}\", in piece \"{piece}\"", p.name);
+        app.project = Some(p);
+        s
+    } else {
+        let p = app.project()?;
+        let mut world = p.world.clone();
+        place(&saved, &mut world, shift, piece)?;
+        p.commit(&format!("import {piece}"), world);
+        p.save(&reg)?;
+        format!("Added to the project in piece \"{piece}\"")
+    };
+    let mut s = format!("{made}: {} blocks of the world \"{}\", from {} to {}.", saved.file.world.count(), saved.name, at(saved.lo + shift), at(saved.hi + shift));
+    if let Some(from) = &saved.from {
+        s += &format!("\nThe middle is {from}.");
+    }
+    if shift != IVec3::ZERO {
+        s += &format!("\nIt was moved by {}.", at(shift));
+    }
+    if a.lowest.is_none() {
+        s += &format!("\nEverything under y={} was left out. Give `lowest` to go deeper.", saved.lo.y);
+    }
+    if saved.missing.0 > 0 {
+        s += &format!("\n{} of the {} chunks are empty, since the game has not finished them: nobody has been close enough.", saved.missing.0, saved.missing.1);
+    }
+    if saved.plain > 0 {
+        s += &format!("\n{} chunks are from before 1.18. Their biomes were not read, so set them with biome() in a script.", saved.plain);
+    }
+    imported(app, s, &saved.file.skipped)
+}
+
+/// Reports what was brought in and left out, with a picture.
+fn imported(app: &mut App, mut s: String, skipped: &std::collections::BTreeMap<String, usize>) -> Reply {
+    if !skipped.is_empty() {
+        let mut l: Vec<_> = skipped.iter().collect();
+        l.sort_by(|a, b| b.1.cmp(a.1));
+        s += &format!("\nCould not be read and were left out: {}{}", l.iter().take(20).map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", "), if l.len() > 20 { ", and others" } else { "" });
+    }
+    let mut out = vec![ContentBlock::text(s)];
+    let reg = app.assets.registry.clone();
+    let p = app.project()?;
+    let bad = p.limits.problems(&reg, &Default::default(), &p.world);
+    if !bad.is_empty() {
+        out.push(ContentBlock::text(format!("Outside this project's settings: {}", bad.join("; "))));
+    }
+    out.extend(status(app)?);
+    match picture(app, RenderArgs { views: None, focus: None, inside: None, tour: None, fronts: None, paths: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
+        Ok(p) => out.extend(p),
+        Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
+    }
+    Ok(out)
 }
 
 impl Server {
@@ -984,11 +1070,20 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Bring in a .schem or .litematic file, such as one the user sends, so it can be viewed and changed like any build.")]
+    #[tool(description = "Bring in a .schem or .litematic file, or part of a Minecraft world, so it can be viewed, changed and built on like any build. A world is only read, never changed: give its folder, such as one in .minecraft/saves, and which part.")]
     async fn import(&self, Parameters(a): Parameters<ImportArgs>) -> CallToolResult {
         self.run(move |app| {
             let reg = app.assets.registry.clone();
             let path = std::path::Path::new(&a.path);
+            if let Some(dir) = aib_build::save::folder(path) {
+                return import_world(app, &dir, &a);
+            }
+            if path.is_dir() {
+                bail!("{} is not a world: it has no level.dat", path.display());
+            }
+            if a.center.is_some() || a.radius.is_some() || a.area.is_some() || a.lowest.is_some() {
+                bail!("`center`, `radius`, `area` and `lowest` are for worlds; a schematic is always brought in whole");
+            }
             let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
             let file = aib_build::import::read(&reg, &bytes)?;
             let corner = IVec3::from(a.at.unwrap_or_default());
@@ -1012,24 +1107,8 @@ impl Server {
                 format!("Added to the project in piece \"{piece}\"")
             };
             let (lo, hi) = file.world.bounds().context("the file has no blocks this app knows")?;
-            let mut s = format!("{made}: {} blocks from {} to {}.", file.world.count(), at(corner), at(corner + hi - lo));
-            if !file.skipped.is_empty() {
-                let mut l: Vec<_> = file.skipped.iter().collect();
-                l.sort_by(|a, b| b.1.cmp(a.1));
-                s += &format!("\nCould not be read and were left out: {}{}", l.iter().take(20).map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", "), if l.len() > 20 { ", and others" } else { "" });
-            }
-            let mut out = vec![ContentBlock::text(s)];
-            let p = app.project()?;
-            let bad = p.limits.problems(&reg, &Default::default(), &p.world);
-            if !bad.is_empty() {
-                out.push(ContentBlock::text(format!("Outside this project's settings: {}", bad.join("; "))));
-            }
-            out.extend(status(app)?);
-            match picture(app, RenderArgs { views: None, focus: None, inside: None, tour: None, fronts: None, paths: None, together: None, fullbright: None, compare: None, hide: None, region: None, cut: None, labels: None, width: None, height: None, style: None, sun: None }) {
-                Ok(p) => out.extend(p),
-                Err(e) => out.push(ContentBlock::text(format!("No picture: {e:#}"))),
-            }
-            Ok(out)
+            let s = format!("{made}: {} blocks from {} to {}.", file.world.count(), at(corner), at(corner + hi - lo));
+            imported(app, s, &file.skipped)
         })
         .await
     }
